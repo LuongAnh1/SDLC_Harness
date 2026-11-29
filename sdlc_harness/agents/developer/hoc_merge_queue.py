@@ -27,6 +27,7 @@ class GateResult:
     stage: str
     summary: str
     log_ref: str
+    unit_statuses: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)

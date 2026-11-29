@@ -20,6 +20,10 @@ WRITE = early.WRITE
 PRODUCT = "## Product fixes\n\n| Unit | Failing check | Evidence |\n| --- | --- | --- |\n"
 FINDINGS = "## Findings\n\n| F-n | Units | Requirement/Design ID | Problem | Evidence |\n| --- | --- | --- | --- | --- |\n"
 REJECTED = "## Rejected findings\n\n| F-n | Evidence |\n| --- | --- |\n"
+FINDING_TESTS = "## Finding tests\n\n| F-n | Test | Level | Untestable reason |\n| --- | --- | --- | --- |\n"
+RECHECK = "| F-n | Verdict | Evidence |\n| --- | --- | --- |\n"
+SPEC = "tests/e2e/finding.spec.ts"
+ONE_FINDING = FINDINGS + "| F-1 | U-2 | R-1 | Problem | Evidence |\n"
 
 
 class Pipeline:
@@ -48,7 +52,8 @@ class Pipeline:
 def make_context(workspace, *, override=None, failures=(), mode="a", findings="none", gate=None):
     plan = early.plan()
     plan["integration"] = {"units": ["U-5"], "files": ["src/check.ts"], "tests": [],
-                           "new_tests": ["tests/api.spec.ts", "tests/ui.spec.ts", "tests/other.spec.ts"]}
+                           "new_tests": ["tests/api.spec.ts", "tests/ui.spec.ts", "tests/other.spec.ts", SPEC]}
+    plan["test_rules"] = {"e2e_roots": ["tests/e2e"]}
     plan["test_intents"] = [
         {"task": "integration", "level": level, "proves": ["R-1"], "path": path, "intent": intent}
         for level, path, intent in [
@@ -75,7 +80,12 @@ def make_context(workspace, *, override=None, failures=(), mode="a", findings="n
                 assert "Only UI intent" in task and "Only API intent" not in task
                 WRITE(root, "tests/ui.spec.ts", "ui\n")
                 return "DONE"
+            if "## Write finding tests" in task:
+                return FINDING_TESTS + "| F-1 | | | Requires a unit test |\nDONE"
             raise RuntimeError("Unscripted integration repair")
+        if role == "reviewer-final" and task.startswith("# reviewer-final recheck"):
+            assert read_only
+            return RECHECK + "| F-1 | ok | Approved behavior restored |"
         if role == "reviewer-final":
             assert read_only
             local = root / "docs/sdlc-local"
@@ -297,20 +307,43 @@ def test_final_finding_routes_to_both_owners_and_can_repair_pipeline(workspace, 
     report = artifact(ctx, "hoc_execution_report_v1.json")
     dispositions = report["findings"][0]["dispositions"]
     assert {row["agent_id"] for row in dispositions} == {"agent-1", "agent-2"}
-    assert len(dispositions) == 2 and all(row["result"] == "fixed" and row["sha"] for row in dispositions)
+    assert len(dispositions) == 2 and all(row["result"] == "fixed_reviewed" and row["sha"] for row in dispositions)
+    assert len(report["findings"][0]["rechecks"][0]["fixes"]) == 2
     assert len(ctx.pipeline_runner.calls) == (4 if pipeline_red else 3)
-    assert artifact(ctx, "hoc_execution_metrics_v1.json")["findings"] == {"fixed": 1, "rejected": 0}
+    metrics = artifact(ctx, "hoc_execution_metrics_v1.json")
+    assert metrics["findings"] == {"fixed": 0, "fixed_reviewed": 1, "rejected": 0}
+    assert metrics["finding_dispositions"] == {"fixed": 0, "fixed_reviewed": 2, "rejected": 0}
 
 
-def test_final_finding_can_be_rejected_with_evidence_without_a_commit(workspace):
+@pytest.mark.parametrize("evidence", ["untestable", "not_reproduced", "reproduced"])
+def test_final_finding_owner_rejection(workspace, evidence):
     def worker(role, root, task, read_only):
+        if role == "integration" and "## Write finding tests" in task and evidence != "untestable":
+            WRITE(root, SPEC, "finding test\n")
+            return specify_test()
         if role == "agent-1" and task.startswith("# Fix"):
             assert "## Rejected findings" in task
             return REJECTED + "| F-1 | The approved requirement covers this case. |\nDONE"
         return None
 
-    ctx = make_context(workspace, override=worker, findings=FINDINGS + "| F-1 | U-2 | R-1 | Problem | Evidence |\n")
-    advance(ctx, "base_done", "wave_done", "integration_done", "execution_review_pending")
+    statuses = {"untestable": (), "not_reproduced": ("passed", "passed"), "reproduced": ("failed",)}
+    runner = SelectedTests(*statuses[evidence])
+    ctx = replace(make_context(workspace, override=worker, findings=ONE_FINDING), selected_test_runner=runner)
+    advance(ctx, "base_done", "wave_done", "integration_done")
+    if evidence == "reproduced":
+        stopped = advance(ctx, "stopped")
+        assert stopped.reason == (
+            f"owner rejected F-1 although its test {SPEC}:12 reproduces it (selected-1.json); the owner must decide"
+        )
+        assert len(ctx.pipeline_runner.calls) == 2
+        assert len(runner.calls) == 1
+        history = early.events(ctx)
+        assert not any(row["type"] in {"FindingDisposition", "PipelineRepairStarted"} for row in history)
+        assert any(row.get("rejections", {}).get("F-1") for row in history)
+        return
+
+    advance(ctx, "execution_review_pending")
+    assert len(runner.calls) == len(statuses[evidence])
     report = artifact(ctx, "hoc_execution_report_v1.json")
     assert report["findings"][0]["dispositions"] == [{
         "agent_id": "agent-1", "finding_id": "F-1", "units": ["U-2"], "result": "rejected",
@@ -362,3 +395,547 @@ def test_metrics_are_computed_only_from_typed_journal_evidence():
     assert metrics["idle_seconds_s3"] == {"agent-1": 7}
     assert metrics["commits"]["abc"]["queue_wait_seconds"] == 3
     assert metrics["commit_results"]["merged"] == 1
+
+
+class SelectedTests:
+    def __init__(self, *outcomes):
+        self.outcomes = iter(outcomes)
+        self.calls = []
+
+    def __call__(self, root, tests, *, run_id, policy, store):
+        self.calls.append((early.GIT(root, "rev-parse", "HEAD"), tests))
+        outcome = next(self.outcomes)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return [{"status": outcome, "log_ref": f"selected-{len(self.calls)}.json"} for _ in tests]
+
+
+def specify_test(line=12):
+    return FINDING_TESTS + f"| F-1 | {SPEC}:{line} | api | |\nDONE"
+
+
+@pytest.mark.parametrize("extension", [False, True])
+def test_red_then_green_records_both_results_and_commit(workspace, extension):
+    roots = []
+
+    @contextmanager
+    def session(root):
+        roots.append(root)
+        yield {"DATABASE_URL": "fake"}
+
+    def worker(role, root, task, read_only):
+        if role == "integration" and "## Write finding tests" in task:
+            assert "Problem · Evidence" in task and "U-2 · R-1" in task
+            assert "reproduce the findings on current H" in task
+            assert "use the line where the test( call starts" in task
+            assert "Omit :line to select every test in the file" in task
+            WRITE(root, SPEC, "assert approved requirement\n")
+            if extension:
+                return (specify_test().removesuffix("DONE") + "## Out of scope\n| File | Why |\n| --- | --- |\n"
+                        + f"| {SPEC} | Finding requires a new integration spec |\nDONE")
+            return specify_test()
+        if role == "reviewer-scope-integration":
+            assert extension and read_only and SPEC in task
+            return f"| File | Verdict | Reason |\n| --- | --- | --- |\n| {SPEC} | accept | Required coverage |"
+        if role == "agent-1" and task.startswith("# Fix"):
+            assert f"Make {SPEC}:12 turn green" in task
+            assert (root / SPEC).read_text() == "assert approved requirement\n"
+            WRITE(root, "src/a.ts", "fixed\n")
+            return "DONE"
+        return None
+
+    selected = SelectedTests("failed", "passed")
+    ctx = replace(make_context(workspace, override=worker, findings=ONE_FINDING),
+                  selected_test_runner=selected, e2e_session=session)
+    if extension:
+        ctx.plan["integration"]["new_tests"].remove(SPEC)
+    advance(ctx, "base_done", "wave_done", "integration_done", "execution_review_pending")
+    assert roots == [workspace[2]] * 3
+    expected = [{"path": SPEC, "line": 12, "level": "api"}]
+    assert [tests for _, tests in selected.calls] == [expected, expected]
+    history = early.events(ctx)
+    assert any(row["type"] == "ScopeExtended" for row in history) == extension
+    red, green = [row for row in history if row["type"] == "FindingTest"]
+    assert (red["phase"], red["status"], red["head"]) == ("red", "failed", selected.calls[0][0])
+    assert (green["phase"], green["status"], green["head"]) == ("green", "passed", selected.calls[1][0])
+    red_commit = next(row for row in history if row["type"] == "TurnChecked" and row["turn_kind"] == "finding_tests")
+    assert red_commit["gate"]["stage"] == early.GREEN.stage and red_commit["sha"] == red["head"]
+    row = artifact(ctx, "hoc_execution_report_v1.json")["findings"][0]
+    assert (row["test"], row["level"], row["red_ref"], row["green_ref"]) == (
+        f"{SPEC}:12", "api", "selected-1.json", "selected-2.json",
+    )
+    disposition, = row["dispositions"]
+    assert disposition["result"] == "fixed" and disposition["sha"]
+    assert disposition["red_ref"] == row["red_ref"] and disposition["green_ref"] == row["green_ref"]
+    notes = early.record(ctx, "hoc_execution_report_v1.md").read_text(encoding="utf-8")
+    assert "red · failed · selected-1.json" in notes and "green · passed · selected-2.json" in notes
+    metrics = artifact(ctx, "hoc_execution_metrics_v1.json")
+    assert metrics["finding_tests"] == {"red": 1, "green": 1, "not_reproduced": 0}
+    assert metrics["finding_dispositions"]["fixed"] == 1
+
+
+def test_passing_red_selector_gets_one_correction_then_review(workspace):
+    turns = []
+
+    def worker(role, root, task, read_only):
+        if role == "integration" and "## Write finding tests" in task:
+            turns.append(task)
+            WRITE(root, SPEC, f"version {len(turns)}\n")
+            return specify_test()
+        if role == "agent-1" and task.startswith("# Fix"):
+            assert "did not reproduce" in task
+            WRITE(root, "src/a.ts", "fixed\n")
+            return "DONE"
+        return None
+
+    selected = SelectedTests("passed", "passed")
+    ctx = replace(make_context(workspace, override=worker, findings=ONE_FINDING), selected_test_runner=selected)
+    advance(ctx, "base_done", "wave_done", "integration_done", "execution_review_pending")
+    assert len(turns) == 2 and "Your test passes on current H" in turns[1]
+    row = artifact(ctx, "hoc_execution_report_v1.json")["findings"][0]
+    assert row["not_reproduced"] and row["red_ref"] is None and row["green_ref"] is None
+    assert row["dispositions"][0]["result"] == "fixed_reviewed"
+    assert row["rechecks"][0]["verdict"] == "ok"
+    metrics = artifact(ctx, "hoc_execution_metrics_v1.json")
+    assert metrics["finding_tests"] == {"red": 0, "green": 0, "not_reproduced": 1}
+    assert metrics["finding_repair_rounds"] == 0
+
+
+def test_untestable_recheck_requires_a_second_fix_and_uses_one_round(workspace):
+    fixes = []
+    rechecks = []
+
+    def worker(role, root, task, read_only):
+        if role == "agent-1" and task.startswith("# Fix"):
+            fixes.append(task)
+            WRITE(root, "src/a.ts", f"fix attempt {len(fixes)}\n")
+            return "DONE"
+        if role == "reviewer-final" and task.startswith("# reviewer-final recheck"):
+            rechecks.append(task)
+            diffs = list((root / "docs/sdlc-local").glob("finding-*.diff"))
+            assert read_only and any(f"+fix attempt {len(fixes)}" in path.read_text() for path in diffs)
+            return RECHECK + ("| F-1 | not_ok | Still wrong |\n" if len(fixes) == 1 else "| F-1 | ok | Correct |\n")
+        return None
+
+    ctx = make_context(workspace, override=worker, findings=ONE_FINDING)
+    advance(ctx, "base_done", "wave_done", "integration_done", "execution_review_pending")
+    assert len(fixes) == len(rechecks) == 2 and "Still wrong" in fixes[1]
+    row = artifact(ctx, "hoc_execution_report_v1.json")["findings"][0]
+    assert row["untestable_reason"] == "Requires a unit test"
+    assert [check["verdict"] for check in row["rechecks"]] == ["not_ok", "ok"]
+    assert row["dispositions"][0]["recheck_ref"] == row["rechecks"][1]["version"]
+    assert artifact(ctx, "hoc_execution_metrics_v1.json")["finding_repair_rounds"] == 1
+
+
+def test_failed_green_exhausts_shared_budget_and_can_resume_after_extension(workspace):
+    fixes = []
+
+    def worker(role, root, task, read_only):
+        if role == "integration" and "## Write finding tests" in task:
+            WRITE(root, SPEC, "regression\n")
+            return specify_test()
+        if role == "agent-1" and task.startswith("# Fix"):
+            fixes.append(task)
+            WRITE(root, "src/a.ts", f"fix attempt {len(fixes)}\n")
+            return "DONE"
+        return None
+
+    runner = SelectedTests("passed", "failed", "failed", "failed", "failed", "passed")
+    ctx = replace(make_context(workspace, override=worker, findings=ONE_FINDING), selected_test_runner=runner)
+    advance(ctx, "base_done", "wave_done", "integration_done")
+    assert "Integration repair budget exhausted" in advance(ctx, "stopped").reason
+    assert len(fixes) == 3 and len(runner.calls) == 5
+    assert "Previous fix evidence: selected-3.json" in fixes[1]
+    history = early.events(ctx)
+    repairs = [row for row in history if row["type"] == "FindingRepairStarted"]
+    assert [row["reasons"] for row in repairs] == [["red_retry"], ["green_failed"], ["green_failed"]]
+    assert [row.get("round") for row in repairs] == [None, 1, 2]
+    assert not any(row["type"] == "FindingDisposition" for row in history)
+    assert execution_metrics(history)["finding_repair_rounds"] == 2
+    flow.extend_integration_budget(ctx.store, ctx.run_id, limit=3, reason="owner extends")
+    advance(ctx, "execution_review_pending")
+    assert len(fixes) == 4 and len(runner.calls) == 6
+    assert artifact(ctx, "hoc_execution_metrics_v1.json")["finding_repair_rounds"] == 3
+
+
+HELPER = "tests/e2e/fixture.ts"
+BRIDGE = "tests/e2e/bridge.ts"
+UNRELATED = "tests/e2e/unrelated.ts"
+CONFIG = "playwright.config.ts"
+
+
+@pytest.mark.parametrize("edited", [SPEC, HELPER, UNRELATED])
+def test_later_integration_repair_obeys_finding_import_locks(workspace, edited):
+    root = workspace[2]
+    for file, contents in (
+        (BRIDGE, 'export { check } from "./fixture.js";\n'),
+        (HELPER, "export const check = true;\n"),
+        (UNRELATED, "export const unrelated = true;\n"),
+        (CONFIG, "export default {};\n"),
+        (".github/CODEOWNERS", "* owner\n"),
+        ("packages/db/src/index.ts", "export const db = {};\n"),
+    ):
+        early.COMMIT(root, file, contents)
+    spec = ('import { check } from "./bridge.js";\n'
+            'import { db } from "@sdlc-target/db";\n'
+            '// import "./not-a-real-import";\n'
+            'const example = "import \'./not-a-real-import\'";\n')
+    original = {SPEC: spec, HELPER: "export const check = true;\n"}
+    repair_turns = []
+
+    def worker(role, root, task, read_only):
+        if role == "integration" and "## Write finding tests" in task:
+            WRITE(root, SPEC, spec)
+            return specify_test()
+        if role == "agent-1" and task.startswith("# Fix"):
+            assert f"Finding tests locked for the rest of the run: .github/CODEOWNERS, {CONFIG}, " in task
+            assert BRIDGE in task and HELPER in task
+            WRITE(root, "src/a.ts", "fixed\n")
+            return "DONE"
+        if role == "integration" and "Pipeline failed at" in task:
+            repair_turns.append(task)
+            WRITE(root, edited, "changed during repair\n")
+            return "DONE"
+        if role == "integration" and "finding_test_locked" in task:
+            repair_turns.append(task)
+            assert early.GIT(root, "show", f"HEAD:{edited}") == original[edited].strip()
+            WRITE(root, edited, original[edited])
+            WRITE(root, "tests/ui.spec.ts", "separate fix\n")
+            return "DONE"
+        return None
+
+    ctx = replace(make_context(workspace, override=worker, findings=ONE_FINDING, failures=(None, None, "browser_e2e")),
+                  selected_test_runner=SelectedTests("failed", "passed"))
+    ctx.plan["integration"]["tests"] = [HELPER, UNRELATED]
+    advance(ctx, "base_done", "wave_done", "integration_done", "execution_review_pending")
+    report = artifact(ctx, "hoc_execution_report_v1.json")
+    red = report["findings"][0]["finding_tests"][0]
+    assert red["locked_files"] == {
+        file: early.GIT(root, "rev-parse", f"{red['head']}:{file}")
+        for file in (SPEC, BRIDGE, HELPER, CONFIG, ".github/CODEOWNERS")
+    }
+    assert report["pipeline"]["status"] == "passed"
+    if edited == UNRELATED:
+        assert report["scope_rejections"] == []
+        assert len(repair_turns) == 1
+        assert early.GIT(root, "show", f"HEAD:{edited}") == "changed during repair"
+    else:
+        row, = report["scope_rejections"]
+        assert row["agent_id"] == "integration"
+        assert row["causes"][0]["cause"] == "finding_test_locked" and row["causes"][0]["file"] == edited
+        assert len(repair_turns) == 2
+
+
+@pytest.mark.parametrize("second", ["not_found", "failed"])
+def test_not_found_gets_one_selector_correction(workspace, second):
+    attempts = []
+
+    def worker(role, root, task, read_only):
+        if role == "integration" and "## Write finding tests" in task:
+            attempts.append(task)
+            WRITE(root, SPEC, "test\n")
+            return specify_test(12 if len(attempts) == 1 else 15)
+        if role == "agent-1" and task.startswith("# Fix"):
+            WRITE(root, "src/a.ts", "fixed\n")
+            return "DONE"
+        return None
+
+    runner = SelectedTests("not_found", second, "passed")
+    ctx = replace(make_context(workspace, override=worker, findings=ONE_FINDING), selected_test_runner=runner)
+    advance(ctx, "base_done", "wave_done", "integration_done")
+    advance(ctx, "stopped" if second == "not_found" else "execution_review_pending")
+    assert len(attempts) == 2 and "selector matched no test" in attempts[1]
+    assert [tests[0]["line"] for _, tests in runner.calls] == ([12, 15] if second == "not_found" else [12, 15, 15])
+    if second == "not_found":
+        assert not any(row["type"] == "FixRequested" for row in early.events(ctx))
+
+
+@pytest.mark.parametrize("rows", [
+    "",
+    f"| F-1 | {SPEC} | unit | |\n",
+    f"| F-1 | {SPEC} | api | also untestable |\n",
+    f"| F-1 | {SPEC} | api | |\n| F-1 | {SPEC} | api | |\n",
+    "| F-1 | tests/e2e/outside.spec.ts | ui | |\n",
+])
+def test_malformed_finding_tests_get_one_format_only_retry(workspace, rows):
+    attempts = []
+
+    def worker(role, root, task, read_only):
+        if role == "integration" and "## Write finding tests" in task:
+            attempts.append(task)
+            if len(attempts) == 1:
+                WRITE(root, SPEC, "unvalidated\n")
+            return FINDING_TESTS + rows + "DONE"
+        return None
+
+    ctx = make_context(workspace, override=worker, findings=ONE_FINDING)
+    advance(ctx, "base_done", "wave_done", "integration_done", "stopped")
+    assert len(attempts) == 2 and attempts[1].startswith("Format-only retry")
+    assert (workspace[2] / SPEC).is_file()
+    assert SPEC not in early.GIT(workspace[2], "ls-tree", "-r", "--name-only", "HEAD")
+    assert not any(row["type"] in {"FindingTest", "FixRequested"} for row in early.events(ctx))
+
+
+@pytest.mark.parametrize("phase", ["red", "green"])
+def test_findings_resume_after_committed_turns(workspace, phase):
+    def worker(role, root, task, read_only):
+        if role == "integration" and "## Write finding tests" in task:
+            WRITE(root, SPEC, "test\n")
+            return specify_test()
+        if role == "agent-1" and task.startswith("# Fix"):
+            WRITE(root, "src/a.ts", "fixed\n")
+            return "DONE"
+        return None
+
+    # Interrupt outside the worker, after the relevant commit was journaled.
+    outcomes = ["failed", KeyboardInterrupt(), "passed"] if phase == "green" else [KeyboardInterrupt(), "failed", "passed"]
+    runner = SelectedTests(*outcomes)
+    ctx = replace(make_context(workspace, override=worker, findings=ONE_FINDING), selected_test_runner=runner)
+    advance(ctx, "base_done", "wave_done", "integration_done")
+    with pytest.raises(KeyboardInterrupt):
+        flow.run_hoc_execution(ctx)
+    history = early.events(ctx)
+    assert any(row["type"] == "TurnChecked" and row["turn_kind"] == "finding_tests" for row in history)
+    assert any(row["type"] == "FixRequested" for row in history) == (phase == "green")
+    advance(ctx, "execution_review_pending")
+    assert sum(role == "integration" and "## Write finding tests" in task for role, task, _ in ctx.worker.calls) == 1
+    assert sum(role == "agent-1" and task.startswith("# Fix") for role, task, _ in ctx.worker.calls) == 1
+    assert [row["phase"] for row in early.events(ctx) if row["type"] == "FindingTest"] == ["red", "green"]
+
+
+@pytest.mark.parametrize(("changed", "rerun_passed"), [(False, True), (True, True), (False, False)])
+def test_only_unchanged_browser_specs_get_one_free_rerun(workspace, changed, rerun_passed):
+    _, _, root, _ = workspace
+    for path in ("tests/e2e/a.spec.ts", "tests/e2e/b.spec.ts"):
+        early.COMMIT(root, path, "stock\n")
+    repairs = []
+
+    def worker(role, root, task, read_only):
+        if role == "integration" and "Work on check files" in task and changed:
+            WRITE(root, "src/check.ts", "check\n")
+            WRITE(root, "tests/api.spec.ts", "api\n")
+            WRITE(root, "tests/e2e/b.spec.ts", "changed\n")
+            return "DONE"
+        if role == "integration" and task.startswith("# Fix"):
+            repairs.append(task)
+            WRITE(root, "tests/api.spec.ts", "repair\n")
+            return "DONE"
+        return None
+
+    ctx = make_context(workspace, override=worker)
+    ctx.plan["integration"]["tests"] = ["tests/e2e/b.spec.ts"]
+    failures = ["browser_e2e"] + ([] if rerun_passed else ["browser_e2e"])
+    pipeline = PlaywrightPipeline(failures)
+    ctx = replace(ctx, pipeline_runner=pipeline)
+    advance(ctx, "base_done", "wave_done", "integration_done", "execution_review_pending")
+    history = early.events(ctx)
+    reruns = [row for row in history if row["type"] == "FlakyRerun"]
+    assert len(reruns) == int(not changed)
+    assert len(repairs) == int(changed or not rerun_passed)
+    report = artifact(ctx, "hoc_execution_report_v1.json")
+    metrics = artifact(ctx, "hoc_execution_metrics_v1.json")
+    assert metrics["flaky_reruns"]["total"] == len(reruns)
+    if reruns:
+        event, = reruns
+        assert event["step"] == "integration-1" and event["first_log_ref"] != event["rerun_log_ref"]
+        assert event["rerun_status"] == ("passed" if rerun_passed else "failed")
+        assert [row["path"] for row in event["failing_tests"]] == ["tests/e2e/a.spec.ts", "tests/e2e/b.spec.ts"]
+        assert len(report["flaky_specs"]) == (2 if rerun_passed else 0)
+    else:
+        assert report["flaky_specs"] == []
+
+
+UNIT_SPEC = "src/finding.test.ts"
+UNIT_RETRY = "src/finding-retry.test.ts"
+EXISTING_UNIT = "src/existing.test.ts"
+
+
+def _with_unit_tests(ctx, workspace):
+    early.COMMIT(workspace[2], EXISTING_UNIT, "existing test\n")
+    ctx.plan["tests"] = [{"path": EXISTING_UNIT, "units": ["U-2"]}]
+    ctx.plan["test_rules"]["test_suffixes"] = [".test.ts"]
+    return replace(ctx, selected_test_runner=SelectedTests())
+
+
+@pytest.mark.parametrize("scenario", ["red_green", "extra_failure", "red_retry", "green_failed"])
+def test_unit_findings_follow_gate_evidence(workspace, scenario):
+    finding_gates, other_gates, selected, turns, fixes = [], [], [], [], []
+    proof = UNIT_RETRY if scenario == "red_retry" else UNIT_SPEC
+    helper = "src/finding-helper.ts"
+    early.COMMIT(workspace[2], helper, "export const check = true;\n")
+
+    def worker(role, root, task, read_only):
+        if role == "integration" and "## Write finding tests" in task:
+            turns.append(task)
+            assert "new unit test file containing only that finding's test(s)" in task
+            if len(turns) == 2:
+                expected = "passes on current H" if scenario == "red_retry" else "Unexpected failing unit test files"
+                assert expected in task
+            path = UNIT_RETRY if scenario == "red_retry" and len(turns) == 2 else UNIT_SPEC
+            WRITE(root, path, f'import {{ check }} from "./finding-helper.js";\n// test version {len(turns)}\n')
+            return FINDING_TESTS + f"| F-1 | {path} | unit | |\nDONE"
+        if role == "agent-1" and task.startswith("# Fix"):
+            assert f"Make {proof} turn green" in task
+            fixes.append(task)
+            WRITE(root, "src/a.ts", f"product fix {len(fixes)}\n")
+            return "DONE"
+        return None
+
+    def gate(*, extra_stage_ids=(), allowed_red_unit_files=frozenset(), finding_unit_files=frozenset(), unit_file=None):
+        def check(root):
+            if finding_unit_files:
+                file, = finding_unit_files
+                assert "test version" in early.GIT(root, "show", f"HEAD:{file}")
+                finding_gates.append(file)
+                if scenario == "extra_failure" and len(finding_gates) == 1:
+                    return early.GateResult(False, "unit", f"Unexpected failing unit test files: {EXISTING_UNIT}", "own-red.json")
+                status = "passed" if scenario == "red_retry" and len(finding_gates) == 1 else "failed"
+                return early.GateResult(True, "unit", "evidence", f"unit-red-{len(finding_gates)}.json", {file: status})
+            if unit_file:
+                assert root == workspace[2]
+                selected.append(unit_file)
+                passed = scenario != "green_failed" or len(selected) == 2
+                return early.GateResult(passed, "unit", "selected", f"unit-green-{len(selected)}.json",
+                                        {unit_file: "passed" if passed else "failed"})
+            if fixes:
+                other_gates.append((root, allowed_red_unit_files))
+            return early.GREEN
+
+        return check
+
+    ctx = _with_unit_tests(make_context(workspace, override=worker, findings=ONE_FINDING, gate=gate), workspace)
+    advance(ctx, "base_done", "wave_done", "integration_done", "execution_review_pending")
+    history = early.events(ctx)
+    observation = [(row["phase"], row["status"]) for row in history if row["type"] == "FindingTest"]
+    expected = [("red", "failed"), ("green", "passed")]
+    if scenario == "red_retry":
+        assert finding_gates == [UNIT_SPEC, UNIT_RETRY]
+        expected.insert(0, ("red", "passed"))
+    if scenario == "extra_failure":
+        rejected, = [row for row in history if row["type"] == "TurnChecked" and row["result"] == "own_gate_failed"]
+        assert rejected["gate"]["summary"].endswith(EXISTING_UNIT)
+        assert finding_gates == [UNIT_SPEC, UNIT_SPEC]
+    if scenario == "green_failed":
+        expected.insert(1, ("green", "failed"))
+        repair, = [row for row in history if row["type"] == "FindingRepairStarted"]
+        assert repair["reasons"] == ["green_failed"] and repair["round"] == 1
+    assert observation == expected
+    assert all(allowed == {proof} for _, allowed in other_gates)
+    assert {root == workspace[2] for root, _ in other_gates} == {True, False}
+    assert not flow._Execution(ctx)._allowed_red_unit_files()
+    assert not ctx.selected_test_runner.calls
+    report, = artifact(ctx, "hoc_execution_report_v1.json")["findings"]
+    assert report["level"] == "unit" and report["test"] == proof
+    red = next(row for row in report["finding_tests"] if row["phase"] == "red" and row["status"] == "failed")
+    assert red["locked_files"] == {
+        file: early.GIT(workspace[2], "rev-parse", f"{red['head']}:{file}") for file in (proof, helper)
+    }
+    assert report["red_ref"] == f"unit-red-{len(finding_gates)}.json"
+    assert report["green_ref"] == f"unit-green-{len(selected)}.json"
+    assert report["dispositions"][0]["result"] == "fixed"
+
+
+def test_finding_turn_rejects_product_edits_even_for_a_browser_row(workspace):
+    def worker(role, root, task, read_only):
+        if role == "integration" and "## Write finding tests" in task:
+            WRITE(root, SPEC, "browser test\n")
+            if "finding_test_only_tests" in task:
+                assert early.GIT(root, "show", "HEAD:src/check.ts") == "check"
+                WRITE(root, "src/check.ts", "check\n")
+            else:
+                WRITE(root, "src/check.ts", "product edit\n")
+            return specify_test()
+        if role == "agent-1" and task.startswith("# Fix"):
+            WRITE(root, "src/a.ts", "fixed\n")
+            return "DONE"
+        return None
+
+    ctx = replace(make_context(workspace, override=worker, findings=ONE_FINDING),
+                  selected_test_runner=SelectedTests("failed", "passed"))
+    advance(ctx, "base_done", "wave_done", "integration_done", "execution_review_pending")
+    cause, = [cause for row in early.events(ctx) for cause in row.get("causes", ())]
+    assert cause["file"] == "src/check.ts" and cause["cause"] == "finding_test_only_tests"
+
+
+@pytest.mark.parametrize("invalid", ["existing_file", "line_selector", "other_directory", "no_report_capability"])
+def test_unit_finding_selector_is_fail_closed(workspace, monkeypatch, invalid):
+    if invalid == "no_report_capability":
+        specs = flow.resolve_verification_stage_specs
+
+        def without_unit_reporting(*args, **kwargs):
+            return tuple(replace(spec, result_report=None) for spec in specs(*args, **kwargs))
+
+        monkeypatch.setattr(flow, "resolve_verification_stage_specs", without_unit_reporting)
+    file = {"existing_file": EXISTING_UNIT, "other_directory": "other/finding.test.ts"}.get(invalid, UNIT_SPEC)
+    selector = file + ":12" if invalid == "line_selector" else file
+    turns = []
+
+    def worker(role, root, task, read_only):
+        if role == "integration" and "## Write finding tests" in task:
+            if not turns:
+                WRITE(root, file, "proposed test\n")
+            turns.append(task)
+            return FINDING_TESTS + f"| F-1 | {selector} | unit | |\nDONE"
+        return None
+
+    ctx = _with_unit_tests(make_context(workspace, override=worker, findings=ONE_FINDING), workspace)
+    advance(ctx, "base_done", "wave_done", "integration_done")
+    result = advance(ctx, "stopped")
+    assert "Expected a new unit test file" in result.reason
+    assert len(turns) == 2 and turns[1].startswith("Format-only retry")
+    assert ("Unit finding tests are unavailable" in turns[0]) == (invalid == "no_report_capability")
+    assert not any(row["type"] == "FindingTest" for row in early.events(ctx))
+
+
+@pytest.mark.parametrize("audit", ["green", "final_pipeline", "shadow"])
+def test_finding_audit_stops_for_changes_outside_the_flow(workspace, monkeypatch, audit):
+    early.COMMIT(workspace[2], HELPER, "export const check = true;\n")
+    spec = 'import { check } from "./fixture";\n'
+
+    def worker(role, root, task, read_only):
+        if role == "integration" and "## Write finding tests" in task:
+            WRITE(root, SPEC, spec)
+            return specify_test()
+        if role == "agent-1" and task.startswith("# Fix"):
+            WRITE(root, "src/a.ts", "fixed\n")
+            return "DONE"
+        return None
+
+    resolve, dispose = flow._Execution._resolve_findings, flow._Execution._record_dispositions
+    changed = HELPER if audit == "final_pipeline" else HELPER.removesuffix(".ts") if audit == "shadow" else SPEC
+
+    def after_green(self, findings):
+        resolve(self, findings)
+        early.COMMIT(workspace[2], changed, "out-of-band change\n")
+
+    def before_green(self, *args):
+        early.COMMIT(workspace[2], changed, "out-of-band change\n")
+        return dispose(self, *args)
+
+    if audit == "final_pipeline":
+        monkeypatch.setattr(flow._Execution, "_resolve_findings", after_green)
+    else:
+        monkeypatch.setattr(flow._Execution, "_record_dispositions", before_green)
+
+    runner = SelectedTests("failed", "passed")
+    ctx = replace(make_context(workspace, override=worker, findings=ONE_FINDING), selected_test_runner=runner)
+    advance(ctx, "base_done", "wave_done", "integration_done")
+    stopped = advance(ctx, "stopped")
+    assert stopped.reason.startswith(f"finding test {SPEC}:12 changed after its red result: ")
+    assert changed in stopped.reason
+    assert len(runner.calls) == (2 if audit == "final_pipeline" else 1)
+    assert len(ctx.pipeline_runner.calls) == 2
+
+
+def test_unresolvable_relative_import_stops_before_routing(workspace):
+    def worker(role, root, task, read_only):
+        if role == "integration" and "## Write finding tests" in task:
+            WRITE(root, SPEC, 'import "./missing";\n')
+            return specify_test()
+        return None
+
+    ctx = replace(make_context(workspace, override=worker, findings=ONE_FINDING),
+                  selected_test_runner=SelectedTests("failed"))
+    advance(ctx, "base_done", "wave_done", "integration_done")
+    assert advance(ctx, "stopped").reason == f"Unresolvable relative import in {SPEC}: ./missing"
+    assert not any(row["type"] == "FixRequested" for row in early.events(ctx))

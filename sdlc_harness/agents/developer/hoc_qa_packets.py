@@ -1,0 +1,231 @@
+"""Typed H-OC QA turn contracts."""
+
+from __future__ import annotations
+
+import json
+import re
+
+from .hoc_packets import _unique_rows, parse_turn_end
+
+LAYERS = ("web", "api", "data")
+JOURNEY = re.compile(r"tests/qa/sc-([1-9][0-9]*)\.qa\.ts")
+QA_CONFIG = "docs/sdlc-local/qa/playwright.qa.config.ts"
+QA_LOCAL = "docs/sdlc-local/qa"
+# The SQ gates as a tool the agent runs before it answers (owner 2026-11-29: parallel sessions cannot learn the gate
+# rules from each other, so every machine check is a tool in the session; workflows/hoc_qa_selfcheck.py).
+QA_SELF_CHECK = "docs/sdlc-local/qa/self_check.py"
+
+
+def qa_output(role: str) -> str:
+    """The Playwright output directory of one QA role: parallel groups shared `test-results/hoc-qa` and every run wiped
+    the others' results (r4 SQ epoch 3, 2026-11-29: qa-g5 lost SC-11's output to qa-g1's run)."""
+
+    return f"test-results/hoc-qa-{role}"
+
+
+def answer_draft(role: str) -> str:
+    """Where a QA role writes its draft answer for the self-check (ignored by Git, allowed by QA1)."""
+
+    return f"{QA_LOCAL}/answer-{role}.md"
+# Must equal `deny` in workflows/hoc_qa_source.cjs (tests compare them).
+QA_DENIED_NAMES = ("require", "eval", "Function", "process", "module", "global", "globalThis", "Deno", "Bun")
+QA_RESULT = ("SC", "Spec", "Status", "Evidence")
+# design_deviation (owner 2026-11-30, U-24/F-1): the product differs from the Design but still meets the AC; it is
+# listed for the owner and never routed as a product fix (a unit owner may still follow the Design).
+QA_STATUSES = ("pass", "product_defect", "design_deviation", "not_observable")
+# Requirement over Design (owner 2026-11-30: epoch-4 qa-g5 spent its turn deciding whether U-24's 400 or the Design's
+# 200 was right). The same order the Validator and the coding agents already follow.
+REQUIREMENT_FIRST = (
+    "The ACs (the Requirement) are what must hold; the Design excerpt only explains how the product was meant to do "
+    "it. Judge against the ACs: a product that misses an AC is product_defect; a product that meets the AC but differs "
+    "from the Design is design_deviation (cite the Design ID and the AC). Never spend the turn deciding whether the "
+    "Requirement or the Design is right: the Requirement always wins."
+)
+QA_REVIEW = ("SC", "AC", "Verdict", "Steps", "Problem")
+PRODUCT_FIXES = ("Unit", "Failing check", "Evidence")
+
+
+class QaProtocolError(ValueError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def spec_for(sc: str) -> str:
+    return f"tests/qa/{sc.lower()}.qa.ts"
+
+
+def _cells(line: str) -> list[str] | None:
+    text = line.strip()
+    if len(text) < 2 or not (text.startswith("|") and text.endswith("|")):
+        return None
+    return [cell.strip().replace(r"\|", "|") for cell in re.split(r"(?<!\\)\|", text)[1:-1]]
+
+
+def find_table(answer: str, header: tuple[str, ...], *, allow_empty_cells: bool = False) -> list[tuple[str, ...]]:
+    """Rows of the first Markdown table whose header row is `header`, wherever it sits in the answer.
+
+    Owner 2026-11-29: keep the answer frame light and normalise it mechanically. A missing `##` heading or a summary
+    line around the table is not a protocol error (r4 SQ: three correct answers were rejected for exactly that); the
+    table ends at the first line that is not a table row. Its own rows stay strict.
+    """
+
+    lines = answer.replace("\r\n", "\n").split("\n")
+    wanted = [name.casefold() for name in header]
+    for index, line in enumerate(lines):
+        cells = _cells(line)
+        if cells is None or [cell.casefold() for cell in cells] != wanted:
+            continue
+        separator = _cells(lines[index + 1]) if index + 1 < len(lines) else None
+        if not separator or len(separator) != len(header) or not all(
+            re.fullmatch(r":?-{3,}:?", cell) for cell in separator
+        ):
+            raise QaProtocolError("QA8", f"Expected a separator row under the {', '.join(header)} header")
+        rows = []
+        for row in lines[index + 2:]:
+            cells = _cells(row)
+            if cells is None:
+                break
+            if len(cells) != len(header) or (not allow_empty_cells and not all(cells)):
+                raise QaProtocolError("QA8", f"Invalid {header[0]} table row: {row.strip()[:120]}")
+            rows.append(tuple(cells))
+        return rows
+    return []
+
+
+_LINK = re.compile(r"^\[[^\]]*\]\(<?([^)>]+)>?\)$")
+
+
+def _spec_path(cell: str) -> str:
+    """`tests/qa/...` from a bare path, an absolute path or a Markdown link to it (agents link files they wrote)."""
+
+    text = cell.strip().strip("`")
+    link = _LINK.match(text)
+    if link:
+        text = link.group(1).strip()
+    text = text.replace("\\", "/")
+    start = text.find("tests/qa/")
+    return text[start:] if start >= 0 else text
+
+
+def qa_packet(group, facts, command, *, role="qa", feedback=None) -> str:
+    draft = answer_draft(role)
+    lines = [
+        "# QA journeys", "",
+        f"Read the frozen SC packets at {facts}.", "Write only under tests/qa/ and use one file per SC.",
+        *(f"- {sc} → {spec_for(sc)}" for sc in group),
+        'Import only test, expect, qaStep, uniqueName and reseed from "../../docs/sdlc-local/qa/harness".',
+        "await reseed() makes the Harness run the repository's seed again on your database; use it only for "
+        "scenarios about loading the seed, never run a seed yourself.",
+        "Start each test title with its SC ID followed by ' · '. Put every check inside qaStep(refs, layer, title, fn).",
+        "Never use these names anywhere in a journey, not even as a local variable, property or key: "
+        + ", ".join(QA_DENIED_NAMES) + ". Do not use test.step, test.info, test.extend, test.use or import().",
+        f"Before you answer, write your answer (the tables below and DONE) to {draft} and run "
+        f"python {QA_SELF_CHECK} {role} --answer {draft}. It runs the Harness's own gates on your group: changed "
+        "files, imports and names, test titles, your journeys, every required AC/layer step, attachments and the "
+        "answer table. Fix every issue it prints and run it again; answer only when it prints OK, with the same "
+        "text as the draft.",
+        REQUIREMENT_FIRST,
+        "Cover every condition and outcome each AC states, including its refusals and edge cases. "
+        "related_acs lists other ACs served by the same units: your journeys must not contradict them. "
+        "A web step cites exactly one AC. "
+        "Cite approved ACs from that SC. Include a passing data step for each SC with data_required. "
+        "The data_units field lists the units that require it. A data step may use an empty AC list.",
+        "Use the api and db fixtures for API evidence and SELECT queries. Use the page fixture for web evidence.",
+        "Evidence is captured per qaStep: an api step records every API response it makes, in call order; a web step "
+        "records the page at the end of the step. Give each state an AC needs its own step.",
+        "Create unique data with uniqueName and compare before and after. Use seed records only as defined in the seed.",
+        f"Run your journeys with {command}.",
+        "Return one row per listed SC. Status is pass, product_defect, design_deviation or not_observable.",
+        "Use design_deviation when the product differs from the Design but still meets every AC: the journey proves the "
+        "AC and passes, Evidence cites the Design ID (U-n or DD-n) and the AC that still holds, and no Product fixes row "
+        "is needed for it.",
+        "For not_observable, prefix Evidence with the exempt layers and a colon, e.g. 'web,api: no observable interface'.",
+        "Spec may be empty only for not_observable. Include the Product fixes section only when product repairs are needed.",
+        "", "## QA result", "| SC | Spec | Status | Evidence |", "| --- | --- | --- | --- |",
+        "", "## Product fixes", "| Unit | Failing check | Evidence |", "| --- | --- | --- |",
+        "", "End with DONE.",
+    ]
+    if feedback:
+        lines += ["", "## Repair evidence", json.dumps(feedback, ensure_ascii=False, indent=2)]
+    return "\n".join(lines)
+
+
+def parse_qa_answer(answer, group, units):
+    if parse_turn_end(answer).status != "done":
+        raise QaProtocolError("QA8", "Expected DONE")
+    try:
+        rows = _unique_rows(find_table(answer, QA_RESULT, allow_empty_cells=True), "SC")
+    except QaProtocolError:
+        raise
+    except ValueError as exc:
+        raise QaProtocolError("QA8", str(exc)) from exc
+    if not rows:
+        raise QaProtocolError("QA8", "Missing a table with columns SC | Spec | Status | Evidence")
+    if set(rows) != set(group):
+        raise QaProtocolError("QA7", "Expected exactly one row for each requested SC")
+    result = {}
+    for sc, (raw_spec, status, evidence) in rows.items():
+        spec = _spec_path(raw_spec) if raw_spec else ""
+        if status not in QA_STATUSES or not evidence:
+            raise QaProtocolError("QA8", f"Invalid status or missing evidence for {sc}")
+        if status == "design_deviation" and not (re.search(r"\b(U|DD)-\d+\b", evidence)
+                                                and re.search(r"\bAC-\d+\b", evidence)):
+            raise QaProtocolError("QA8", f"{sc} design_deviation needs the Design ID (U-n or DD-n) and the AC that "
+                                         "still holds in Evidence")
+        if spec != spec_for(sc) and (spec or status != "not_observable"):
+            raise QaProtocolError("QA3", f"Expected {spec_for(sc)} for {sc}")
+        exempt = []
+        if status == "not_observable":
+            prefix, sep, why = evidence.partition(":")
+            exempt = [layer.strip() for layer in prefix.split(",")]
+            if not sep or not why.strip() or set(exempt) - set(LAYERS) or len(set(exempt)) != len(exempt):
+                raise QaProtocolError("QA8", f"{sc} needs named exempt layers and a reason")
+        result[sc] = {"spec": spec, "status": status, "evidence": evidence, "exempt": exempt}
+    fixes = [{"unit": unit, "failing_check": check, "evidence": evidence}
+             for unit, check, evidence in find_table(answer, PRODUCT_FIXES)]
+    if {row["unit"] for row in fixes} - set(units):
+        raise QaProtocolError("QA7", "Product fixes contain an unknown unit")
+    return {"results": result, "product_fixes": fixes}
+
+
+def review_packet(group, evidence_ref, facts_ref, journeys, finding_tests):
+    return "\n".join([
+        "# Review QA evidence", "", f"Review {facts_ref} and {evidence_ref} for {', '.join(group)}.",
+        f"A readable listing of the same evidence (every step with its API calls and attachment paths) is "
+        f"{evidence_ref.rsplit('.', 1)[0]}.md; read it instead of scripting the JSON.",
+        "Open the evidence attachments and compare them against the approved ACs. Review any exemption reasons.",
+        REQUIREMENT_FIRST + " A design_deviation row is satisfied when its AC holds.",
+        "An api step's response attachment lists every API response of that step in call order; a web step's "
+        "screenshot, ARIA snapshot and URL show the page at the end of that step, and its frames show the page "
+        "during the step.",
+        "For an SC with data_required, use data_units to see why it requires a passing data step.",
+        "Journey sources: " + ", ".join(journeys),
+        "Related S5 finding tests: " + (", ".join(finding_tests) or "none"),
+        "Return each requested SC and AC once. Cite comma-separated step IDs belonging to that SC.",
+        "For satisfied, cite passing steps or explicitly accept a complete not_observable exemption in Problem.",
+        "For not_satisfied or weak_evidence, state the problem.",
+        "", "| SC | AC | Verdict | Steps | Problem |", "| --- | --- | --- | --- | --- |",
+    ])
+
+
+def parse_qa_review(answer, pairs, steps, exemptions=()):
+    rows = find_table(answer, QA_REVIEW, allow_empty_cells=True)
+    if not rows:
+        raise ValueError("Missing a table with columns SC | AC | Verdict | Steps | Problem")
+    seen, result = set(), []
+    for sc, ac, verdict, refs, problem in rows:
+        key = (sc, ac)
+        ids = [step.strip() for step in refs.split(",")] if refs else []
+        if key not in pairs or key in seen or any(step not in steps.get(sc, {}) for step in ids):
+            raise ValueError("QA reviewer cited an unknown or duplicate SC, AC or step")
+        if verdict == "satisfied":
+            if (not ids and (key not in exemptions or not problem)) or any(steps[sc][step] != "passed" for step in ids):
+                raise ValueError("Satisfied requires passing steps or an accepted complete exemption")
+        elif verdict not in {"not_satisfied", "weak_evidence"} or not problem:
+            raise ValueError("QA reviewer must use an allowed verdict and explain negative verdicts")
+        seen.add(key)
+        result.append({"sc": sc, "ac": ac, "verdict": verdict, "steps": ids, "problem": problem})
+    if seen != pairs:
+        raise ValueError("QA reviewer must cover every requested SC and AC")
+    return result

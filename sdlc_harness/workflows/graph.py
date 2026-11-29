@@ -73,14 +73,15 @@ class Node:
     continue_routes: tuple[Route, ...] = ()
     approve: Approval | None = None
     step_review: StepReview | None = None
+    rerun_qa: bool = False
 
 
 def _phase_four(status: str, stage: str, kind: str, *routes: Route, phase: str = "") -> Node:
     return Node(status=status, phase=phase or stage, stage=stage, kind=kind, workflow=PHASE_FOUR, continue_routes=routes)
 
 
-def _human(status: str, stage: str, approve: Approval | None, phase: str = "") -> Node:
-    return Node(status=status, phase=phase or stage, stage=stage, kind="human", approve=approve)
+def _human(status: str, stage: str, approve: Approval | None, phase: str = "", *, rerun_qa: bool = False) -> Node:
+    return Node(status=status, phase=phase or stage, stage=stage, kind="human", approve=approve, rerun_qa=rerun_qa)
 
 
 def _running(status: str, stage: str, phase: str = "", resume: tuple[str, str] = ("", "")) -> Node:
@@ -166,8 +167,8 @@ NODES: tuple[Node, ...] = (
     _human("waiting_hoc_base_review", "execution", Approval(PHASE_HOC, "approve_base_checkpoint"),
            phase="hoc_execution"),
     _human("waiting_hoc_execution_review", "execution", Approval(PHASE_HOC, "approve_final_checkpoint"),
-           phase="hoc_execution"),
-    Node("hoc_execution_approved", "hoc_execution", "execution", "terminal", PHASE_HOC),
+           phase="hoc_execution", rerun_qa=True),
+    Node("hoc_execution_approved", "hoc_execution", "execution", "terminal", PHASE_HOC, rerun_qa=True),
     # Phase 4: implementation, verification, Code Validator, then the lanes (always on since 2026-11-18)
     _phase_four("implementation_ready", "developer", "agent", Route("_continue_developer_act"),
                 phase="implementation_preparing"),

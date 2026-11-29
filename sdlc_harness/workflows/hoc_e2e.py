@@ -11,21 +11,23 @@ Playwright config without `webServer` that the agent runs against them. G15 lets
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import time
+from typing import Literal, Protocol, TypedDict
 from uuid import uuid4
 
 from ..core.errors import HarnessError
 from ..profiles import VerificationStagePolicy
 from ..storage.runtime import RuntimeStore
 from ..verification.registry import resolve_verification_stage_specs
-from ..verification.runner import VerificationRunner, _kill_process_tree, _run_scoped_env
+from ..verification.runner import VerificationRunner, _kill_process_tree, _run_bounded, _run_scoped_env
 
 AGENT_CONFIG = "docs/sdlc-local/playwright.harness.config.ts"
 _HOLD_CONFIG = "docs/sdlc-local/playwright.hold.config.ts"
@@ -60,6 +62,30 @@ test("SDLC Harness keeps the services up for one integration turn", async () => 
 """
 
 
+class SelectedTest(TypedDict):
+    path: str
+    line: int | None
+    level: Literal["api", "ui"]
+
+
+class SelectedTestResult(TypedDict):
+    status: Literal["passed", "failed", "not_found"]
+    log_ref: str
+
+
+class SelectedTestRunner(Protocol):
+    def __call__(
+        self, root: Path, tests: list[SelectedTest], *, run_id: str, policy: VerificationStagePolicy, store: RuntimeStore,
+    ) -> list[SelectedTestResult]: ...
+
+
+def _npx(failure: Callable[[str], HarnessError]) -> str:
+    npx = shutil.which("npx")
+    if npx is None:
+        raise failure("npx was not found.")
+    return npx
+
+
 def e2e_command(config: str = AGENT_CONFIG) -> str:
     """The one browser-test command the integration agent may run (G15 allows only this config)."""
 
@@ -91,6 +117,7 @@ def sandbox_browsers(runtime_root: Path) -> Path | None:
 @contextmanager
 def integration_e2e_session(
     root: Path, *, store: RuntimeStore, run_id: str, verification_policy: VerificationStagePolicy,
+    artifact_prefix: str = "hoc_e2e",
 ) -> Iterator[dict[str, str]]:
     """Yield the extra environment of one integration turn while the run's services are up."""
 
@@ -103,7 +130,7 @@ def integration_e2e_session(
     prepared = VerificationRunner().run_harness_stages(
         target_path=root, run_id=run_id, verification_policy=verification_policy, stage_ids=stages,
     )
-    prepared_log = store.write_json_artifact(run_id, f"hoc_e2e_prepare_{uuid4().hex}.json", prepared.to_dict())
+    prepared_log = store.write_json_artifact(run_id, f"{artifact_prefix}_prepare_{uuid4().hex}.json", prepared.to_dict())
     if prepared.status != "passed":
         raise failure(f"Preparing the database and web build failed: {prepared.reason} ({store.relative(prepared_log)})")
 
@@ -117,10 +144,8 @@ def integration_e2e_session(
     signals = Path(tempfile.mkdtemp(prefix="sdlc-e2e-"))
     ready, stop = signals / "ready", signals / "stop"
     scoped = {**dict(spec.fixed_env), **_run_scoped_env(run_id)}
-    npx = shutil.which("npx")
-    if npx is None:
-        raise failure("npx was not found.")
-    log_path = store.artifact_path(run_id, f"hoc_e2e_services_{uuid4().hex}.log")
+    npx = _npx(failure)
+    log_path = store.artifact_path(run_id, f"{artifact_prefix}_services_{uuid4().hex}.log")
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("wb") as log:
         process = subprocess.Popen(
@@ -146,3 +171,86 @@ def integration_e2e_session(
             for path in staged:
                 path.unlink(missing_ok=True)
             shutil.rmtree(signals, ignore_errors=True)
+
+
+def _selected_status(report, root: Path, test: SelectedTest, returncode: int) -> Literal["passed", "failed", "not_found"]:
+    if report["errors"]:
+        raise ValueError("Playwright reported errors outside the selected tests")
+    statuses = []
+    report_root = Path(report["config"]["rootDir"])
+    expected = root / test["path"]
+
+    def visit(suite):
+        for spec in suite.get("specs", []):
+            if report_root / spec["file"] != expected or (test["line"] is not None and spec["line"] != test["line"]):
+                raise ValueError("Playwright reported a test outside the selected file or line")
+            for case in spec["tests"]:
+                attempts = case["results"]
+                if (case["expectedStatus"] != "passed" or len(attempts) != 1
+                        or attempts[0]["status"] not in {"passed", "failed", "timedOut"}):
+                    raise ValueError("The selected test must run once with an expected passing status")
+                statuses.append(attempts[0]["status"])
+        for child in suite.get("suites", []):
+            visit(child)
+
+    for suite in report["suites"]:
+        visit(suite)
+    if not statuses and returncode == 0:
+        return "not_found"
+    if statuses and set(statuses) == {"passed"} and returncode == 0:
+        return "passed"
+    if any(status != "passed" for status in statuses) and returncode == 1:
+        return "failed"
+    raise ValueError("Playwright exit code disagrees with its selected test report")
+
+
+def run_selected_tests(
+    root: Path, tests: list[SelectedTest], *, run_id: str, policy: VerificationStagePolicy, store: RuntimeStore,
+) -> list[SelectedTestResult]:
+    """Run browser selectors against Harness-started services and audit Playwright's JSON result."""
+
+    def failure(message: str) -> HarnessError:
+        return HarnessError("hoc_selected_tests_failed", message, run_id=run_id)
+
+    logs = []
+    name = f"hoc_selected_tests_{uuid4().hex}.json"
+    report_path = root / "docs" / "sdlc-local" / name
+    try:
+        spec = next((item for item in resolve_verification_stage_specs(policy, run_id=run_id)
+                     if item.stage_id == "browser_e2e"), None)
+        if spec is None:
+            raise ValueError("The pinned verification policy has no browser_e2e stage")
+        npx = _npx(failure)
+        with integration_e2e_session(root, store=store, run_id=run_id, verification_policy=policy) as scoped:
+            for test in tests:
+                entry = {"test": test}
+                logs.append(entry)
+                path, line = Path(test["path"]), test["line"]
+                if (test["level"] not in {"api", "ui"} or path.anchor or not path.parts or ".." in path.parts
+                        or not (root / path).resolve().is_relative_to(root.resolve()) or (line is not None and line < 1)):
+                    raise ValueError("Expected a repo-relative api or ui test and an optional positive line")
+                # Playwright interprets file filters as regexes. Match a literal path suffix on either OS.
+                parts = ["".join(ch if not ch.isascii() or ch.isalnum() or ch in "_-" else f"\\x{ord(ch):02x}"
+                                 for ch in part) for part in path.parts]
+                separator = r"[/\\]"
+                selector = separator + separator.join(parts) + "$"
+                if line is not None:
+                    selector += f":{line}"
+                argv = [npx, "playwright", "test", selector, "--config", AGENT_CONFIG, "--reporter=json",
+                        "--retries=0", "--pass-with-no-tests"]
+                try:
+                    result = _run_bounded(
+                        argv, cwd=str(root), timeout=spec.timeout_seconds,
+                        env={**os.environ, **scoped, "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report_path)},
+                    )
+                    entry.update(argv=argv, returncode=result.returncode, stdout=result.stdout, stderr=result.stderr)
+                    report = json.loads(report_path.read_text(encoding="utf-8"))
+                    entry["report"] = report
+                    entry["status"] = _selected_status(report, root.resolve(), test, result.returncode)
+                finally:
+                    report_path.unlink(missing_ok=True)
+    except (OSError, ValueError, KeyError, TypeError, HarnessError, subprocess.TimeoutExpired) as exc:
+        store.write_json_artifact(run_id, name, {"tests": logs, "error": str(exc)})
+        raise failure(f"Could not verify selected tests ({name}): {exc}") from exc
+    log_ref = store.relative(store.write_json_artifact(run_id, name, {"tests": logs}))
+    return [{"status": entry["status"], "log_ref": log_ref} for entry in logs]

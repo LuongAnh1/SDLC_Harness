@@ -23,7 +23,7 @@ _NO_COMMIT_RESULTS = {"scope_rejected", "no_changes"}
 _MERGE_RESULTS = {"merged", "merge_conflict", "integration_gate_failed"}
 _REPAIR_RESULTS = {"own_gate_failed", "merge_conflict", "integration_gate_failed"}
 _FIX_KINDS = _REPAIR_RESULTS | {"scope_rejected", "reviewer", "integration"}
-_SCOPE_CAUSES = {"parallel", "review_rejected"}
+_SCOPE_CAUSES = {"parallel", "review_rejected", "finding_test_locked", "finding_test_only_tests", "protected_path", "qa_journey_scope"}
 
 
 def _agent_events(agent_id: str, events: Iterable[Mapping[str, object]]) -> list[Mapping[str, object]]:

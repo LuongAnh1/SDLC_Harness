@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import json
+import os
 import re
 
 from ...repo_context.plan_facts import clean_path
@@ -15,9 +16,10 @@ _INTENT_RULE = (
 )
 _FORBIDDEN_RULE = (  # G15, enforced by the Codex transport
     "Never run docker, database clients or migrations, seed scripts, `npm run test:e2e` or other browser-test runs "
-    "(except the command a Running your specs section gives), server scripts, network clients, inline node or "
-    "python scripts, package installs, git commands that change history or branches, or process control: the Harness "
-    "stops the run when a turn starts one."
+    "(except the command a Running your specs section gives), servers or dev/preview scripts, network clients, "
+    "package installs, git commands that change commits, refs, branches or the stash, or process control. Inline "
+    "node or python may read files but not open connections or start processes. The Harness kills such a command "
+    "as it starts and hands the turn back to you with the reason; a third time in one turn stops the run."
 )
 
 
@@ -108,6 +110,15 @@ def write_scope(
     return frozenset(_barrel_paths(plan, barrels).union(*map(_task_files, _tasks(plan, tasks))))
 
 
+def is_protected_path(path: str, protected_paths: Collection[str]) -> bool:
+    key = os.path.normcase(path).replace("\\", "/")
+    for path in protected_paths:
+        prefix = os.path.normcase(path).replace("\\", "/").rstrip("/")
+        if key == prefix or key.startswith(prefix + "/"):
+            return True
+    return False
+
+
 def classify_outside_files(
     plan: Mapping[str, object],
     files: Iterable[str],
@@ -148,7 +159,7 @@ def classify_outside_files(
     return result
 
 
-def _table_rows(lines: Sequence[str], header: tuple[str, ...]) -> list[tuple[str, ...]]:
+def _table_rows(lines: Sequence[str], header: tuple[str, ...], *, allow_empty_cells=False) -> list[tuple[str, ...]]:
     rows = []
     for line in "\n".join(lines).strip().split("\n"):
         cells = re.split(r"(?<!\\)\|", line.strip())
@@ -160,7 +171,7 @@ def _table_rows(lines: Sequence[str], header: tuple[str, ...]) -> list[tuple[str
             or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in rows[1])):
         raise ValueError(f"Expected a non-empty Markdown table with columns {', '.join(header)}")
     for path, *values in rows[2:]:
-        if len(values) != len(header) - 1 or not all(values) or not _is_repo_path(path):
+        if len(values) != len(header) - 1 or (not allow_empty_cells and not all(values)) or not _is_repo_path(path):
             raise ValueError(f"Invalid or duplicate {header[0]} row for {path!r}")
     return rows[2:]
 
@@ -328,7 +339,7 @@ def parse_base_review(answer: str, units: Collection[str], known_ids: Collection
     return findings
 
 
-def _optional_turn_table(answer: str, title: str, header: tuple[str, ...]) -> list[tuple[str, ...]]:
+def _optional_turn_table(answer: str, title: str, header: tuple[str, ...], *, allow_empty_cells=False) -> list[tuple[str, ...]]:
     parse_turn_end(answer)
     lines = _answer_lines(answer)[:-1]
     headings = [i for i, line in enumerate(lines) if line.strip() == title]
@@ -338,12 +349,12 @@ def _optional_turn_table(answer: str, title: str, header: tuple[str, ...]) -> li
         raise ValueError(f"Expected at most one {title} section")
     section = lines[headings[0] + 1:]
     end = next((i for i, line in enumerate(section) if re.match(r"#{1,6} ", line.strip())), len(section))
-    return _table_rows(section[:end], header)
+    return _table_rows(section[:end], header, allow_empty_cells=allow_empty_cells)
 
 
-def parse_product_fixes(answer: str, units: Collection[str]) -> list[dict[str, str]]:
+def parse_product_fixes(answer: str, units: Collection[str] | None) -> list[dict[str, str]]:
     rows = _optional_turn_table(answer, "## Product fixes", ("Unit", "Failing check", "Evidence"))
-    if {row[0] for row in rows} - set(units):
+    if units is not None and {row[0] for row in rows} - set(units):
         raise ValueError("G14 product fixes cite unknown units")
     return [{"unit": unit, "failing_check": check, "evidence": evidence}
             for unit, check, evidence in rows]
@@ -356,6 +367,108 @@ def parse_rejected_findings(answer: str, finding_ids: Collection[str]) -> dict[s
     return {finding: evidence[0] for finding, evidence in rows.items()}
 
 
+def _finding_line(item: Mapping[str, object]) -> str:
+    return (f"- {item['finding_id']} · {', '.join(item['units'])} · {', '.join(item['refs'])} · "
+            f"{item['problem']} · {item['evidence']}")
+
+
+def finding_tests_packet(findings, *, correction, locked, unit_dirs=()):
+    lines = [
+        "", "## Write finding tests", "",
+        "Write a test for each finding that asserts the behavior the approved Requirement or Design requires.",
+        "This commit may contain only browser specs under the e2e roots or unit test files.",
+        "A reproduced test locks its relative imports through the run. Use a package import for product code "
+        "the fix needs to edit.",
+        "The named test must fail on current H. Report a raw repo-relative spec path or path:line and level api or ui.",
+        "For path:line, use the line where the test( call starts. Do not use an assertion or failure-report line. "
+        "Omit :line to select every test in the file.",
+        "If the finding cannot be tested, leave Test and Level blank and explain in Untestable reason.",
+        "For a test, leave Untestable reason blank. Use the normal Out of scope section for proposed scope extensions.",
+    ]
+    if unit_dirs:
+        lines += [
+            "For a unit row, create a new unit test file containing only that finding's test(s).",
+            "It must fail on current H for the finding's reason and nothing else. Report the file with level unit "
+            "and no :line.",
+            "Unit test directories: " + ", ".join(sorted(unit_dirs)),
+        ]
+    else:
+        lines.append("Unit finding tests are unavailable in this run. Use an Untestable reason if one is needed.")
+    if locked:
+        lines.append("Previously reproduced finding tests are locked: " + ", ".join(sorted(locked)))
+    for item in findings:
+        lines.append(_finding_line(item))
+        if correction:
+            message = ("Your test passes on current H; it must reproduce this finding."
+                       if item["status"] == "passed" else "Your selector matched no test; correct the selector or spec.")
+            lines.append(f"  - {item['test']} · {message}")
+    lines += [
+        "", "Return exactly one row per listed finding, then DONE after any other required sections.",
+        *(["A correction must name a test for each listed finding."] if correction else []),
+        "## Finding tests", "| F-n | Test | Level | Untestable reason |", "| --- | --- | --- | --- |", "",
+    ]
+    return "\n".join(lines)
+
+
+def parse_finding_tests(answer, ids, scope, roots, *, new_unit_paths=(), correction=False):
+    rows = _unique_rows(_optional_turn_table(
+        answer, "## Finding tests", ("F-n", "Test", "Level", "Untestable reason"), allow_empty_cells=True,
+    ), "F-n")
+    if rows.keys() != set(ids):
+        raise ValueError("## Finding tests must list each requested F-n exactly once")
+    selections = []
+    unit_paths = set()
+    for finding_id, (test, level, reason) in rows.items():
+        path, _, line = test.partition(":")
+        if test and level == "unit":
+            if reason or test != path or not _is_repo_path(path) or path not in new_unit_paths or path in unit_paths:
+                raise ValueError(f"Expected a new unit test file for {finding_id}, without a line selector: {test!r}")
+            unit_paths.add(path)
+        elif test:
+            if (reason or level not in {"api", "ui"} or not _is_repo_path(path) or path not in scope
+                    or not is_e2e_spec(path, roots) or (":" in test and not re.fullmatch(r"[1-9][0-9]*", line))):
+                raise ValueError(f"Invalid browser test for {finding_id}: {test!r}")
+        elif not reason or level or correction:
+            raise ValueError(f"Expected a test or an untestable reason for {finding_id}")
+        selections.append({"finding_id": finding_id, "test": test or None, "path": path or None,
+                           "line": int(line) if line else None, "level": level or None, "untestable_reason": reason or None})
+    return selections
+
+
+def _under_e2e_root(path: str, roots: Collection[str]) -> bool:
+    return any(path.startswith(root.rstrip("/") + "/") for root in roots)
+
+
+def is_e2e_spec(path: str, roots: Collection[str]) -> bool:
+    return re.search(r"\.spec\.[cm]?[jt]sx?$", path) is not None and _under_e2e_root(path, roots)
+
+
+def is_unit_test(path: str, rules: Mapping[str, object]) -> bool:
+    return path.endswith(tuple(rules.get("test_suffixes", ()))) and not _under_e2e_root(
+        path, rules.get("e2e_roots", ()),
+    )
+
+
+def finding_recheck_packet(findings, fixes):
+    lines = [
+        "# reviewer-final recheck", "", "Read-only review. Do not change any file.",
+        "Check whether each fix implements the approved Requirement or Design. Read each listed git show diff.",
+    ]
+    for item in findings:
+        finding_id = item["finding_id"]
+        lines.append(_finding_line(item))
+        lines.extend(f"  - {fix['agent_id']} · {fix['sha']} · {fix['diff_ref']}" for fix in fixes[finding_id])
+    return "\n".join([*lines, "", "Return exactly one row per finding with Verdict ok or not_ok and evidence.",
+                       "| F-n | Verdict | Evidence |", "| --- | --- | --- |", ""])
+
+
+def parse_finding_recheck(answer, ids):
+    rows = _path_table(_answer_lines(answer), ("F-n", "Verdict", "Evidence"))
+    if rows.keys() != set(ids) or any(verdict not in {"ok", "not_ok"} for verdict, _ in rows.values()):
+        raise ValueError("Expected one ok/not_ok recheck verdict with evidence per requested F-n")
+    return rows
+
+
 def _fix_lines(fix: Mapping[str, object]) -> list[str]:
     kind = fix["kind"]
     if kind == "scope_rejected":
@@ -365,7 +478,7 @@ def _fix_lines(fix: Mapping[str, object]) -> list[str]:
         if fix.get("causes"):
             for cause in fix["causes"]:
                 why = cause["cause"]
-                if why not in {"parallel", "review_rejected"}:
+                if why not in {"parallel", "review_rejected", "finding_test_locked", "finding_test_only_tests", "protected_path", "qa_journey_scope"}:
                     raise ValueError(f"Unknown scope rejection cause {why!r}")
                 lines.append(f"- `{cause['file']}` · `{why}` · {cause['detail']}")
         else:
@@ -384,16 +497,24 @@ def _fix_lines(fix: Mapping[str, object]) -> list[str]:
         lines.append("- The Harness already merged the latest H into your branch.")
     if kind in {"own_gate_failed", "integration_gate_failed"}:
         lines.append(f"- Gate log `{fix['log_ref']}`")
+        if fix.get("summary"):
+            lines.append(f"- {fix['summary']}")
     if kind == "integration_gate_failed":
         lines.append("- Suspect commits " + (", ".join(fix["suspects"]) or "none"))
     elif kind == "merge_conflict":
         lines.append("- Conflicting files " + ", ".join(f"`{path}`" for path in fix["files"]))
     elif kind == "reviewer":
         if fix.get("findings"):
-            lines += [
-                f"- `{item['finding_id']}` · {', '.join(item['units'])} · {', '.join(item['refs'])} · "
-                f"{item['problem']} · {item['evidence']}" for item in fix["findings"]
-            ]
+            for item in fix["findings"]:
+                lines.append(_finding_line(item))
+                if item.get("red_ref"):
+                    lines.append(f"  - Make {item['test']} turn green. Its red result is in {item['red_ref']}.")
+                elif item.get("not_reproduced"):
+                    lines.append(f"  - {item['test']} did not reproduce the finding. Reviewer will recheck the fix.")
+                elif item.get("untestable_reason"):
+                    lines.append(f"  - Untestable: {item['untestable_reason']}. Reviewer will recheck the fix.")
+                if item.get("retry_evidence"):
+                    lines.append(f"  - Previous fix evidence: {item['retry_evidence']}")
             if fix.get("final"):
                 lines += [
                     "Fix each assigned finding or reject it with evidence in a `## Rejected findings` section.",
@@ -444,6 +565,8 @@ def turn_packet(
     integration_pass: int | None = None,
     integration_facts: str = "",
     e2e_command: str | None = None,
+    expect_red: bool = False,
+    protected_paths: Collection[str] = (),
 ) -> str:
     """Render a normal or fix turn. The caller supplies new Design paths and undelivered events."""
 
@@ -488,8 +611,9 @@ def turn_packet(
                 "The Harness has prepared the run database and the web build and started the API and web services "
                 "for this turn. Run the browser specs you write or change, as often as you need, with exactly:",
                 f"`{e2e_command}`",
-                "Any other browser-test command stops the run. Make every spec you changed pass before DONE; the "
-                "Harness still runs the full pipeline after your turn.",
+                "Any other browser-test command stops the run.",
+                "Use the command to verify that the selected finding tests reproduce the findings on current H."
+                if expect_red else "Make every spec you changed pass before DONE; the Harness still runs its own checks.",
             ]
 
     lines += ["", "## Tasks and units", ""]
@@ -501,7 +625,7 @@ def turn_packet(
     lines += ["", "## Write scope", ""]
     lines += [
         f"- `{path}`" + (" (new)" if path in new_files else "") + (" (extended)" if path in extended else "")
-        for path in sorted(scope)
+        for path in sorted(scope) if not is_protected_path(path, protected_paths)
     ] or ["- None."]
     lines += ["", "## Existing tests", ""]
     tests = {clean_path(path) for task in selected for path in task["tests"]}

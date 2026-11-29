@@ -1,0 +1,201 @@
+"""Harness-owned QA fixtures, read-only database session and evidence command."""
+
+from __future__ import annotations
+
+from contextlib import ExitStack, contextmanager
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+from urllib.parse import urlsplit, urlunsplit
+from uuid import uuid4
+
+from ..agents.developer.hoc_qa_packets import QA_CONFIG, QA_LOCAL, QA_SELF_CHECK
+from ..core.errors import HarnessError
+from ..verification.runner import _run_bounded
+from .hoc_e2e import _npx, integration_e2e_session
+from .hoc_qa_control import control_server, seed_argv
+
+OUTPUT = "test-results/hoc-qa"
+_CONFIG = """import base from "../../../playwright.config";
+
+const servers = Array.isArray(base.webServer) ? base.webServer : [base.webServer];
+const api = servers.find(server => server?.name === "api");
+if (!api?.url) throw new Error("The pinned Playwright config must name the API health server");
+// A parallel QA group runs against its own app copy; the Harness passes its addresses (owner 2026-11-29).
+process.env.SDLC_QA_API_URL ||= new URL(api.url).origin;
+const web = process.env.SDLC_QA_WEB_URL;
+const use = (base) => ({ ...base, ...(web ? { baseURL: web } : {}), trace: "on" });
+
+export default {
+  ...base, testDir: "../../../tests/qa", testMatch: "**/*.qa.ts",
+  projects: base.projects?.map(project => ({
+    ...project, testDir: "../../../tests/qa", testMatch: "**/*.qa.ts",
+    retries: 0, use: use(project.use),
+  })),
+  outputDir: "../../../test-results/hoc-qa", webServer: undefined,
+  reporter: "line", retries: 0, workers: 1, forbidOnly: true,
+  use: use(base.use),
+};
+"""
+_ROLE_SQL = """
+const { Client } = require("pg");
+const [action, role, password] = process.argv.slice(1);
+if (!/^sdlc_qa_[a-f0-9]+$/.test(role) || !/^[a-f0-9]+$/.test(password)) throw Error("Invalid role identity");
+const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000 });
+(async () => {
+  await client.connect();
+  try {
+    await client.query("BEGIN");
+    if (action === "create") {
+      const db = (await client.query("SELECT current_database() AS name")).rows[0].name;
+      const quoted = '"' + db.replaceAll('"', '""') + '"';
+      await client.query("CREATE ROLE " + role + " LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '" + password + "'");
+      await client.query("GRANT CONNECT ON DATABASE " + quoted + " TO " + role);
+      await client.query("GRANT USAGE ON SCHEMA public TO " + role);
+      await client.query("GRANT SELECT ON ALL TABLES IN SCHEMA public TO " + role);
+      await client.query("ALTER ROLE " + role + " SET default_transaction_read_only = on");
+    } else {
+      await client.query("DROP OWNED BY " + role);
+      await client.query("DROP ROLE " + role);
+    }
+    await client.query("COMMIT");
+  } finally {
+    await client.end();
+  }
+})().catch(error => { console.error(error.code || "QA database role failed"); process.exitCode = 1; });
+"""
+
+
+def _failure(message):
+    return HarnessError("hoc_qa_runner_failed", message)
+
+
+def _node():
+    executable = shutil.which("node")
+    if executable is None:
+        raise _failure("Node.js is required for H-OC QA")
+    return executable
+
+
+def check_sources(root: Path, files: list[str]) -> dict[str, list[dict[str, str]]]:
+    if not files:
+        return {}
+    script = Path(__file__).with_name("hoc_qa_source.cjs")
+    result = _run_bounded([_node(), str(script), *files], cwd=str(root), env=dict(os.environ), timeout=30)
+    if result.returncode:
+        raise _failure("The QA syntax checker failed: " + result.stderr[-1000:])
+    issues = json.loads(result.stdout)
+    if not isinstance(issues, dict) or set(issues) != set(files):
+        raise _failure("The QA syntax checker did not return the requested files")
+    return issues
+
+
+_ADMIN_KEYS = ("POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB", "SDLC_POSTGRES_PORT", "COMPOSE_PROJECT_NAME",
+               "PGUSER", "PGPASSWORD", "PGHOST", "PGPORT", "PGDATABASE")
+
+
+@contextmanager
+def readonly_role(root, admin):
+    """A SELECT-only Postgres role on the database of `admin`; yields its connection URL, drops it at the end."""
+
+    role, password = "sdlc_qa_" + uuid4().hex, uuid4().hex
+    parsed = urlsplit(admin)
+    readonly = urlunsplit(parsed._replace(netloc=f"{role}:{password}@{parsed.hostname}:{parsed.port}"))
+
+    def manage(action):
+        result = _run_bounded([_node(), "-e", _ROLE_SQL, action, role, password], cwd=str(root),
+                              env={**os.environ, "DATABASE_URL": admin}, timeout=30)
+        if result.returncode:
+            raise _failure(f"Could not {action} the QA read-only database role")
+
+    manage("create")
+    try:
+        yield readonly
+    finally:
+        manage("drop")
+
+
+@contextmanager
+def staged_qa_files(root):
+    """The Harness's QA fixture, config and self-check tool inside H for the session (never committed)."""
+
+    local = root / QA_LOCAL
+    fixture = Path(__file__).with_name("hoc_qa_fixture.ts.txt").read_text(encoding="utf-8")
+    from .hoc_qa_selfcheck import launcher  # imports this module
+
+    tool = launcher(Path(__file__).resolve().parents[2], sys.executable)
+    staged = {local / "harness.ts": fixture, root / QA_CONFIG: _CONFIG, root / QA_SELF_CHECK: tool}
+    written = []
+    try:
+        if local.resolve() != local:
+            raise _failure("QA staging directory must stay inside the worktree")
+        local.mkdir(parents=True, exist_ok=True)
+        for file, content in staged.items():
+            # A killed run leaves the Harness's own staged files behind (r4 SQ 2026-11-29); reuse them only when
+            # they hold exactly the Harness text, anything else may be a planted fixture or config.
+            if file.is_symlink() or (file.exists() and file.read_text(encoding="utf-8").replace("\r\n", "\n")
+                                     != content.replace("\r\n", "\n")):
+                raise _failure("Unexpected existing QA fixture or config")
+            file.write_text(content, encoding="utf-8")
+            written.append(file)
+        yield
+        if any(not file.is_file() or file.read_text(encoding="utf-8") != content.replace("\r\n", "\n")
+               for file, content in staged.items()):
+            raise _failure("The staged QA fixture or config was modified")
+    finally:
+        for file in written:
+            file.unlink(missing_ok=True)
+
+
+def isolated_env(env):
+    """`env` without the database admin credentials (the QA role connects with its read-only URL only)."""
+
+    return {**env, **dict.fromkeys(_ADMIN_KEYS, "")}
+
+
+@contextmanager
+def qa_session(root, *, store, run_id, verification_policy):
+    argv = seed_argv(verification_policy, run_id=run_id) if verification_policy is not None else None
+    with integration_e2e_session(root, store=store, run_id=run_id, verification_policy=verification_policy,
+                                 artifact_prefix="hoc_qa") as env, readonly_role(root, env["DATABASE_URL"]) as readonly, \
+            staged_qa_files(root), control_server(root, env["DATABASE_URL"], env=env, argv=argv) as control:
+        yield {**isolated_env(env), "SDLC_E2E_CONFIG": QA_CONFIG, "DATABASE_URL": readonly,
+               "SDLC_QA_DATABASE_URL": readonly, **control}
+
+
+@contextmanager
+def qa_group_session(root, roles, *, store, run_id, verification_policy):
+    """One app copy per parallel QA role (owner 2026-11-29): its own database copy, API and web build, so a group's
+    writes and the counts it checks never meet another group's. Yields {role: env}."""
+
+    from .hoc_qa_copies import app_copies  # imports this module
+
+    argv = seed_argv(verification_policy, run_id=run_id) if verification_policy is not None else None
+    with app_copies(root, roles, store=store, run_id=run_id, verification_policy=verification_policy) as copies, \
+            staged_qa_files(root), ExitStack() as roles_stack:
+        envs = {}
+        for role, copy in copies.items():
+            readonly = roles_stack.enter_context(readonly_role(root, copy["admin_url"]))
+            control = roles_stack.enter_context(control_server(root, copy["admin_url"], env=copy["env"], argv=argv))
+            envs[role] = {**isolated_env(copy["env"]), "SDLC_E2E_CONFIG": QA_CONFIG, "DATABASE_URL": readonly,
+                          "SDLC_QA_DATABASE_URL": readonly, "SDLC_QA_API_URL": copy["api_url"],
+                          "SDLC_QA_WEB_URL": copy["web_url"], **control}
+        yield envs
+
+
+def run_evidence(root, *, store, run_id, verification_policy):
+    """Run committed QA journeys with the pinned production-preview services."""
+    with qa_session(root, store=store, run_id=run_id, verification_policy=verification_policy) as env:
+        report = root / QA_LOCAL / f"report-{uuid4().hex}.json"
+        argv = [_npx(_failure), "playwright", "test", "--config", QA_CONFIG, "--reporter=json",
+                "--retries=0", "--pass-with-no-tests"]
+        try:
+            result = _run_bounded(argv, cwd=str(root), timeout=900,
+                                  env={**os.environ, **env, "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report)})
+            return json.loads(report.read_text(encoding="utf-8")), result.returncode
+        except (OSError, ValueError) as exc:
+            raise _failure(f"Could not read the Playwright QA report: {exc}") from exc
+        finally:
+            report.unlink(missing_ok=True)

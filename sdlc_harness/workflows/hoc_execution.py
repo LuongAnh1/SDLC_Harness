@@ -16,7 +16,12 @@ from ..repo_context.plan_facts import clean_path
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..workspaces.agent_worktrees import AgentWorktrees, make_merge_gate
 from .hoc_e2e import integration_e2e_session
-from .hoc_execution_flow import HocExecutionContext, extend_integration_budget, run_hoc_execution
+from .hoc_qa_runtime import qa_group_session, qa_session
+from ..verification.parallel_services import parallel_services_spec
+from .graph import node_for
+from .hoc_execution_flow import (
+    HocExecutionContext, append_resumed, extend_integration_budget, resume_after_stop, run_hoc_execution,
+)
 from .phase4 import _verification_policy_for_state
 
 _PHASE = "hoc_execution"
@@ -30,6 +35,7 @@ _RUN_ACTIONS = ["continue_run", "get_status", "restart_execution", "cancel_run"]
 _REVIEW_ACTIONS = ["approve_checkpoint", "get_status", "restart_execution", "cancel_run"]
 _BLOCKED_ACTIONS = ["get_status", "restart_execution", "cancel_run"]
 INTEGRATION_BUDGET_ID = "hoc_integration_repairs"
+QA_BUDGET_ID = "hoc_qa_repairs"
 
 
 class HocExecutionWorkflow:
@@ -50,6 +56,12 @@ class HocExecutionWorkflow:
             "reviewer_effort": self.settings.hoc_codex_reviewer_effort,
             "mode": self.settings.hoc_execution_mode,
             "pause_after_base": self.settings.hoc_base_review_pause,
+            "qa_enabled": self.settings.hoc_qa_enabled,
+            "qa_parallel": self.settings.hoc_qa_parallel,
+            "turn_timeout": self.settings.hoc_turn_timeout,
+            "ram_reserve_percent": self.settings.hoc_ram_reserve_percent,
+            "ram_floor_percent": self.settings.hoc_ram_floor_percent,
+            "qa_copies": self.settings.hoc_qa_copies,
         }
         if config["worker"] == "opencode":
             raise HarnessError("hoc_worker_unavailable", "The H-OC execution worker opencode is unavailable.", run_id=run_id)
@@ -88,7 +100,7 @@ class HocExecutionWorkflow:
         self._require_no_restart(state)
         state["approved_artifacts"]["hoc_execution_review"] = checkpoint
         return self._update(state, status="hoc_execution_approved", pending_checkpoint=None,
-                            allowed_next_actions=["get_status"], last_error=None,
+                            allowed_next_actions=["get_status", "restart_execution", "rerun_qa"], last_error=None,
                             summary_for_user="Anh đã duyệt báo cáo thực thi H-OC.")
 
     def continue_execution(self, *, run_id: str) -> dict[str, object]:
@@ -101,8 +113,8 @@ class HocExecutionWorkflow:
     def adjust_budget(self, *, run_id: str, budget_id: str, limit: int, reason: str) -> dict[str, object]:
         """Owner action: a run blocked only by its integration repair budget gets more rounds and resumes in place."""
 
-        if budget_id != INTEGRATION_BUDGET_ID:
-            raise HarnessError("budget_id_invalid", f"H-OC execution has only the {INTEGRATION_BUDGET_ID} budget.",
+        if budget_id not in {INTEGRATION_BUDGET_ID, QA_BUDGET_ID}:
+            raise HarnessError("budget_id_invalid", "H-OC supports hoc_integration_repairs and hoc_qa_repairs.",
                                run_id=run_id)
         if not reason.strip():
             raise HarnessError("budget_reason_required", "A budget change needs a reason.", run_id=run_id)
@@ -112,7 +124,8 @@ class HocExecutionWorkflow:
             if state.get("current_phase") != _PHASE or state.get("status") != "blocked" or state.get("hoc_restart"):
                 raise HarnessError("budget_not_exhausted", "Only a blocked H-OC run can get a larger budget.",
                                    run_id=run_id)
-            event = extend_integration_budget(self.store, run_id, limit=limit, reason=reason.strip())
+            event = extend_integration_budget(self.store, run_id, limit=limit, reason=reason.strip(),
+                                              budget=budget_id.removeprefix("hoc_"))
             state.setdefault("recoveries", []).append({
                 "code": "adjust_budget", "budget_id": budget_id, "previous_limit": event["previous"], "limit": limit,
                 "reason": reason.strip(), "recovered_at": utc_now_iso(),
@@ -120,15 +133,139 @@ class HocExecutionWorkflow:
             return self._update(
                 state, status=_RUNNING, pending_checkpoint=None, pending_step_review=None,
                 allowed_next_actions=_RUN_ACTIONS, last_error=None,
-                summary_for_user=f"Đã nâng ngân sách sửa tích hợp lên {limit} vòng. Anh chạy continue-run để thực thi tiếp.",
+                summary_for_user=f"Đã nâng ngân sách {budget_id} lên {limit} vòng. Anh chạy continue-run để thực thi tiếp.",
             )
+
+    def resume_execution(self, *, run_id: str, reason: str) -> dict[str, object]:
+        """Owner action: continue a blocked H-OC run whose stop was not a spent budget, in place."""
+
+        if not reason.strip():
+            raise HarnessError("execution_resume_reason_required", "A resume needs a reason.", run_id=run_id)
+        worktrees = AgentWorktrees(self.settings, run_id=run_id)
+        with worktrees.manager.hoc_execution_lock(run_id):
+            state = self.store.read_state(run_id)
+            if state.get("current_phase") != _PHASE or state.get("status") != "blocked" or state.get("hoc_restart"):
+                raise HarnessError("execution_resume_unavailable", "Only a blocked H-OC run can resume.", run_id=run_id)
+            event = resume_after_stop(self.store, run_id, reason=reason.strip())
+            state.setdefault("recoveries", []).append({
+                "code": "resume_execution", "stopped_reason": event["stopped_reason"], "reason": reason.strip(),
+                "recovered_at": utc_now_iso(),
+            })
+            return self._update(
+                state, status=_RUNNING, pending_checkpoint=None, pending_step_review=None,
+                allowed_next_actions=_RUN_ACTIONS, last_error=None,
+                summary_for_user="Đã cho chạy tiếp sau lần dừng. Anh chạy continue-run để thực thi tiếp.",
+            )
+
+    def rerun_qa(self, *, run_id: str, reason: str, from_commit: str | None = None) -> dict[str, object]:
+        """Start a new SQ epoch: archive the previous one, keep every S0–S5 event.
+
+        Without `from_commit` H stays as it is. With it (owner 2026-11-29) H goes back to that commit first, which
+        may only drop journey commits (`tests/qa/`): the dropped commits are bundled into the audit directory. A run
+        stopped or interrupted during SQ (blocked, or killed while running) can rerun QA too.
+        """
+        if not reason.strip():
+            raise HarnessError("qa_rerun_reason_required", "A QA rerun needs a reason.", run_id=run_id)
+        worktrees = AgentWorktrees(self.settings, run_id=run_id)
+        with worktrees.manager.hoc_execution_lock(run_id):
+            state = self.store.read_state(run_id)
+            node = node_for(str(state.get("status")))
+            run = self.store.run_dir(run_id).resolve()
+            execution = run / "hoc_execution"
+            record_path = execution / "flow_v1.json"
+            record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
+            stopped_in_sq = (state.get("current_phase") == _PHASE and state.get("status") in {"blocked", _RUNNING}
+                             and bool(record.get("integration_done")) and bool(record.get("final_review_done")))
+            if not (node and node.rerun_qa or stopped_in_sq) or state.get("hoc_restart"):
+                raise HarnessError("qa_rerun_unavailable", "The run has no finished or stopped SQ stage to rerun.",
+                                   run_id=run_id)
+            h = worktrees.root(None)
+            marker = state.get("hoc_qa_rerun")
+            if not marker:
+                if not (record.get("execution_ready") or stopped_in_sq):
+                    raise HarnessError("qa_rerun_unavailable", "The H-OC checkpoint is incomplete.", run_id=run_id)
+                head = worktrees._git(h, "rev-parse", "HEAD").stdout.decode().strip()
+                target = self._qa_rerun_target(worktrees, h, head, from_commit, run_id) if from_commit else None
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+                marker = {"from_status": state["status"], "reason": reason.strip(), "h_from": head,
+                          "from_commit": target, "directory": f"qa_rerun_{stamp}",
+                          "epoch": record.get("qa_epoch", 0) + 1}
+                state["hoc_qa_rerun"] = marker
+                self.store.write_state(state)
+            audit = run / "audit" / marker["directory"]
+            if audit.resolve() != audit or audit.parent != run / "audit":
+                raise HarnessError("qa_rerun_unavailable", "Invalid QA rerun audit path.", run_id=run_id)
+            audit.mkdir(parents=True, exist_ok=True)
+            if marker.get("from_commit"):
+                self._reset_for_qa(worktrees, h, marker, audit)
+            for name in ("qa_evidence_v1.json", "qa_evidence_v1.md", "qa"):
+                self._archive(execution / name, audit / name)
+            artifact_dir = run / "artifacts"
+            # [-_] also takes the parallel group roles (codex_qa-g1_<hex>_answer.txt, codex_qa_g1_session_v1.json).
+            for pattern in ("codex_qa[-_]*", "codex_reviewer[-_]qa[-_]*", "hoc_qa_*"):
+                for path in artifact_dir.glob(pattern):
+                    self._archive(path, audit / path.name)
+            stopped = record.pop("stopped", None)
+            record.update(qa_epoch=marker["epoch"], qa_done=False, execution_ready=False, final_review_done=True)
+            self.store._write_json(record_path, record)
+            # A new epoch is an owner resume: an earlier AgentStopped no longer stops the replay.
+            append_resumed(execution / "agent_events.jsonl", reason=f"rerun-qa epoch {marker['epoch']}: "
+                           f"{marker['reason']}", stopped_reason=(stopped or {}).get("reason"))
+            state.pop("hoc_qa_rerun")
+            state.pop("hoc_call_active", None)
+            state["hoc_execution"]["qa_rerun"] = True
+            state["approved_artifacts"].pop("hoc_execution_review", None)
+            for key in ("hoc_qa_evidence", "hoc_qa_evidence_markdown"):
+                state["latest_artifacts"].pop(key, None)
+            state.setdefault("recoveries", []).append({
+                "code": "rerun_qa", "from_status": marker["from_status"], "reason": marker["reason"],
+                "audit_dir": self.store.relative(audit), "qa_epoch": marker["epoch"], "recovered_at": utc_now_iso(),
+                **({"h_from": marker["h_from"], "from_commit": marker["from_commit"]} if marker.get("from_commit")
+                   else {}),
+            })
+            self._running(state)
+        return self._advance(run_id)
+
+    @staticmethod
+    def _qa_rerun_target(worktrees, h, head, from_commit, run_id):
+        """The full sha of `from_commit` when going back there only drops journeys (tests/qa/)."""
+
+        found = worktrees._git(h, "rev-parse", "--verify", "--quiet", f"{from_commit}^{{commit}}", check=False)
+        target = found.stdout.decode().strip()
+        if found.returncode or not target:
+            raise HarnessError("qa_rerun_commit_invalid", f"{from_commit} is not a commit of H.", run_id=run_id)
+        if worktrees._git(h, "merge-base", "--is-ancestor", target, head, check=False).returncode:
+            raise HarnessError("qa_rerun_commit_invalid", f"{from_commit} is not an ancestor of H.", run_id=run_id)
+        changed = [path for path in worktrees._git(h, "diff", "--name-only", target, head).stdout.decode().splitlines()
+                   if not path.startswith("tests/qa/")]
+        if changed:
+            raise HarnessError("qa_rerun_commit_invalid", "Going back would drop changes outside tests/qa/ ("
+                               + ", ".join(changed[:5]) + "); use restart-execution instead.", run_id=run_id)
+        return target
+
+    @staticmethod
+    def _reset_for_qa(worktrees, h, marker, audit):
+        """Bundle the journey commits after `from_commit`, keep H's QA scratch files, reset H (rerun-safe)."""
+
+        target = marker["from_commit"]
+        if worktrees._git(h, "rev-parse", "HEAD").stdout.decode().strip() != target:
+            bundle = audit / "h_qa_commits.bundle"
+            if not bundle.exists():
+                worktrees._git(h, "bundle", "create", str(bundle), "HEAD", f"^{target}")
+            worktrees._git(h, "reset", "--hard", target)
+        worktrees._git(h, "clean", "-fdq", "--", "tests/qa")
+        local = h / "docs" / "sdlc-local" / "qa"
+        if local.is_dir() and not (audit / "h_local_qa").exists():
+            local.rename(audit / "h_local_qa")
+        if worktrees._git(h, "status", "--porcelain").stdout.strip():
+            raise HarnessError("qa_rerun_unavailable", "H is not clean after going back for the QA rerun.")
 
     def restart_execution(self, *, run_id: str, reason: str) -> dict[str, object]:
         if not reason.strip():
             raise HarnessError("execution_restart_reason_required", "An execution restart needs a reason.", run_id=run_id)
         state = self.store.read_state(run_id)
         if state.get("current_phase") != _PHASE or state.get("status") not in {
-            _RUNNING, _BASE_REVIEW, _FINAL_REVIEW, "blocked",
+            _RUNNING, _BASE_REVIEW, _FINAL_REVIEW, "blocked", "hoc_execution_approved",
         } or not isinstance(state.get("hoc_execution"), dict):
             raise HarnessError("execution_restart_not_allowed", "This run cannot restart H-OC execution.", run_id=run_id)
         worktrees = AgentWorktrees(self.settings, run_id=run_id)
@@ -161,7 +298,7 @@ class HocExecutionWorkflow:
             for name in ("hoc_execution", "hoc_execution_inputs"):
                 self._archive(run_dir / name, audit / name)
             artifacts = run_dir / "artifacts"
-            for pattern in ("codex_*", "hoc_gate_*", "hoc_pipeline_*"):
+            for pattern in ("codex_*", "hoc_gate_*", "hoc_pipeline_*", "hoc_selected_tests_*", "hoc_qa_*", "hoc_e2e_*"):
                 for path in sorted(artifacts.glob(pattern)):
                     self._archive(path, audit / path.name)
             manager.refresh_locked(record)
@@ -170,7 +307,7 @@ class HocExecutionWorkflow:
             plan_checkpoint = state.pop("hoc_execution")["plan_checkpoint"]
             state.pop("hoc_call_active", None)
             state.pop("hoc_restart")
-            for key in _PLAN_INPUTS:
+            for key in (*_PLAN_INPUTS, "hoc_execution_review"):
                 state["approved_artifacts"].pop(key, None)
             state["latest_artifacts"] = {
                 key: value for key, value in state["latest_artifacts"].items() if not key.startswith("hoc_")
@@ -213,7 +350,8 @@ class HocExecutionWorkflow:
         if failure is not None and failure.error_code == "llm_transport_failed":
             return self._update(state, last_error=failure.to_response(),
                                 summary_for_user="Worker bị gián đoạn. Anh có thể tiếp tục lượt đang dở.")
-        known_results = {"base_done", "wave_done", "integration_done", "base_review_pending", "execution_review_pending"}
+        known_results = {"base_done", "wave_done", "integration_done", "base_review_pending",
+                         "final_review_done", "execution_review_pending"}
         if failure is None and result.status not in known_results | {"stopped"}:
             failure = HarnessError("hoc_execution_failed", f"Unknown execution result {result.status!r}.", run_id=run_id)
         if failure is not None or result.status == "stopped":
@@ -221,11 +359,16 @@ class HocExecutionWorkflow:
             last_error = failure.to_response()
             if result and result.agent:
                 last_error["agent"] = result.agent
-            budget = failure.message.startswith("Integration repair budget exhausted")
+            budget = failure.message.startswith(("Integration repair budget exhausted", "QA repair budget exhausted"))
+            record_path = self.store.run_dir(run_id) / "hoc_execution" / "flow_v1.json"
+            in_sq = record_path.is_file() and json.loads(record_path.read_text(encoding="utf-8")).get(
+                "final_review_done")
             return self._update(state, status="blocked", last_error=last_error,
-                                allowed_next_actions=_BLOCKED_ACTIONS + (["adjust_budget"] if budget else []),
+                                allowed_next_actions=_BLOCKED_ACTIONS + (["adjust_budget"] if budget
+                                                                         else ["resume_execution"])
+                                + (["rerun_qa"] if in_sq else []),
                                 summary_for_user=f"Thực thi H-OC đã dừng: {failure.message}")
-        if result.status in {"base_done", "wave_done", "integration_done"}:
+        if result.status in {"base_done", "wave_done", "integration_done", "final_review_done"}:
             return self._running(state)
         if result.status == "base_review_pending":
             kind = "hoc_base_review"
@@ -240,12 +383,14 @@ class HocExecutionWorkflow:
         if result.status == "execution_review_pending":
             kind = "hoc_execution_review"
             return self._update(
-                state, status=_FINAL_REVIEW, last_error=None, allowed_next_actions=_REVIEW_ACTIONS,
+                state, status=_FINAL_REVIEW, last_error=None, allowed_next_actions=[*_REVIEW_ACTIONS, "rerun_qa"],
                 pending_checkpoint={
                     "type": kind, "checkpoint_id": f"checkpoint_{kind}_{run_id}",
                     "artifact_ref": "hoc_execution_report_v1", "artifact_path": result.artifacts["execution_report"],
                     "review_projection_ref": result.artifacts["execution_report_markdown"],
                     "metrics_ref": result.artifacts["execution_metrics"],
+                    **({"qa_evidence_ref": result.artifacts["qa_evidence_markdown"]}
+                       if "qa_evidence_markdown" in result.artifacts else {}),
                 },
                 summary_for_user="Báo cáo thực thi H-OC và metrics đã sẵn sàng để anh duyệt.",
             )
@@ -282,12 +427,23 @@ class HocExecutionWorkflow:
                 self.settings, run_id=run_id, model=config["model"], effort=config["effort"],
                 reviewer_model=config["reviewer_model"], reviewer_effort=config["reviewer_effort"],
             ),
-            worktrees=worktrees, timeout=1800,
+            # r4 SQ 2026-11-29: 1800 s cut the two heaviest QA groups at 5 slots; runs pinned before the key keep
+            # reading the setting.
+            worktrees=worktrees, timeout=int(config.get("turn_timeout", self.settings.hoc_turn_timeout)),
             gate_factory=partial(make_merge_gate, store=self.store, run_id=run_id, verification_policy=policy),
             e2e_session=partial(integration_e2e_session, store=self.store, run_id=run_id, verification_policy=policy),
             pause_after_base=config["pause_after_base"] and not execution["base_approved"],
             approval_commit=baseline, new_design_files=design_files - tracked,
             plan_report=data["plan_graph_report"], integration_facts=_integration_facts(policy.stage_ids, plan),
+            qa_enabled=config.get("qa_enabled", False) or execution.get("qa_rerun", False),
+            qa_parallel=int(config.get("qa_parallel", self.settings.hoc_qa_parallel)),
+            ram_reserve_percent=int(config.get("ram_reserve_percent", self.settings.hoc_ram_reserve_percent)),
+            ram_floor_percent=int(config.get("ram_floor_percent", self.settings.hoc_ram_floor_percent)),
+            requirement_trace=requirement, design_trace=design,
+            qa_session=partial(qa_session, store=self.store, run_id=run_id, verification_policy=policy),
+            qa_group_session=partial(qa_group_session, store=self.store, run_id=run_id, verification_policy=policy)
+            if config.get("qa_copies", self.settings.hoc_qa_copies) and parallel_services_spec(policy.project_profile_id)
+            else None,
         )
 
     def _freeze(self, run_id: str, refs: dict[str, object]) -> dict[str, dict[str, str]]:
@@ -329,8 +485,9 @@ class HocExecutionWorkflow:
 
     @staticmethod
     def _require_no_restart(state) -> None:
-        if state.get("hoc_restart"):
-            raise HarnessError("execution_restart_pending", "Continue the pending execution restart.", run_id=state["run_id"])
+        if state.get("hoc_restart") or state.get("hoc_qa_rerun"):
+            raise HarnessError("execution_restart_pending", "Continue the pending execution restart or QA rerun.",
+                               run_id=state["run_id"])
 
     def _running(self, state: dict[str, object]) -> dict[str, object]:
         return self._update(

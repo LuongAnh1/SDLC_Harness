@@ -85,6 +85,13 @@ ACTION_SPECS: dict[str, dict[str, Any]] = {
         "overrides": set(),
         "confirmation": "confirm",
     },
+    "rerun_qa": {
+        "command": "rerun-qa",
+        "required": {"reason"},
+        "optional": {"from_commit"},
+        "overrides": set(),
+        "confirmation": "confirm",
+    },
     "revalidate_requirement": {
         "command": "revalidate-requirement",
         "required": set(),
@@ -123,6 +130,13 @@ ACTION_SPECS: dict[str, dict[str, Any]] = {
     "rewind_run": {
         "command": "rewind-run",
         "required": {"node", "reason"},
+        "optional": set(),
+        "overrides": set(),
+        "confirmation": "confirm",
+    },
+    "resume_execution": {
+        "command": "resume-execution",
+        "required": {"reason"},
         "optional": set(),
         "overrides": set(),
         "confirmation": "confirm",

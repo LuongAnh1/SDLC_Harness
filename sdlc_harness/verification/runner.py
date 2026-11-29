@@ -127,6 +127,7 @@ class VerificationStageResult:
     build_scan: dict[str, object] | None = None
     # Env the stage ran with, by source; names only except reviewed constants (L5.5.1, Documentation Closure).
     env_keys: dict[str, object] | None = None
+    unit_tests: dict[str, list[tuple[str, str]]] | None = None
 
     def to_dict(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -145,6 +146,8 @@ class VerificationStageResult:
             "selected_test_files": list(self.selected_test_files),
             "verified_test_files": list(self.verified_test_files),
         }
+        if self.unit_tests is not None:
+            payload["unit_tests"] = self.unit_tests
         if self.probe_results:
             payload["probe_results"] = [dict(item) for item in self.probe_results]
         if self.capture_results:
@@ -343,12 +346,16 @@ class VerificationRunner:
         run_id: str,
         verification_policy: VerificationStagePolicy,
         stage_ids: tuple[str, ...],
+        report_unit_tests: bool = False,
+        unit_file: str | None = None,
     ) -> VerificationResult:
-        """Run a nonempty, ordered selection of pinned stages with no lane-only inputs."""
+        """Run an ordered selection of pinned stages with optional Harness-owned unit evidence."""
 
         selected = set(stage_ids)
         if (not selected or selected & HARNESS_LANE_STAGES
-                or tuple(stage for stage in verification_policy.stage_ids if stage in selected) != stage_ids):
+                or tuple(stage for stage in verification_policy.stage_ids if stage in selected) != stage_ids
+                or (report_unit_tests and "unit" not in selected)
+                or (unit_file is not None and (not report_unit_tests or stage_ids != ("unit",)))):
             raise HarnessError(
                 "verification_stage_policy_invalid", "Invalid Harness stage selection for the run policy.", run_id=run_id,
             )
@@ -359,6 +366,8 @@ class VerificationRunner:
             verification_policy=verification_policy,
             selected_stage_ids=stage_ids,
             run_id=run_id,
+            report_unit_tests=report_unit_tests,
+            unit_file=unit_file,
         )
 
     def prepare_worktree(
@@ -425,6 +434,8 @@ class VerificationRunner:
         browser_capture: BrowserCaptureRun | None = None,
         demo_flag_stage: tuple[str, str] | None = None,
         run_id: str | None = None,
+        report_unit_tests: bool = False,
+        unit_file: str | None = None,
     ) -> VerificationResult:
         """Chạy ordered smoke suite bằng registry, không đọc executable data từ packet."""
 
@@ -481,6 +492,13 @@ class VerificationRunner:
             run_id=run_id,
             developer_unit_scope=developer_unit_scope,
         )
+        if unit_file is not None:
+            file = Path(unit_file)
+            if (not unit_file or file.anchor or ".." in file.parts or file.as_posix() != unit_file
+                    or not (target_root / file).resolve().is_relative_to(target_root)
+                    or not (target_root / file).is_file()):
+                raise HarnessError("qa_test_unsafe_path", f"Invalid Harness unit test path: {unit_file}", run_id=run_id)
+            selected_test_files = (unit_file,)
         scripts, manifest_error = _package_scripts(target_root)
         if manifest_error:
             return _profiled_preflight_failure(
@@ -625,22 +643,34 @@ class VerificationRunner:
             executable_argv = [executable, *spec.argv[1:]]
             report_directory: tempfile.TemporaryDirectory[str] | None = None
             report_path: Path | None = None
-            if stage_selected_files and spec.stage_id == "unit":
-                if not spec.machine_reporter_args:
+            unit_evidence = spec.stage_id == "unit" and report_unit_tests
+            if spec.stage_id == "unit" and (stage_selected_files or unit_evidence):
+                if unit_evidence and (not spec.result_report or spec.result_report[0] != "vitest_json"):
+                    raise HarnessError(
+                        "verification_stage_policy_invalid", "The unit stage has no supported result report.", run_id=run_id,
+                    )
+                reporter_args = spec.result_report[1] if unit_evidence else spec.machine_reporter_args
+                if not reporter_args:
                     raise HarnessError(
                         "verification_stage_policy_invalid",
                         "The profiled unit stage has no machine-readable reporter contract.",
                         run_id=run_id,
                     )
-                report_directory = tempfile.TemporaryDirectory(prefix="sdlc-harness-vitest-")
+                local = None
+                if unit_evidence:
+                    local = target_root / "docs" / "sdlc-local"
+                    if local.resolve() != local:
+                        raise HarnessError("qa_test_unsafe_path", "Unit report directory escapes the target.", run_id=run_id)
+                    local.mkdir(parents=True, exist_ok=True)
+                report_directory = tempfile.TemporaryDirectory(prefix="sdlc-harness-vitest-", dir=local)
                 report_path = Path(report_directory.name) / "report.json"
                 logical_reporter_args = tuple(
                     item.replace("{report_path}", "<temporary-vitest-json-report>")
-                    for item in spec.machine_reporter_args
+                    for item in reporter_args
                 )
                 executable_reporter_args = tuple(
                     item.replace("{report_path}", str(report_path))
-                    for item in spec.machine_reporter_args
+                    for item in reporter_args
                 )
                 logical_argv = (
                     *spec.argv,
@@ -724,11 +754,21 @@ class VerificationRunner:
                     item.stderr for item in completed_steps if item.stderr
                 )
                 verified_test_files: tuple[str, ...] = ()
+                unit_tests = None
                 report_error = ""
                 report_failure_kind = ""
                 probe_results: tuple[dict[str, object], ...] = ()
                 capture_results: tuple[dict[str, object], ...] = ()
-                if report_path is not None:
+                if unit_evidence:
+                    try:
+                        unit_tests = _vitest_unit_results(report_path, target_root, completed.returncode)
+                        if unit_file and set(unit_tests) != {unit_file}:
+                            raise ValueError("Vitest report does not match the selected unit file.")
+                        verified_test_files = tuple(unit_tests)
+                    except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+                        unit_tests = None
+                        report_error, report_failure_kind = f"Invalid Vitest unit report: {exc}", "policy"
+                elif report_path is not None:
                     verified_test_files, report_error, report_failure_kind = _vitest_verified_test_files(
                         report_path=report_path,
                         target_root=target_root,
@@ -785,6 +825,7 @@ class VerificationRunner:
                     failure_kind=failure_kind,
                     selected_test_files=stage_selected_files,
                     verified_test_files=verified_test_files,
+                    unit_tests=unit_tests,
                     probe_results=probe_results,
                     capture_results=capture_results,
                 )
@@ -998,6 +1039,43 @@ def _profiled_required_test_files(
             )
         selected.append(path)
     return tuple(selected)
+
+
+def _vitest_unit_results(
+    report_path: Path, target_root: Path, exit_code: int,
+) -> dict[str, list[tuple[str, str]]]:
+    """Accept attributable Vitest assertion failures and reject incomplete or inconsistent evidence."""
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    if not isinstance(report["testResults"], list):
+        raise ValueError("Expected a testResults array.")
+    tests = {}
+    failed = 0
+    for item in report["testResults"]:
+        raw_name = item["name"]
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ValueError("Missing unit test file path.")
+        path = (target_root / raw_name).resolve().relative_to(target_root).as_posix()
+        assertions = item["assertionResults"]
+        if path in tests or not isinstance(assertions, list) or not assertions:
+            raise ValueError(f"Missing or duplicate unit test results for {path}.")
+        rows = []
+        for assertion in assertions:
+            name, status = assertion["fullName"], assertion["status"]
+            if not isinstance(name, str) or not name.strip() or status not in {
+                "passed", "failed", "skipped", "pending", "todo", "disabled",
+            }:
+                raise ValueError(f"Invalid unit assertion result for {path}.")
+            rows.append((name, status))
+        failures = sum(status == "failed" for _, status in rows)
+        if item["status"] != ("failed" if failures else "passed"):
+            raise ValueError(f"Unit suite result is inconsistent or has a non-assertion failure in {path}.")
+        tests[path] = rows
+        failed += failures
+    # Vitest counts nested describe blocks as suites, independently of testResults files.
+    if (not tests or report["numFailedTests"] != failed
+            or report["success"] is not (failed == 0) or exit_code != int(failed > 0)):
+        raise ValueError("Vitest report does not account for the exit status and all failing tests.")
+    return tests
 
 
 def _vitest_verified_test_files(

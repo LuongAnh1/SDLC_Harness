@@ -437,6 +437,31 @@ CONFIG_SECTIONS: tuple[dict[str, object], ...] = (
             _field("SDLC_HOC_CODEX_REVIEWER_EFFORT", "H-OC Codex reviewer effort", "string", "high", "Mức reasoning dùng cho lượt review H-OC chỉ đọc."),
             _field("SDLC_HOC_EXECUTION_MODE", "H-OC execution mode", "enum", "b", "Mode a dùng một agent, mode b dùng lịch song song.", options=("a", "b")),
             _field("SDLC_HOC_BASE_REVIEW_PAUSE", "Pause after H-OC base review", "boolean", True, "Dừng để owner duyệt base trước khi chạy agent."),
+            _field("SDLC_HOC_QA_ENABLED", "H-OC scenario QA", "boolean", True, "Chạy QA theo kịch bản sau review S5."),
+            _field(
+                "SDLC_HOC_QA_PARALLEL", "H-OC QA parallel groups", "integer", 3,
+                "Số nhóm SC mà stage QA chạy cùng lúc (viết journey và sửa); reviewer-qa chấm mọi nhóm cùng lúc khi > 1.",
+                minimum=1,
+            ),
+            _field(
+                "SDLC_HOC_TURN_TIMEOUT", "H-OC Codex turn timeout", "integer", 2700,
+                "Số giây tối đa của một lượt Codex H-OC (ghim lúc duyệt Plan); lượt hết giờ được chạy tiếp ở cùng phiên.",
+                minimum=300,
+            ),
+            _field(
+                "SDLC_HOC_QA_COPIES", "H-OC QA app copies", "boolean", True,
+                "Khi QA chạy song song: mỗi nhóm một bản sao DB + API + web riêng (theo profile); tắt thì các nhóm dùng chung một bộ service.",
+            ),
+            _field(
+                "SDLC_HOC_RAM_RESERVE_PERCENT", "H-OC RAM reserve (%)", "integer", 15,
+                "Phần RAM dự phòng khi QA chạy song song: dưới mức này không mở nhóm mới và giữ lại lần chạy trình duyệt mới; 0 = tắt.",
+                minimum=0,
+            ),
+            _field(
+                "SDLC_HOC_RAM_FLOOR_PERCENT", "H-OC RAM floor (%)", "integer", 4,
+                "Sàn RAM cứng: dưới mức này liên tục 15 giây thì tạm dừng nhóm mở sau cùng, chạy tiếp khi RAM hồi lại.",
+                minimum=0,
+            ),
             _field("SDLC_IMPLEMENTATION_REPAIR_LIMIT", "Implementation repair limit", "integer", 2, "Số vòng Developer, Verification và Validator.", minimum=0),
             _field("SDLC_IMPLEMENTATION_VALIDATION_CALL_BUDGET", "Implementation call budget", "integer", 0, "Ngân sách call cho Code Validator; 0 = tự tính 2 x số task review.", minimum=0),
             _field("SDLC_IMPLEMENTATION_VALIDATION_STEP_REVIEW_ENABLED", "Pause Code Validator LLM steps", "boolean", False, "Dừng Phase 4 tại từng input/output Code Validator để người vận hành kiểm tra."),

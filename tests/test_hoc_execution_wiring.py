@@ -23,6 +23,7 @@ from sdlc_harness.workspaces.manager import WORKSPACE_ARTIFACT
 from tests import test_agent_worktrees as git_fixture
 from tests import test_hoc_execution_flow as early
 from tests import test_hoc_execution_flow_late as late
+from tests import test_hoc_qa as sq
 from tests._support import populate_typescript_target
 
 pytestmark = early.pytestmark
@@ -82,7 +83,7 @@ def run(workspace, monkeypatch):
     service = ApplicationService(root=store.repo_root)
     overrides = {
         "SDLC_TARGET_REPO_PATH": str(owner), "SDLC_TARGET_WORKTREE_ROOT": str(h.parent),
-        "SDLC_LLM_MODE": "fake", "SDLC_SYNC_MODE": "mock",
+        "SDLC_LLM_MODE": "fake", "SDLC_SYNC_MODE": "mock", "SDLC_HOC_QA_ENABLED": "off",
     }
 
     def execute(name, settings=None, **args):
@@ -117,7 +118,10 @@ def run(workspace, monkeypatch):
 
     def advance(context):
         fakes["contexts"].append(context)
-        return flow.run_hoc_execution(replace(context, pipeline_runner=pipeline))
+        return flow.run_hoc_execution(replace(
+            context, pipeline_runner=pipeline, qa_runner=fakes.get("qa_runner", context.qa_runner),
+            qa_source_checker=lambda _, files: {file: [] for file in files},
+        ))
 
     monkeypatch.setattr(wiring, "CodexWorker", new_worker)
     monkeypatch.setattr(wiring, "run_hoc_execution", advance)
@@ -135,6 +139,7 @@ def run(workspace, monkeypatch):
     fakes["pipeline"] = pipeline
     monkeypatch.setattr(wiring, "make_merge_gate", fake_gate)
     monkeypatch.setattr(wiring, "integration_e2e_session", fake_e2e_session)
+    monkeypatch.setattr(wiring, "qa_session", fake_e2e_session)
     monkeypatch.setattr(AgentWorktrees, "prepare", lambda *_args, **_kwargs: ())
     return execute, store, worktrees, h, baseline, checkpoint, fakes
 
@@ -144,6 +149,7 @@ def test_plan_approval_exposes_each_stage_and_pins_inputs_and_config(run):
     started = execute("approve-checkpoint", {
         "SDLC_HOC_CODEX_MODEL": "pinned-model", "SDLC_HOC_CODEX_EFFORT": "high", "SDLC_HOC_EXECUTION_MODE": "a",
         "SDLC_HOC_CODEX_REVIEWER_MODEL": "pinned-review-model", "SDLC_HOC_CODEX_REVIEWER_EFFORT": "medium",
+        "SDLC_HOC_TURN_TIMEOUT": "3000",
     }, checkpoint_id=checkpoint["checkpoint_id"])
     assert started["status"] == BASE
     base = started["pending_checkpoint"]
@@ -154,13 +160,14 @@ def test_plan_approval_exposes_each_stage_and_pins_inputs_and_config(run):
     assert execution["plan_checkpoint"] == checkpoint
     assert execution["config"] == {
         "worker": "codex", "model": "pinned-model", "effort": "high", "mode": "a", "pause_after_base": True,
-        "reviewer_model": "pinned-review-model", "reviewer_effort": "medium",
+        "reviewer_model": "pinned-review-model", "reviewer_effort": "medium", "qa_enabled": False, "qa_parallel": 3,
+        "turn_timeout": 3000, "ram_reserve_percent": 15, "ram_floor_percent": 4, "qa_copies": True,
     }
     inputs = fakes["contexts"][0]
     assert inputs.known_ids == {"R-1", "Q-1", "U-1", "D-1", "SC-1"}
     assert inputs.new_design_files == {"src/base.ts"}
     assert inputs.barrels == [git_fixture.BARREL]
-    assert inputs.timeout == 1800
+    assert inputs.timeout == 3000  # pinned at plan approval (SDLC_HOC_TURN_TIMEOUT, owner 2026-11-29)
     assert fakes["gates"]  # the base gate was built through the real keyword signature
     pinned_report = execution["input_artifacts"]["plan_graph_report"]
     assert state["approved_artifacts"]["plan_graph_report"] == pinned_report["ref"]
@@ -189,10 +196,7 @@ def test_plan_approval_exposes_each_stage_and_pins_inputs_and_config(run):
     assert fakes["worker_args"] == [("pinned-model", "high", "pinned-review-model", "medium")] * 4
     calls = len(fakes["worker"].calls)
     assert execute("approve-checkpoint", checkpoint_id=report["checkpoint_id"])["status"] == "hoc_execution_approved"
-    assert execute("continue-run")["allowed_next_actions"] == ["get_status"]
-    with pytest.raises(HarnessError) as error:
-        execute("restart-execution", reason="already approved")
-    assert error.value.error_code == "execution_restart_not_allowed"
+    assert execute("continue-run")["allowed_next_actions"] == ["get_status", "restart_execution", "rerun_qa"]
     assert len(fakes["worker"].calls) == calls
 
 
@@ -302,12 +306,13 @@ def test_non_transport_worker_failure_blocks_and_is_persisted(run):
     assert execute("continue-run")["status"] == "blocked"
 
 
-@pytest.mark.parametrize("status", [RUNNING, BASE, FINAL, "blocked"])
+@pytest.mark.parametrize("status", [RUNNING, BASE, FINAL, "blocked", "hoc_execution_approved"])
 def test_restart_restores_plan_and_bundles_all_branch_tips(run, status):
     execute, store, worktrees, h, baseline, checkpoint, _ = run
     assert execute("approve-checkpoint")["status"] == BASE
     state = store.read_state(RUN)
     state["status"] = status
+    state["approved_artifacts"]["hoc_execution_review"] = {"checkpoint_id": "final"}
     store.write_state(state)
     owner = h.parent.parent / "owner checkout"
     owner_tip = GIT(owner, "rev-parse", "HEAD")
@@ -323,7 +328,7 @@ def test_restart_restores_plan_and_bundles_all_branch_tips(run, status):
     else:
         early.WRITE(h, "untracked file.txt", "scratch\n")
     for name in ("codex_base_session_v1.json", "codex_base_answer.txt", "codex_base_stderr.log",
-                 "hoc_gate_1.json", "hoc_pipeline_1.json"):
+                 "hoc_gate_1.json", "hoc_pipeline_1.json", "hoc_selected_tests_1.json", "hoc_e2e_prepare_x.json"):
         store.artifact_path(RUN, name).write_bytes(b"artifact")
     outcome = execute("restart-execution", reason="owner requested")
     assert outcome["status"] == PLAN
@@ -334,7 +339,7 @@ def test_restart_restores_plan_and_bundles_all_branch_tips(run, status):
     assert not agent.root.exists()
     assert not [ref for ref in GIT(owner, "branch", "--list").splitlines() if "-agent-" in ref]
     state = store.read_state(RUN)
-    assert "hoc_execution" not in state
+    assert "hoc_execution" not in state and "hoc_execution_review" not in state["approved_artifacts"]
     recovery = state["recoveries"][-1]
     assert (recovery["code"], recovery["from_status"], recovery["reason"]) == ("restart_execution", status, "owner requested")
     audit = store.repo_root / recovery["audit_dir"]
@@ -354,6 +359,8 @@ def test_restart_restores_plan_and_bundles_all_branch_tips(run, status):
         "codex_base_session_v1.json", "codex_base_answer.txt", "codex_base_stderr.log",
     }
     assert (audit / "hoc_gate_1.json").is_file() and (audit / "hoc_pipeline_1.json").is_file()
+    assert (audit / "hoc_e2e_prepare_x.json").is_file()
+    assert (audit / "hoc_selected_tests_1.json").is_file()
     assert worktrees.manager.read(RUN).head_sha == baseline
     assert execute("approve-checkpoint")["status"] == BASE
 
@@ -387,8 +394,123 @@ def test_cleanup_bundles_unmerged_agents_before_removing_h(run, monkeypatch):
 def test_restart_execution_cli_arguments_and_dashboard_config(tmp_path):
     parsed = build_parser().parse_args(["restart-execution", "--run-id", RUN, "--reason", "reset", "--runtime-root", "dry"])
     assert (parsed.run_id, parsed.reason, parsed.runtime_root) == (RUN, "reset", "dry")
+    resumed = build_parser().parse_args(["resume-execution", "--run-id", RUN, "--reason", "fixed"])
+    assert (resumed.run_id, resumed.reason) == (RUN, "fixed")
     settings = load_settings(root=tmp_path)
     assert (settings.hoc_worker, settings.hoc_execution_mode, settings.hoc_base_review_pause) == ("codex", "b", True)
     assert public_dashboard_schema(settings)["actions"]["restart_execution"]["required_arguments"] == ["reason"]
+    assert public_dashboard_schema(settings)["actions"]["resume_execution"]["required_arguments"] == ["reason"]
     with pytest.raises(HarnessError, match="SDLC_HOC_BASE_REVIEW_PAUSE must be a boolean"):
         load_settings(root=tmp_path, overrides={"SDLC_HOC_BASE_REVIEW_PAUSE": "typo"})
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_sq_pinned_cadence_and_owner_rerun_preserve_h(run, approved):
+    execute, store, _, h, _, _, fakes = run
+    state = store.read_state(RUN)
+    for name, value in (("requirement_trace", sq.REQ), ("design_trace", sq.DESIGN)):
+        store._write_json(store.repo_root / state["approved_artifacts"][name], value)
+    (store.repo_root / state["approved_artifacts"]["design_markdown"]).write_text(sq.MARKDOWN, encoding="utf-8")
+    base_turn = fakes["turn"]
+    qa_turns = []
+
+    def worker(role, root, packet, read_only):
+        role = sq.base_role(role)
+        if role == "qa":
+            qa_turns.append(packet)
+            early.WRITE(root, sq.SPEC, f"journey {len(qa_turns)}\n")
+            return sq.answer()
+        if role == "reviewer-qa":
+            assert read_only
+            return sq.review()
+        return base_turn(role, root, packet, read_only)
+
+    fakes["turn"] = worker
+    fakes["qa_runner"] = lambda root, **_: sq.report(root)
+    assert execute("approve-checkpoint", {"SDLC_HOC_QA_ENABLED": "on"})["status"] == BASE
+    assert store.read_state(RUN)["hoc_execution"]["config"]["qa_enabled"] is True
+    assert execute("approve-checkpoint")["status"] == RUNNING
+    assert execute("continue-run")["status"] == RUNNING
+    assert execute("continue-run")["status"] == RUNNING
+    assert not qa_turns
+    final = execute("continue-run")
+    assert final["status"] == FINAL and "rerun_qa" in final["allowed_next_actions"]
+    assert (store.repo_root / final["pending_checkpoint"]["qa_evidence_ref"]).is_file()
+    first = GIT(h, "rev-parse", "HEAD")
+    for name in ("codex_qa_session_v1.json", "codex_reviewer_qa_session_v1.json", "hoc_qa_services_fake.log"):
+        store.artifact_path(RUN, name).write_text("old QA artifact", encoding="utf-8")
+    if approved:
+        assert execute("approve-checkpoint")["status"] == "hoc_execution_approved"
+    rerun = execute("rerun-qa", reason="review a fresh QA sample")
+    assert rerun["status"] == FINAL and len(qa_turns) == 2
+    assert GIT(h, "merge-base", "--is-ancestor", first, "HEAD") == ""
+    assert GIT(h, "show", f"HEAD:{sq.SPEC}") == "journey 2"
+    assert [role for role, *_ in fakes["worker"].calls].count("reviewer-final") == 1
+    recovery = store.read_state(RUN)["recoveries"][-1]
+    assert recovery["code"] == "rerun_qa" and recovery["qa_epoch"] == 1
+    assert recovery["from_status"] == ("hoc_execution_approved" if approved else FINAL)
+    audit = store.repo_root / recovery["audit_dir"]
+    assert (audit / "qa_evidence_v1.json").is_file() and (audit / "qa").is_dir()
+    assert (audit / "codex_qa_session_v1.json").is_file()
+    assert not store.artifact_path(RUN, "hoc_qa_services_fake.log").exists()
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_rerun_qa_from_commit_drops_only_journey_commits(run, blocked):
+    """Owner 2026-11-29 (Q-UX7): rerun-qa --from-commit goes back to a pre-SQ commit (journey commits are bundled),
+    also from a run SQ stopped, and refuses a commit whose drop would lose product changes."""
+
+    execute, store, _, h, _, _, fakes = run
+    state = store.read_state(RUN)
+    for name, value in (("requirement_trace", sq.REQ), ("design_trace", sq.DESIGN)):
+        store._write_json(store.repo_root / state["approved_artifacts"][name], value)
+    (store.repo_root / state["approved_artifacts"]["design_markdown"]).write_text(sq.MARKDOWN, encoding="utf-8")
+    base_turn = fakes["turn"]
+    qa_turns = []
+    evidence = {"failing": blocked}
+
+    def worker(role, root, packet, read_only):
+        role = sq.base_role(role)
+        if role == "qa":
+            qa_turns.append(packet)
+            early.WRITE(root, sq.SPEC, f"journey {len(qa_turns)}\n")
+            return sq.answer()
+        if role == "reviewer-qa":
+            return sq.review()
+        return base_turn(role, root, packet, read_only)
+
+    fakes["turn"] = worker
+    fakes["qa_runner"] = lambda root, **_: sq.report(root, failed=evidence["failing"])
+    execute("approve-checkpoint", {"SDLC_HOC_QA_ENABLED": "on"})
+    execute("approve-checkpoint")
+    execute("continue-run")
+    execute("continue-run")
+    first = execute("continue-run")
+    assert first["status"] == ("blocked" if blocked else FINAL) and "rerun_qa" in first["allowed_next_actions"]
+    log = GIT(h, "log", "--format=%H %s").splitlines()
+    oldest_journey = [line.split()[0] for line in log if " H-OC qa-" in line][-1]
+    pre_sq = GIT(h, "rev-parse", f"{oldest_journey}^")
+    tip = GIT(h, "rev-parse", "HEAD")
+    with pytest.raises(HarnessError) as error:
+        execute("rerun-qa", reason="too far", from_commit=store.read_state(RUN)["hoc_execution"]["approval_commit"])
+    assert error.value.error_code == "qa_rerun_commit_invalid" and "restart-execution" in error.value.message
+    evidence["failing"] = False
+    turns_before = len(qa_turns)
+    rerun = execute("rerun-qa", reason="clean epoch from the pre-SQ commit", from_commit=pre_sq[:10])
+    assert rerun["status"] == FINAL and len(qa_turns) == turns_before + 1
+    import subprocess
+    gone = subprocess.run(["git", "merge-base", "--is-ancestor", tip, "HEAD"], cwd=h).returncode
+    assert gone == 1  # the old journey commits are no longer in H
+    assert GIT(h, "rev-parse", "HEAD~1") == pre_sq and GIT(h, "show", f"HEAD:{sq.SPEC}") == f"journey {len(qa_turns)}"
+    recovery = store.read_state(RUN)["recoveries"][-1]
+    assert recovery["code"] == "rerun_qa" and recovery["from_commit"] == pre_sq and recovery["h_from"] == tip
+    assert (store.repo_root / recovery["audit_dir"] / "h_qa_commits.bundle").is_file()
+
+
+def test_rerun_qa_cli_and_default(tmp_path):
+    command = build_parser().parse_args(["rerun-qa", "--run-id", RUN, "--reason", "later"])
+    assert command.run_id == RUN and command.reason == "later"
+    command = build_parser().parse_args(["rerun-qa", "--run-id", RUN, "--reason", "x", "--from-commit", "1a1d36a"])
+    assert command.from_commit == "1a1d36a"
+    assert load_settings(root=tmp_path).hoc_qa_enabled is True
+    assert load_settings(root=tmp_path, overrides={"SDLC_HOC_QA_ENABLED": "off"}).hoc_qa_enabled is False

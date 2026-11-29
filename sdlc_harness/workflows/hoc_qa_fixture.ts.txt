@@ -1,0 +1,133 @@
+import { randomUUID } from "node:crypto";
+import { test as base, expect as assertion, request } from "@playwright/test";
+import type { APIRequestContext, Page, TestInfo } from "@playwright/test";
+import pg from "pg";
+
+pg.types.setTypeParser(1114, v => new Date(v.replace(" ", "T") + "Z"));
+
+type Layer = "web" | "api" | "data";
+type Step = { layer: Layer; responses: object[]; rows: unknown[][] };
+type Journey = { page: Page; ordinal: number; active?: Step };
+type Database = { query(sql: string, params?: unknown[]): Promise<unknown[]> };
+const journeys = new WeakMap<TestInfo, Journey>();
+
+function active(layer?: Layer): Step {
+  const step = journeys.get(test.info())?.active;
+  if (!step || (layer && step.layer !== layer))
+    throw new Error("Use the matching qaStep for assertions and evidence");
+  return step;
+}
+
+export const expect = new Proxy(assertion, {
+  apply(target, self, args) {
+    active();
+    return Reflect.apply(target, self, args);
+  },
+  get(target, key, self) {
+    const result = Reflect.get(target, key, self);
+    if (typeof result !== "function") return result;
+    return (...args: unknown[]) => {
+      active();
+      return Reflect.apply(result, target, args);
+    };
+  },
+});
+
+export const test = base.extend<{ qa: void; api: APIRequestContext; db: Database }>({
+  qa: [async ({ page }, use, info) => {
+    journeys.set(info, { page, ordinal: 0 });
+    try { await use(); } finally { journeys.delete(info); }
+  }, { auto: true }],
+  api: async ({}, use) => {
+    const url = new URL(process.env.SDLC_QA_API_URL ?? "");
+    const context = await request.newContext({ baseURL: url.origin });
+    const methods = new Set(["get", "post", "put", "patch", "delete", "head", "fetch"]);
+    const api = new Proxy(context, {
+      get(target, key, self) {
+        const member = Reflect.get(target, key, self);
+        if (typeof member !== "function") return member;
+        if (!methods.has(String(key))) return member.bind(target);
+        return async (path: string, options?: Record<string, unknown>) => {
+          const step = active("api");
+          const destination = new URL(path, url.origin);
+          if (destination.origin !== url.origin) throw new Error("QA API must use the run's API origin");
+          const response = await Reflect.apply(member, target, [path, { ...options, maxRedirects: 0 }]);
+          step.responses.push({
+            method: key === "fetch" ? options?.method ?? "GET" : String(key).toUpperCase(),
+            url: response.url(),
+            status: response.status(),
+            body: await response.text(),
+          });
+          return response;
+        };
+      },
+    });
+    try { await use(api); } finally { await context.dispose(); }
+  },
+  db: async ({}, use) => {
+    await use({ query: async (sql, params) => {
+      const step = active("data");
+      const client = new pg.Client({
+        connectionString: process.env.SDLC_QA_DATABASE_URL,
+        connectionTimeoutMillis: 5000, statement_timeout: 10000,
+      });
+      await client.connect();
+      try {
+        await client.query("BEGIN READ ONLY");
+        await client.query("SET LOCAL TIME ZONE 'UTC'");
+        const result = await client.query({ text: sql, values: params ?? [], queryMode: "extended" });
+        await client.query("COMMIT");
+        step.rows.push(result.rows);
+        return result.rows;
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        await client.end();
+      }
+    } });
+  },
+});
+
+export function uniqueName(prefix: string): string {
+  return prefix + "-" + randomUUID();
+}
+
+// The Harness runs the repository's seed again on this journey's database, outside the sandbox (owner 2026-11-30,
+// SC-15 "loading the seed twice"); journeys never get write access to the database themselves.
+export async function reseed(): Promise<void> {
+  const url = process.env.SDLC_QA_CONTROL_URL;
+  const token = process.env.SDLC_QA_CONTROL_TOKEN;
+  if (!url || !token) throw new Error("reseed() needs the Harness QA session");
+  const response = await fetch(url + "/reseed", { method: "POST", headers: { "X-SDLC-Token": token } });
+  const body = (await response.json().catch(() => ({}))) as { ok?: boolean; tail?: string };
+  if (!response.ok || !body.ok) throw new Error("The Harness seed run failed: " + (body.tail ?? String(response.status)));
+}
+
+export async function qaStep<T>(refs: string[], layer: Layer, title: string, fn: () => T | Promise<T>): Promise<T> {
+  const info = test.info();
+  const journey = journeys.get(info);
+  if (!journey || journey.active) throw new Error("Use sequential qaStep calls inside a QA journey");
+  const number = ++journey.ordinal;
+  const attach = (name: string, body: string | Buffer, contentType: string) =>
+    info.attach("qa-" + number + "-" + name, { body, contentType });
+  return await test.step("[" + refs.join(",") + "] " + layer + " · " + title, async () => {
+    const step: Step = { layer, responses: [], rows: [] };
+    journey.active = step;
+    try {
+      return await fn();
+    } finally {
+      journey.active = undefined;
+      if (layer === "web") {
+        await attach("screenshot", await journey.page.screenshot({ fullPage: true }), "image/png");
+        await attach("aria", await journey.page.locator("body").ariaSnapshot(), "text/plain");
+        await attach("url", journey.page.url(), "text/plain");
+      }
+      // Every response of the step in call order: a step often creates, then reads back (r4 SQ 2026-11-29).
+      if (layer === "api" && step.responses.length)
+        await attach("response", JSON.stringify(step.responses), "application/json");
+      if (layer === "data" && step.rows.length)
+        await attach("rows", JSON.stringify(step.rows), "application/json");
+    }
+  });
+}

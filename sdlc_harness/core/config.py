@@ -118,6 +118,12 @@ class Settings:
     hoc_codex_reviewer_effort: str = "high"
     hoc_execution_mode: str = "b"
     hoc_base_review_pause: bool = True
+    hoc_qa_enabled: bool = True
+    hoc_qa_parallel: int = 3
+    hoc_turn_timeout: int = 2700
+    hoc_ram_reserve_percent: int = 15
+    hoc_ram_floor_percent: int = 4
+    hoc_qa_copies: bool = True
 
 
 @dataclass(frozen=True)
@@ -507,6 +513,16 @@ def load_settings(
             default=6,
             minimum=0,
         ),
+        hoc_qa_enabled=bool(normalize_config_value(
+            config_field_index()["SDLC_HOC_QA_ENABLED"], merged["SDLC_HOC_QA_ENABLED"],
+        )),
+        hoc_qa_parallel=_int_value(merged.get("SDLC_HOC_QA_PARALLEL"), default=3, minimum=1, maximum=8),
+        hoc_turn_timeout=_int_value(merged.get("SDLC_HOC_TURN_TIMEOUT"), default=2700, minimum=300, maximum=7200),
+        hoc_ram_reserve_percent=_int_value(merged.get("SDLC_HOC_RAM_RESERVE_PERCENT"), default=15, minimum=0, maximum=50),
+        hoc_ram_floor_percent=_int_value(merged.get("SDLC_HOC_RAM_FLOOR_PERCENT"), default=4, minimum=0, maximum=25),
+        hoc_qa_copies=bool(normalize_config_value(
+            config_field_index()["SDLC_HOC_QA_COPIES"], merged["SDLC_HOC_QA_COPIES"],
+        )),
         developer_max_action_retries=_int_value(merged.get("SDLC_DEVELOPER_MAX_ACTION_RETRIES"), default=2, minimum=0),
         developer_package_tool_timeout_seconds=_int_value(
             merged.get("SDLC_DEVELOPER_PACKAGE_TOOL_TIMEOUT_SECONDS"),

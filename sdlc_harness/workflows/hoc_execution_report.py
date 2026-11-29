@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 _RESULTS = ("merged", "scope_rejected", "own_gate_failed", "merge_conflict", "integration_gate_failed", "held", "no_changes")
@@ -13,6 +14,12 @@ def _seconds(start: str, end: str) -> float:
     return max(0.0, (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds())
 
 
+def is_finding_repair_round(event: Mapping[str, object]) -> bool:
+    return event["type"] == "FindingRepairStarted" and bool(
+        {"green_failed", "recheck_not_ok"}.intersection(event["reasons"])
+    )
+
+
 def execution_metrics(events: Sequence[dict[str, object]]) -> dict[str, object]:
     """Summarize stage, turn, commit and repair evidence without reading the worktrees."""
 
@@ -20,9 +27,30 @@ def execution_metrics(events: Sequence[dict[str, object]]) -> dict[str, object]:
     active, busy = {}, Counter()
     outcomes = dict.fromkeys(_RESULTS, 0)
     scope, routes, dispositions = Counter(), [], {}
+    disposition_counts = dict.fromkeys(("fixed", "fixed_reviewed", "rejected"), 0)
+    tests = dict.fromkeys(("red", "green", "not_reproduced"), 0)
+    flaky_reruns = {"passed": 0, "failed": 0}
+    flaky_specs = []
+    finding_repairs = 0
+    qa_counts, qa_verdicts = Counter(), Counter()
+    qa_epoch = max((row.get("qa_epoch", 0) for row in events), default=0)
     for event in events:
         kind, agent = event["type"], event["agent_id"]
         sha = event.get("sha")
+        if event.get("qa_epoch", 0) == qa_epoch:
+            if kind == "TurnMeasured" and re.fullmatch(r"(reviewer-)?qa(-g[1-9][0-9]*)?", str(event.get("role"))):
+                qa_counts["reviewer-qa" if event["role"].startswith("reviewer-") else "qa"] += 1
+            elif kind in {"QaEvidenceRun", "QaFlakyRerun"}:
+                qa_counts[kind] += 1
+            elif kind == "QaRepairStarted":  # only "round" repairs spend hoc_qa_repairs; "turn" ones are own-gate fixes
+                qa_counts["QaRepairStarted" if event.get("scope", "round") == "round" else "QaTurnFix"] += 1
+            elif kind == "QaReview":
+                qa_verdicts.update(row["verdict"] for row in event["verdicts"])
+            elif kind in {"QaMemoryWait", "QaPaused", "TurnAlert"}:
+                qa_counts[kind] += 1
+            elif kind == "QaResources" and event.get("min_free_mb") is not None:
+                low = qa_counts.get("min_free_mb")
+                qa_counts["min_free_mb"] = event["min_free_mb"] if low is None else min(low, event["min_free_mb"])
         if kind == "StageStarted":
             starts[event["stage"]] = event
         elif kind == "StageFinished":
@@ -72,15 +100,41 @@ def execution_metrics(events: Sequence[dict[str, object]]) -> dict[str, object]:
             routes.append({"agent_id": agent, "groups": event["groups"], "requests": event["requests"]})
         elif kind == "FindingDisposition":
             dispositions.setdefault(event["finding_id"], set()).add(event["result"])
+            disposition_counts[event["result"]] += 1
+        elif kind == "FindingTest":
+            if event["phase"] == "red" and event["status"] == "failed":
+                tests["red"] += 1
+            elif event["phase"] == "green" and event["status"] == "passed":
+                tests["green"] += 1
+            elif event["step"] == "finding-tests-retry" and event["status"] == "passed":
+                tests["not_reproduced"] += 1
+        elif is_finding_repair_round(event):
+            finding_repairs += 1
+        elif kind == "FlakyRerun":
+            flaky_reruns[event["rerun_status"]] += 1
+            if event["rerun_status"] == "passed":
+                flaky_specs.extend(event["failing_tests"])
 
     wave_time = stages.get("S3", {}).get("duration_seconds", 0.0)
-    findings_fixed = sum("fixed" in results for results in dispositions.values())
     return {
         "schema": "hoc_execution_metrics_v1", "stages": stages, "turns": turns, "commits": commits,
         "idle_seconds_s3": {agent: max(0.0, wave_time - busy[agent]) for agent in starts.get("S3", {}).get("agents", ())},
         "commit_results": outcomes, "interaction_failures": outcomes["integration_gate_failed"],
         "scope": {"extensions": scope["extensions"], "extended_files": scope["extended_files"],
-                  "parallel_blocks": scope["parallel"], "reviewer_scope_rejections": scope["review_rejected"]},
-        "integration_routes": routes, "flaky_specs": [],
-        "findings": {"fixed": findings_fixed, "rejected": len(dispositions) - findings_fixed},
+                  "parallel_blocks": scope["parallel"], "reviewer_scope_rejections": scope["review_rejected"],
+                  "finding_test_locked": scope["finding_test_locked"]},
+        "integration_routes": routes, "flaky_specs": flaky_specs,
+        "findings": {kind: sum(kind in results for results in dispositions.values()) for kind in disposition_counts},
+        "finding_dispositions": disposition_counts, "finding_tests": tests,
+        "flaky_reruns": {**flaky_reruns, "total": sum(flaky_reruns.values())},
+        "finding_repair_rounds": finding_repairs,
+        **({"qa": {"epoch": qa_epoch, "stage_seconds": stages["SQ"]["duration_seconds"],
+                   "turns": {role: qa_counts[role] for role in ("qa", "reviewer-qa")},
+                   "evidence_runs": qa_counts["QaEvidenceRun"], "flaky_reruns": qa_counts["QaFlakyRerun"],
+                   "repair_rounds": qa_counts["QaRepairStarted"], "turn_fixes": qa_counts["QaTurnFix"],
+                   "verdicts": dict(qa_verdicts),
+                   # owner 2026-11-29: parallel width depends on the machine; long turns point at a Harness defect
+                   "memory": {"min_free_mb": qa_counts.get("min_free_mb"), "waits": qa_counts["QaMemoryWait"],
+                              "pauses": qa_counts["QaPaused"]},
+                   "turn_alerts": qa_counts["TurnAlert"]}} if "SQ" in stages else {}),
     }

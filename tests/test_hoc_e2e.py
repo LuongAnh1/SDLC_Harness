@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -92,3 +94,58 @@ def test_sandbox_browsers_copies_the_needed_browsers_once(tmp_path, monkeypatch)
     (target / "ffmpeg-1013" / "marker.txt").write_text("kept", encoding="utf-8")
     e2e.sandbox_browsers(tmp_path / "runtime")
     assert (target / "ffmpeg-1013" / "marker.txt").read_text(encoding="utf-8") == "kept"
+
+
+@pytest.mark.parametrize(("status", "code", "expected"), [
+    ("passed", 0, "passed"),
+    ("failed", 1, "failed"),
+    ("timedOut", 1, "failed"),
+    (None, 0, "not_found"),
+    ("skipped", 0, None),
+    ("failed", 0, None),
+    ("wrong_file", 0, None),
+    ("global_error", 1, None),
+])
+def test_selected_tests_uses_json_report_and_logs_each_call(session, monkeypatch, status, code, expected):
+    store, root, seen, _ = session
+    report_paths = []
+
+    def run(argv, *, cwd, env, timeout):
+        assert argv[:3] == ["npx-fake", "playwright", "test"]
+        pattern, line = argv[3].rsplit(":", 1)
+        assert line == "7"
+        assert re.search(pattern, str(root / "tests/e2e/nested/a[1].spec.ts"))
+        assert not re.search(pattern, str(root / "tests/e2e/nested/aX1Y.spec.ts"))
+        assert argv[4:] == ["--config", e2e.AGENT_CONFIG, "--reporter=json", "--retries=0", "--pass-with-no-tests"]
+        assert env["DATABASE_URL"].startswith("postgresql://") and env["SDLC_E2E_CONFIG"] == e2e.AGENT_CONFIG
+        assert cwd == str(root) and timeout > 0
+        report = {"config": {"rootDir": str(root / "tests/e2e")}, "errors": [], "suites": []}
+        if status == "global_error":
+            report["errors"].append({"message": "load failure"})
+        elif status:
+            spec = {"file": "nested/a[1].spec.ts" if status != "wrong_file" else "unrelated.spec.ts", "line": 7,
+                    "tests": [{"expectedStatus": "passed", "results": [{"status": status}]}]}
+            report["suites"] = [{"suites": [{"specs": [spec]}]}]
+        path = Path(env["PLAYWRIGHT_JSON_OUTPUT_FILE"])
+        path.write_text(json.dumps(report), encoding="utf-8")
+        report_paths.append(path)
+        return SimpleNamespace(returncode=code, stdout="conflicting prose: 1 failed", stderr="")
+
+    monkeypatch.setattr(e2e, "_run_bounded", run)
+    tests = [{"path": "tests/e2e/nested/a[1].spec.ts", "line": 7, "level": "ui"}]
+    if expected:
+        results = e2e.run_selected_tests(root, tests, run_id=RUN, policy=POLICY, store=store)
+        assert [result["status"] for result in results] == [expected]
+        artifact = store.repo_root / results[0]["log_ref"]
+    else:
+        with pytest.raises(HarnessError) as error:
+            e2e.run_selected_tests(root, tests, run_id=RUN, policy=POLICY, store=store)
+        assert error.value.error_code == "hoc_selected_tests_failed"
+        artifact, = (store.run_dir(RUN) / "artifacts").glob("hoc_selected_tests_*.json")
+
+    result = json.loads(artifact.read_bytes())
+    assert result["tests"][0]["test"] == tests[0]
+    assert ("error" in result) == (not expected)
+    assert len(seen["processes"]) == len(report_paths) == 1
+    assert report_paths[0].parent == root / "docs/sdlc-local"
+    assert not report_paths[0].exists()
