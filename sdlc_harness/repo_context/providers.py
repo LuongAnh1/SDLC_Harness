@@ -12,13 +12,19 @@ import json
 from pathlib import Path
 import posixpath
 import re
-from typing import Iterable
+from collections.abc import Callable, Iterable
 
 from .runtime_config import _workspaces
 
 _SOURCE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 _IMPORT = re.compile(r"""\bimport\s+(?!\()([^;"']*?)\s*from\s*["']([^"']+)["']""")
 _REEXPORT = re.compile(r"""\bexport\s+(?:type\s+)?(\*(?:\s+as\s+\w+)?|\{[^}]*\})\s*from\s*["']([^"']+)["']""")
+_LITERAL_IMPORT = re.compile(r"""\b(?:import(?:\s*\(\s*|\s+(?=["']))|require\s*\(\s*)["']([^"'\r\n]+)["']""")
+_IMPORT_TOKENS = {"from_import": _IMPORT, "reexport": _REEXPORT, "literal_import": _LITERAL_IMPORT}
+_MODULE_TOKEN = re.compile(
+    "|".join(f"(?P<{kind}>{pattern.pattern})" for kind, pattern in _IMPORT_TOKENS.items())
+    + r"""|//[^\r\n]*|/\*[\s\S]*?\*/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60"""
+)
 _MAX_BARREL_DEPTH = 4
 
 
@@ -95,9 +101,39 @@ def _workspace_packages(root: Path) -> dict[str, str]:
     }
 
 
-def _resolve_specifier(root: Path, importer: str, specifier: str, packages: dict[str, str]) -> str:
+def relative_import_closure(
+    root: Path, source: str, *, read_text: Callable[[str], str], is_file: Callable[[str], bool],
+) -> set[str]:
+    """Follow literal local imports in the caller's snapshot, without traversing package imports."""
+    pending, seen = [source], set()
+    while pending:
+        path = pending.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        if not path.endswith(_SOURCE_SUFFIXES):
+            continue
+        for token in _MODULE_TOKEN.finditer(read_text(path)):
+            pattern = _IMPORT_TOKENS.get(token.lastgroup)
+            if pattern is None:
+                continue
+            specifier = pattern.match(token[0]).groups()[-1]
+            if not specifier.startswith(("./", "../")):
+                continue
+            module = _resolve_specifier(root, path, specifier, {}, is_file=is_file)
+            if not module:
+                raise ValueError(f"Unresolvable relative import in {path}: {specifier}")
+            pending.append(module)
+    return seen
+
+
+def _resolve_specifier(
+    root: Path, importer: str, specifier: str, packages: dict[str, str], *,
+    is_file: Callable[[str], bool] | None = None,
+) -> str:
     if specifier.startswith(("./", "../")):
-        return _resolve_file(root, posixpath.normpath(posixpath.join(posixpath.dirname(importer), specifier)))
+        joined = posixpath.normpath(posixpath.join(posixpath.dirname(importer), specifier))
+        return _resolve_file(root, joined, is_file=is_file)
     name, subpath = _split_package(specifier)
     directory = packages.get(name)
     if directory is None:
@@ -133,7 +169,7 @@ def _package_entry(root: Path, directory: str, subpath: str) -> str:
     return _resolve_file(root, posixpath.normpath(posixpath.join(directory, entry)))
 
 
-def _resolve_file(root: Path, joined: str) -> str:
+def _resolve_file(root: Path, joined: str, *, is_file: Callable[[str], bool] | None = None) -> str:
     """The worktree file a module path names (TypeScript may import `./x.js` for `./x.ts`)."""
 
     if joined.startswith("../") or joined == "..":
@@ -144,7 +180,8 @@ def _resolve_file(root: Path, joined: str) -> str:
         *(f"{stem}{suffix}" for suffix in _SOURCE_SUFFIXES),
         *(f"{joined}/index{suffix}" for suffix in _SOURCE_SUFFIXES),
     ):
-        if (root / candidate).is_file():
+        exists = is_file(candidate) if is_file is not None else (root / candidate).is_file()
+        if exists:
             return candidate
     return ""
 

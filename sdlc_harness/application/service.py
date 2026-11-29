@@ -95,6 +95,8 @@ class ApplicationService:
             "restart-design",
             "restart-plan",
             "restart-execution",
+            "resume-execution",
+            "rerun-qa",
             "revalidate-requirement",
             "clarify-more",
             "challenge-assumption",
@@ -331,6 +333,17 @@ class ApplicationService:
             return PhaseThreeWorkflow(settings).restart_plan(
                 run_id=self._required_text(command, "run_id"),
                 reason=self._required_text(command, "reason"),
+            )
+        if name == "resume-execution":
+            return HocExecutionWorkflow(settings).resume_execution(
+                run_id=self._required_text(command, "run_id"),
+                reason=self._required_text(command, "reason"),
+            )
+        if name == "rerun-qa":
+            return HocExecutionWorkflow(settings).rerun_qa(
+                run_id=self._required_text(command, "run_id"),
+                reason=self._required_text(command, "reason"),
+                from_commit=self._optional_text(command, "from_commit"),
             )
         if name == "restart-execution":
             return HocExecutionWorkflow(settings).restart_execution(

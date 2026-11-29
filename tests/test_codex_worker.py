@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from types import SimpleNamespace
 
@@ -135,6 +136,22 @@ def test_sessions_are_bound_to_root_and_mode_and_roles_are_independent(worker, m
     turn = transport.turn(role="reviewer-scope", root=other, task="", timeout=10, read_only=True)
     assert turn.session_id == "other-thread"
     assert session(transport)["thread_id"] == THREAD
+
+
+def test_a_continuation_replaces_the_task_only_when_a_saved_thread_is_resumed(worker, monkeypatch):
+    """Owner 2026-11-29: a resumed thread already holds the task, so it gets the short "continue" message; a fresh
+    session still gets the whole task."""
+
+    transport, root = worker
+    calls = fake_turn(monkeypatch, [started(), completed()])
+    transport.turn(role="qa-g1", root=root, task="Whole task", timeout=10, continuation="Continue where you stopped")
+    assert calls[0][2] == "Whole task"  # no saved thread yet
+    calls = fake_turn(monkeypatch, [started(), completed(210, 140, 23, 6)])
+    transport.turn(role="qa-g1", root=root, task="Whole task", timeout=10, continuation="Continue where you stopped")
+    assert "resume" in calls[0][0] and calls[0][2] == "Continue where you stopped"
+    calls = fake_turn(monkeypatch, [started(), completed(320, 200, 30, 8)])
+    transport.turn(role="qa-g1", root=root, task="Next task", timeout=10)
+    assert calls[0][2] == "Next task"  # an ordinary next turn still sends its task
 
 
 def test_resume_requires_the_saved_thread_id(worker, monkeypatch):
@@ -282,6 +299,11 @@ def test_ordinary_agent_commands_are_not_forbidden(command):
     ("curl.exe https://example.invalid", "network"),
     ("node -e \"require('net').connect(50233, '127.0.0.1')\"", "inline script"),
     ("python -X utf8 -c \"import socket; socket.create_connection(('127.0.0.1', 50233))\"", "inline script"),
+    ("node -e \"require('http').get('http://127.0.0.1:3001/health')\"", "inline script"),
+    ("node -e \"fetch('http://127.0.0.1:3001/api/articles').then(r => r.text())\"", "inline script"),
+    ("node -e \"require('child_process').execSync('dir')\"", "inline script"),
+    ("python -c \"import requests; requests.get('http://127.0.0.1:3001')\"", "inline script"),
+    ("python -c \"import subprocess; subprocess.run(['docker', 'ps'])\"", "inline script"),
     ("npm install left-pad", "package install"),
     ("git push origin HEAD", "git history"),
     ("git checkout main", "git history"),
@@ -290,6 +312,113 @@ def test_ordinary_agent_commands_are_not_forbidden(command):
 ])
 def test_forbidden_commands_name_their_rule(command, rule):
     assert codex.forbidden_command(command) == rule
+
+
+@pytest.mark.parametrize("command", [
+    # r4 SQ 2026-11-29: reviewer-qa read its evidence JSON and only stripped a URL prefix from a string.
+    "rtk proxy node -e \"const fs=require('fs');const e=JSON.parse(fs.readFileSync('docs/sdlc-local/qa/"
+    "review-evidence.json'));console.log(e['SC-1'].tests.map(t=>t.steps.map(s=>s.id)).flat()"
+    ".map(id=>id.replace('http://127.0.0.1:3001','')))\"",
+    "python -c \"import json; print(json.load(open('docs/sdlc-local/pipeline.json'))['status'], 'see https://x')\"",
+])
+def test_inline_scripts_that_only_mention_a_url_are_allowed(command):
+    assert codex.forbidden_command(command) is None
+
+
+QA_G4 = ('"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -Command \'rtk codegraph explore '
+         '"Find frozen QA SC packet docs/sdlc-local/qa/sc-packets-qa-g4.json, QA harness exports and fixtures, existing '
+         'tests/qa specs, and package Playwright setup. Show relevant source and paths."\'')
+
+
+@pytest.mark.parametrize("command", [
+    QA_G4,  # r4 SQ 2026-11-29: this read stopped the whole parallel SQ run
+    'rtk rg -n "npx playwright test" package.json',
+    "Select-String -Path package.json -Pattern 'docker'",
+    'rg "npm run dev" apps | Select-Object -First 5',
+])
+@pytest.mark.parametrize("qa", [False, True])
+def test_reads_and_searches_treat_their_arguments_as_data(command, qa):
+    config = "docs/sdlc-local/qa/playwright.qa.config.ts" if qa else None
+    assert codex.forbidden_command(command, e2e_config=config, qa=qa) is None
+
+
+@pytest.mark.parametrize(("command", "rule"), [
+    ("rg x; npx playwright test tests/e2e/a.spec.ts", "browser tests"),
+    ("cat package.json | npx playwright test tests/e2e/a.spec.ts", "browser tests"),
+    ('codegraph explore "$(npx playwright test tests/e2e/a.spec.ts)"', "browser tests"),
+    ("rg --pre docker x .", "container"),
+    ("Select-Object @{n='x';e={docker ps}}", "container"),
+    ('.\\rg.exe "docker"', "opaque command"),  # an executable inside the worktree could be anything
+    ('rg "docker" && docker ps', "container"),
+])
+def test_a_read_that_can_start_another_program_is_still_checked(command, rule):
+    assert codex.forbidden_command(command) == rule
+
+
+# G15 by program (review 2026-11-29, docs/maintenance/2026-11-29-g15-review.md section 2): words inside arguments,
+# strings and comments are data; the program that starts each command decides.
+@pytest.mark.parametrize("command", [
+    "python -c \"print(open('compose.yaml').read())  # docker service\"",
+    "node -e \"console.log(require('fs').readFileSync('docs/sdlc-local/qa/review-evidence.json','utf8')"
+    ".includes('docker'))\"",
+    'rg -n "npm run dev" README.md; git status --short',
+    "npx vitest run apps/web/src/server-errors.test.ts --reporter verbose",
+    "Get-Content package.json | ConvertFrom-Json | Select-Object -ExpandProperty scripts",
+    "npx vitest run apps/api/src/a.test.ts 2>&1 | Select-Object -Last 20 > NUL; git log -1",
+    SHELL + '"rtk proxy powershell -NoProfile -Command \\"Get-Content tests/qa/sc-3.qa.ts\\""',
+    "npm run build; npx vite build",
+    "npx prisma generate",
+    "git -C . diff --stat; git checkout -- apps/web/src/a.ts; git branch --show-current",
+    "$lines = Get-Content a.ts; $lines | ForEach-Object { $_.Trim() }",
+])
+def test_words_inside_arguments_are_data(command):
+    assert codex.forbidden_command(command) is None
+
+
+@pytest.mark.parametrize(("command", "rule"), [
+    ("npx tsx packages/db/src/seed.ts", "database change"),
+    ("node packages/db/dist/migrate.js", "database change"),
+    ("npx prisma studio", "server"),
+    ("npx prisma --schema packages/db/prisma/schema.prisma migrate reset --force", "database change"),
+    ("npx vite --port 4173", "server"),
+    ("node node_modules/vite/bin/vite.js", "server"),
+    ("node node_modules/@playwright/test/cli.js test tests/e2e/a.spec.ts", "browser tests"),
+    ("yarn dev", "server"),
+    ("git --no-pager reset --hard HEAD~1", "git history"),
+    ("git -c user.name=x commit -am wip", "git history"),
+    ("git branch -D old", "git history"),
+    ('$c="dock"+"er"; & $c ps', "opaque command"),
+    ('Invoke-Expression "npm run db:reset"', "opaque command"),
+    (". .\\tools\\setup.ps1", "opaque command"),
+    ("powershell -EncodedCommand ZABvAGMAawBlAHIA", "opaque command"),
+    ('cmd /c "docker ps"', "container"),
+    ("bash -lc 'FOO=1 docker ps'", "container"),
+    ('codegraph explore "$(docker ps)"', "container"),
+    ("(New-Object Net.WebClient).DownloadString('http://x')", "network"),
+    ("python -m pip install requests", "package install"),
+    ("python -m http.server 8000", "server"),
+    ("npx -y cowsay hi", "package install"),
+    ("npx.cmd playwright show-report", "browser tests"),
+])
+def test_programs_that_reach_what_the_harness_owns_are_blocked(command, rule):
+    assert codex.forbidden_command(command) == rule
+
+
+def test_g15_replays_every_logged_r4_command_without_a_block():
+    """The 973 commands r4's agents ran on 2026-11-28/29 (incl. the three that stopped runs) are all allowed."""
+
+    root = Path(__file__).resolve().parents[1] / ".runtime" / "conduit-uc4-hoc-r4"
+    logs = sorted(root.rglob("codex_*_commands.jsonl")) if root.is_dir() else []
+    if not logs:
+        pytest.skip("needs the local r4 runtime")
+    for log in logs:
+        role = re.search(r"codex_(.+?)_[0-9a-f]{32}_commands", log.name).group(1)
+        qa = re.fullmatch(r"qa(-g\d+)?", role) is not None
+        config = QA_CONFIG if qa else CONFIG if role == "integration" else None
+        for line in log.read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            if row["event"] == "item.started":
+                assert codex.forbidden_command(row["command"], e2e_config=config, qa=qa) is None, (role, row["command"])
 
 
 CONFIG = "docs/sdlc-local/playwright.harness.config.ts"
@@ -307,6 +436,52 @@ CONFIG = "docs/sdlc-local/playwright.harness.config.ts"
 def test_only_the_harness_config_lets_a_turn_run_browser_specs(command, allowed):
     assert (codex.forbidden_command(command, e2e_config=CONFIG) is None) is allowed
     assert codex.forbidden_command(command) is not None
+
+
+QA_CONFIG = "docs/sdlc-local/qa/playwright.qa.config.ts"
+QA_RUN = f"playwright test tests/qa/sc-1.qa.ts tests/qa/sc-2.qa.ts --config {QA_CONFIG}"
+
+
+@pytest.mark.parametrize(("inner", "allowed"), [
+    (f"npx.cmd {QA_RUN}", True),
+    (f"rtk proxy npx.cmd {QA_RUN}", True),  # the owner's global Codex instructions add rtk (r4 SQ, 2026-11-29)
+    (f"rtk npx.cmd {QA_RUN}", True),
+    (f"rtk proxy npx.cmd {QA_RUN}; docker ps", False),
+    ("rtk proxy npx.cmd playwright test tests/qa/sc-1.qa.ts --config other.ts", False),
+    (f"rtk proxy npx.cmd playwright test tests/e2e/a.spec.ts --config {QA_CONFIG}", False),
+    (f"rtk proxy npx.cmd {QA_RUN} --list", False),
+])
+def test_qa_browser_command_is_matched_inside_the_powershell_wrapper(inner, allowed):
+    if os.name != "nt":
+        inner = inner.replace("npx.cmd", "npx")
+    command = SHELL + "'" + inner + "'"
+    assert (codex.forbidden_command(command, e2e_config=QA_CONFIG, qa=True) is None) is allowed
+
+
+def test_a_g15_stop_is_not_masked_by_a_locked_spool(worker, monkeypatch):
+    """Windows can keep the killed Codex tree's spool open (WinError 32); the G15 stop must still surface."""
+
+    transport, root = worker
+    original = codex.tempfile.TemporaryDirectory
+
+    def locked(*args, **kwargs):
+        directory = original(*args, **kwargs)
+        cleanup = directory.cleanup
+
+        def fail_cleanup():
+            if not kwargs.get("ignore_cleanup_errors"):
+                raise PermissionError(32, "The process cannot access the file")
+            cleanup()
+
+        directory.cleanup = fail_cleanup
+        return directory
+
+    monkeypatch.setattr(codex.tempfile, "TemporaryDirectory", locked)
+    bad = {"type": "command_execution", "command": SHELL + '"docker ps"', "status": "in_progress"}
+    fake_turn(monkeypatch, [started(), {"type": "item.started", "item": bad}, completed()])
+    with pytest.raises(HarnessError) as error:
+        transport.turn(role="agent-1", root=root, task="Work", timeout=10)
+    assert error.value.error_code == "hoc_forbidden_command"
 
 
 def test_turn_env_reaches_the_codex_process_and_allows_its_config(worker, monkeypatch):

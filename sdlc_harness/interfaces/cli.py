@@ -134,6 +134,17 @@ def build_parser() -> argparse.ArgumentParser:
     restart_execution.add_argument("--reason", required=True)
     restart_execution.add_argument("--runtime-root", default=None)
 
+    resume_execution = subparsers.add_parser("resume-execution")
+    resume_execution.add_argument("--run-id", required=True)
+    resume_execution.add_argument("--reason", required=True)
+    resume_execution.add_argument("--runtime-root", default=None)
+
+    rerun_qa = subparsers.add_parser("rerun-qa")
+    rerun_qa.add_argument("--run-id", required=True)
+    rerun_qa.add_argument("--reason", required=True)
+    rerun_qa.add_argument("--from-commit", default=None)
+    rerun_qa.add_argument("--runtime-root", default=None)
+
     revalidate_requirement = subparsers.add_parser("revalidate-requirement")
     revalidate_requirement.add_argument("--run-id", required=True)
     revalidate_requirement.add_argument("--llm-mode", choices=["fake", "deepseek", "openai_compatible"], default=None)
@@ -208,6 +219,8 @@ _COMMAND_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "restart-design": ("run_id",),
     "restart-plan": ("run_id", "reason"),
     "restart-execution": ("run_id", "reason"),
+    "resume-execution": ("run_id", "reason"),
+    "rerun-qa": ("run_id", "reason", "from_commit"),
     "rewind-run": ("run_id", "node", "reason"),
     "adjust-budget": ("run_id", "budget_id", "limit", "reason"),
     "run-until-checkpoint": ("run_id", "max_steps"),

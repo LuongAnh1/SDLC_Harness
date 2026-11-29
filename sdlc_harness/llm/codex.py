@@ -11,7 +11,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
+import traceback
 from uuid import uuid4
 
 from ..core.config import Settings
@@ -26,51 +28,8 @@ _ROLE = re.compile(r"[a-z][a-z0-9-]{0,40}")
 _THREAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _USAGE_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 
-# G15 (owner 2026-11-28): commands an agent may never run. The sandbox blocks writes outside the worktree but not
-# loopback connections (probe: both sandboxes reached the run database on 127.0.0.1), and the prompt's allowed
-# commands are advice only. A deny list is decidable; an allow list over free-form PowerShell is not (owner chose it).
-# shortcut: the list lives in the Codex transport; move it to a shared module when the OpenCode worker (E3) needs it.
-_FORBIDDEN = tuple((name, re.compile(pattern, re.IGNORECASE | re.DOTALL)) for name, pattern in (
-    ("container", r"\b(docker|docker-compose|podman)(\.exe)?\b"),
-    ("database client", r"\b(psql|pg_dump|pg_restore|pg_ctl)(\.exe)?\b"),
-    ("database change", r"\bprisma(\.cmd)?\s+(migrate|db)\b|\bnpm\s+run\s+(db:\S*|seed|test:e2e|e2e|verify\S*)"),
-    ("browser tests", r"\bplaywright(\.cmd)?\s+test\b"),
-    ("server", r"\bnpm\s+(run\s+)?(dev|start|preview|serve)\b"),
-    ("network", r"\b(curl|wget|nc|ncat|telnet)(\.exe)?\b|\b(Invoke-WebRequest|Invoke-RestMethod|Test-NetConnection"
-                r"|Start-BitsTransfer)\b|\b(iwr|irm)\s|System\.Net\.|\bNet\.(WebClient|Sockets)\b"),
-    # inline code only when it reaches the network, a process or a database: agents read files with `python -c`
-    ("inline script", r"\b(node|python3?|py)(\.exe)?\s+(-X\s*\S+\s+)?(-e|--eval|-p|--print|-c)\b(?=.*\b(socket|net"
-                      r"|https?|urllib|requests|fetch|child_process|subprocess|spawn|execSync|os\.system|os\.popen"
-                      r"|psycopg2?|pg|PrismaClient)\b)"),
-    ("package install", r"\b(npm|pnpm|yarn)\s+(install|i|ci|add|remove|uninstall|update|up)\b|\bnpx\s+(-y|--yes)\b"
-                        r"|\bpip3?\s+install\b|\b(winget|choco|scoop)\b"),
-    ("git history", r"\bgit(\.exe)?\s+(-C\s+\S+\s+)?(push|fetch|pull|remote|reset|switch|commit|worktree|rebase|merge"
-                    r"|cherry-pick|revert|clone|submodule|update-ref|filter-branch|tag|config|gc|stash|clean"
-                    r"|branch\s+-[dmfc])\b|\bgit(\.exe)?\s+(-C\s+\S+\s+)?checkout\b(?!\s+--\s)"),
-    ("process control", r"\b(Stop-Process|Start-Process|taskkill|pkill|killall)\b|\bkill\s+-\d"),
-    ("system change", r"\b(setx|schtasks|Set-ItemProperty|New-ItemProperty)\b|\breg(\.exe)?\s+(add|delete)\b"),
-))
-
-
-def forbidden_command(command: str, *, e2e_config: str | None = None) -> str | None:
-    """The G15 rule a Codex shell command breaks, or None.
-
-    `e2e_config` is the Harness-staged Playwright config of an integration turn whose services the Harness runs: a
-    browser-test command naming exactly that config is allowed, every other one still breaks G15.
-    """
-
-    for name, pattern in _FORBIDDEN:
-        if not pattern.search(command):
-            continue
-        if name == "browser tests" and e2e_config and _uses_only_config(command, e2e_config):
-            continue
-        return name
-    return None
-
-
-def _uses_only_config(command: str, config: str) -> bool:
-    configs = re.findall(r"--config(?:=|\s+)[\"']?([^\s\"';|&]+)", command.replace("\\", "/"))
-    return bool(configs) and all(item == config for item in configs)
+# G15 lives in g15.py (rules by program, owner 2026-11-29); kept importable here for the worker and tests.
+from .g15 import GUIDANCE as G15_GUIDANCE, forbidden_command  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -102,9 +61,12 @@ def _run_turn(
     on_line: Callable[[bytes], None],
     stderr_path: Path,
     env: dict[str, str] | None = None,
+    cancel: threading.Event | None = None,
 ) -> int:
     # Separate spool handles let us persist events during the turn without waiting on descendant-held pipes.
-    with tempfile.TemporaryDirectory(prefix="sdlc-codex-") as temp:
+    # ignore_cleanup_errors: a killed Codex tree can still hold the spool briefly on Windows (WinError 32); a cleanup
+    # failure must never replace the exception that stopped the turn (a G15 stop looked like a transport failure).
+    with tempfile.TemporaryDirectory(prefix="sdlc-codex-", ignore_cleanup_errors=True) as temp:
         events_path = Path(temp) / "events.jsonl"
         with (Path(temp) / "prompt").open("w+b") as prompt, events_path.open("wb") as output, stderr_path.open("xb") as stderr:
             prompt.write(task.encode("utf-8"))
@@ -136,6 +98,8 @@ def _run_turn(
                         drain(final=code is not None)
                         if code is not None:
                             return code
+                        if cancel is not None and cancel.is_set():  # the Harness pauses this turn (low memory)
+                            raise HarnessError("hoc_turn_paused", "The Harness paused the turn: the machine ran short of memory.")
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             raise subprocess.TimeoutExpired(argv, timeout)
@@ -170,9 +134,13 @@ class CodexWorker:
 
     def turn(
         self, *, role: str, root: Path, task: str, timeout: int, read_only: bool = False,
-        env: dict[str, str] | None = None,
+        env: dict[str, str] | None = None, continuation: str | None = None,
+        cancel: threading.Event | None = None, command_gate: Callable[[str], str | None] | None = None,
     ) -> CodexTurn:
-        """One turn; `env` adds keys to the Codex process environment (its shells inherit them)."""
+        """One turn; `env` adds keys to the Codex process environment (its shells inherit them). `continuation`
+        replaces `task` when the role's saved thread is resumed (the thread already holds the task). Setting
+        `cancel` kills the turn (`hoc_turn_paused`); `command_gate` may refuse a starting command with a message
+        (`hoc_memory_short`), like G15 but for the machine's state."""
 
         if not _ROLE.fullmatch(role):
             raise self._error(f"Invalid Codex role {role!r}.")
@@ -191,12 +159,18 @@ class CodexWorker:
             with WorkspaceFileLock(lock, run_id=self.run_id):
                 answer.parent.mkdir(parents=True, exist_ok=True)
                 result = self._turn(executable, session_name, root, mode, answer, task, timeout, model=model, effort=effort,
-                                    env=env)
+                                    env=env, continuation=continuation, cancel=cancel, command_gate=command_gate)
         except HarnessError as exc:
-            if exc.error_code in {"llm_transport_failed", "hoc_forbidden_command"}:  # G15 stops the run, no retry
+            if exc.error_code in {"llm_transport_failed", "hoc_forbidden_command", "hoc_turn_paused",
+                                  "hoc_memory_short"}:  # the flow decides what follows
                 raise
             raise self._error(f"Could not store or lock the Codex {role} turn ({exc.error_code}).") from exc
         except (OSError, UnicodeError, ValueError, subprocess.TimeoutExpired) as exc:
+            try:  # diagnostic: keep the traceback, the message only names the exception class
+                self.store.artifact_path(self.run_id, f"codex_{role}_{uuid4().hex}_error.txt").write_text(
+                    "".join(traceback.format_exception(exc)), encoding="utf-8")
+            except OSError:
+                pass
             raise self._error(f"Codex {role} turn could not complete ({type(exc).__name__}).") from exc
 
         emit_current(
@@ -242,9 +216,12 @@ class CodexWorker:
 
     def _turn(
         self, executable: str, session_name: str, root: Path, mode: str, answer: Path, task: str, timeout: int, *,
-        model: str, effort: str, env: dict[str, str] | None = None,
+        model: str, effort: str, env: dict[str, str] | None = None, continuation: str | None = None,
+        cancel: threading.Event | None = None, command_gate: Callable[[str], str | None] | None = None,
     ) -> CodexTurn:
         expected, previous = self._saved(session_name, root, mode, model=model, effort=effort)
+        if expected and continuation:
+            task = continuation
         argv = [executable, "exec"]
         if expected:
             argv += ["resume", expected]
@@ -268,11 +245,16 @@ class CodexWorker:
                    "output_tail": str(item.get("aggregated_output") or "")[-2000:]}
             with commands_path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(row, ensure_ascii=False) + "\n")
-            rule = forbidden_command(command, e2e_config=(env or {}).get("SDLC_E2E_CONFIG"))
+            rule = forbidden_command(command, e2e_config=(env or {}).get("SDLC_E2E_CONFIG"),
+                                     qa=re.fullmatch(r"codex_qa(_g[1-9][0-9]*)?_session_v1\.json", session_name) is not None)
             if rule:
                 raise HarnessError(
-                    "hoc_forbidden_command", f"G15 forbidden command ({rule}): {command[:300]}", run_id=self.run_id,
+                    "hoc_forbidden_command", f"G15 forbidden command ({rule}): {command[:300]} [{G15_GUIDANCE[rule]}]",
+                    run_id=self.run_id,
                 )
+            refused = command_gate(command) if command_gate is not None and kind == "item.started" else None
+            if refused:
+                raise HarnessError("hoc_memory_short", f"{refused}: {command[:300]}", run_id=self.run_id)
 
         def save(thread_id: str, usage: dict[str, int]) -> None:
             self.store.write_json_artifact(self.run_id, session_name, {
@@ -324,7 +306,7 @@ class CodexWorker:
 
         code = _run_turn(argv, root=root, task=task, timeout=timeout, on_line=on_line,
                          stderr_path=answer.with_name(answer.name.replace("_answer.txt", "_stderr.txt")),
-                         env={**os.environ, **env} if env else None)
+                         env={**os.environ, **env} if env else None, **({"cancel": cancel} if cancel else {}))
         if failed or code:
             raise self._error(f"Codex turn failed ({failed or f'exit {code}'}).")
         if thread is None or cumulative is None:

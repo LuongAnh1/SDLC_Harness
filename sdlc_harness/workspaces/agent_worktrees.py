@@ -15,6 +15,7 @@ from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..profiles import VerificationStagePolicy
 from ..storage.runtime import RuntimeStore
+from ..verification.registry import resolve_verification_stage_specs
 from ..verification.runner import VerificationRunner, VerificationStageResult
 from .manager import RunWorkspaceManager, unlink_directory_links
 
@@ -328,6 +329,9 @@ def make_merge_gate(
     run_id: str,
     verification_policy: VerificationStagePolicy,
     extra_stage_ids: tuple[str, ...] = (),
+    allowed_red_unit_files: frozenset[str] = frozenset(),
+    finding_unit_files: frozenset[str] = frozenset(),
+    unit_file: str | None = None,
 ) -> Callable[[Path], GateResult]:
     """Adapt the pinned verification runner to the merge queue and retain its evidence."""
 
@@ -335,23 +339,57 @@ def make_merge_gate(
 
     def gate(root: Path) -> GateResult:
         extras = set(extra_stage_ids)
-        selected = {"typecheck", "unit"} | extras
-        if (extras - {"database_ready", "migrate_and_seed"} or len(extras) != len(extra_stage_ids)
+        selected = {"unit"} if unit_file is not None else {"typecheck", "unit"} | extras
+        if ((unit_file is not None and (extras or allowed_red_unit_files or finding_unit_files))
+                or extras - {"database_ready", "migrate_and_seed"} or len(extras) != len(extra_stage_ids)
                 or not selected <= set(verification_policy.stage_ids)):
             raise HarnessError(
                 "verification_stage_policy_invalid", "Invalid H-OC merge gate stages for the run policy.", run_id=run_id,
             )
+        unit_spec = next(spec for spec in resolve_verification_stage_specs(verification_policy, run_id=run_id)
+                         if spec.stage_id == "unit")
+        report = unit_spec.result_report is not None
+        if not report and (unit_file is not None or allowed_red_unit_files or finding_unit_files):
+            raise HarnessError(
+                "verification_stage_policy_invalid", "The unit stage has no per-test result report.", run_id=run_id,
+            )
+        report_options = {"report_unit_tests": True, "unit_file": unit_file} if report else {}
         with _GATE_LOCK:
             result = runner.run_harness_stages(
                 target_path=root, run_id=run_id, verification_policy=verification_policy,
                 stage_ids=tuple(stage for stage in verification_policy.stage_ids if stage in selected),
+                **report_options,
             )
-            log = store.write_json_artifact(run_id, f"hoc_gate_{uuid4().hex}.json", result.to_dict())
-        failed = next(
-            (step for step in (*result.preparation_results, *result.stage_results) if step.status != "passed"),
-            None,
-        )
-        stage = failed.stage_id if failed else result.stage_results[-1].stage_id if result.stage_results else "preflight"
-        return GateResult(result.status == "passed" and failed is None, stage, result.reason, store.relative(log))
+            log = store.write_json_artifact(run_id, f"hoc_gate_{uuid4().hex}.json", {
+                **result.to_dict(), "allowed_red_unit_files": sorted(allowed_red_unit_files),
+                "finding_unit_files": sorted(finding_unit_files),
+            })
+        log_ref = store.relative(log)
+        stages = {step.stage_id: step for step in result.stage_results}
+        failed = [step for step in (*result.preparation_results, *result.stage_results) if step.status != "passed"]
+        stage = failed[0].stage_id if failed else result.stage_results[-1].stage_id if result.stage_results else "preflight"
+        ok = result.status == "passed" and not failed
+        unit = stages.get("unit")
+        if not report or set(stages) != selected or any(step is not unit for step in failed):
+            return GateResult(ok and (not report or set(stages) == selected), stage, result.reason, log_ref)
+        if unit.unit_tests is None:
+            return GateResult(False, "unit", unit.reason, log_ref)
+
+        tests = unit.unit_tests
+        failing = {path for path, rows in tests.items() if any(status == "failed" for _, status in rows)}
+        if unit_file is not None:
+            if set(tests) != {unit_file}:
+                return GateResult(False, "unit", "Unit report does not match the selected file.", log_ref)
+            passed = all(status == "passed" for _, status in tests[unit_file])
+            return GateResult(passed, "unit", unit.reason if passed else f"Unit tests did not all pass in {unit_file}.",
+                              log_ref, {unit_file: "passed" if passed else "failed"})
+        unexpected = failing - allowed_red_unit_files - finding_unit_files
+        if unexpected:
+            return GateResult(False, "unit", "Unexpected failing unit test files: " + ", ".join(sorted(unexpected)),
+                              log_ref)
+        statuses = {path: "failed" if path in failing else "passed" if path in tests else "not_found"
+                    for path in sorted(finding_unit_files)}
+        return GateResult(True, "unit", "Unit gate passed with only expected failures." if failing else result.reason,
+                          log_ref, statuses or None)
 
     return gate

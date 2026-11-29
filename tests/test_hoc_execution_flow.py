@@ -51,12 +51,17 @@ class Worker:
         self.callback = callback
         self.calls = []
         self.envs = []
+        self.continuations = []
+        self.machine = {}  # role -> (cancel, command_gate) of its latest turn (memory guard tests)
         self.lock = threading.Lock()
 
-    def turn(self, *, role, root, task, timeout, read_only=False, env=None):
+    def turn(self, *, role, root, task, timeout, read_only=False, env=None, continuation=None, cancel=None,
+             command_gate=None):
         with self.lock:
             self.calls.append((role, task, read_only))
+            self.continuations.append((role, continuation))
             self.envs.append((role, env))
+            self.machine[role] = (cancel, command_gate)
         if self.callback:
             override = self.callback(role, root, task, read_only)
             if override is not None:
@@ -321,13 +326,13 @@ def test_conflict_is_kept_and_rechecked_against_h(workspace, foreign_edit):
         assert rejected[0]["causes"][0]["cause"] == "parallel"
 
 
-@pytest.mark.parametrize("outcome", ["parallel", "accepted", "rejected"])
+@pytest.mark.parametrize("outcome", ["parallel", "accepted", "rejected", "protected_path"])
 def test_scope_review_policy(workspace, outcome):
-    outside = "src/b.ts" if outcome == "parallel" else "src/new.ts"
+    outside = {"parallel": "src/b.ts", "protected_path": "playwright.config.ts"}.get(outcome, "src/new.ts")
 
     def worker(role, root, task, read_only):
         if role == "reviewer-scope-agent-1":
-            assert outcome != "parallel" and read_only
+            assert outcome in {"accepted", "rejected"} and read_only
             assert "| src/new.ts | unowned | none | Needed by U-2 |" in task and "+temporary" in task
             verdict = "accept" if outcome == "accepted" else "reject"
             return f"| File | Verdict | Reason |\n| --- | --- | --- |\n| src/new.ts | {verdict} | Scope review reason |"
@@ -337,11 +342,15 @@ def test_scope_review_policy(workspace, outcome):
             return "## Out of scope\n\n| File | Why |\n| --- | --- |\n| src/new.ts | Needed by U-2 |\n\nDONE"
         if task_group(task) == "G-1":
             if task.startswith("# Fix"):
-                assert ("parallel" if outcome == "parallel" else "Scope review reason") in task
+                detail = outcome if outcome in {"parallel", "protected_path"} else "Scope review reason"
+                assert detail in task
                 (root / outside).unlink()
                 return "DONE"
             WRITE(root, "src/a.ts", "a\n")
             WRITE(root, outside, "temporary\n")
+            if outcome == "protected_path":
+                return ("## Out of scope\n| File | Why |\n| --- | --- |\n"
+                        f"| {outside} | Claimed by the worker |\nDONE")
             return "DONE"
         if outcome == "accepted":
             assert "src/new.ts" + chr(96) + " (extended)" in task
@@ -353,11 +362,15 @@ def test_scope_review_policy(workspace, outcome):
     history = events(ctx)
     assert sum(event["type"] == "ScopeExtended" for event in history) == int(outcome == "accepted")
     assert sum(event["type"] == "TurnMeasured" and event["turn_kind"] == "reasons" for event in history) == (
-        0 if outcome == "parallel" else 1
+        0 if outcome in {"parallel", "protected_path"} else 1
     )
     rejected = [event for event in history if event.get("result") == "scope_rejected"]
     if outcome != "accepted":
-        assert rejected[0]["causes"][0]["cause"] == ("parallel" if outcome == "parallel" else "review_rejected")
+        cause = "review_rejected" if outcome == "rejected" else outcome
+        assert rejected[0]["causes"][0]["cause"] == cause
+    if outcome == "protected_path":
+        assert not any(role.startswith("reviewer-scope") for role, _, _ in ctx.worker.calls)
+        assert not (workspace[2] / outside).exists()
 
 
 def test_base_may_extend_into_a_later_task_which_keeps_its_file(workspace):

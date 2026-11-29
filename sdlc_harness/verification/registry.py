@@ -9,6 +9,7 @@ có thể thực thi; output của LLM hoặc Developer Work Packet không đư�
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import Literal
 
 from ..core.errors import HarnessError
 from ..profiles import (
@@ -73,6 +74,7 @@ class VerificationStageSpec:
     developer_selectable: bool = True
     report_kind: str = ""
     report_path: str = ""
+    result_report: tuple[Literal["vitest_json"], tuple[str, ...]] | None = None
 
     def evidence(self) -> dict[str, object]:
         return {
@@ -86,6 +88,7 @@ class VerificationStageSpec:
             "always_run": self.always_run,
             "developer_selectable": self.developer_selectable,
             "report_kind": self.report_kind,
+            **({"result_report": [self.result_report[0], list(self.result_report[1])]} if self.result_report else {}),
         }
 
 
@@ -168,6 +171,7 @@ _TYPESCRIPT_FULLSTACK_V1_SPECS = (
         required_package_script="test:unit",
         required_test_framework="vitest",
         machine_reporter_args=("--reporter=json", "--outputFile={report_path}"),
+        result_report=("vitest_json", ("--reporter=default", "--reporter=json", "--outputFile.json={report_path}")),
     ),
 )
 

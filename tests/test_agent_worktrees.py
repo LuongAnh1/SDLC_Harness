@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ from sdlc_harness.profiles import build_verification_stage_policy, get_project_p
 from sdlc_harness.profiles.verification import BROWSER_STAGE_POLICY_VERSION, build_verification_stage_policy_version
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.verification import runner as verification
+from sdlc_harness.workspaces import agent_worktrees as agent_workspace
 from sdlc_harness.workspaces.agent_worktrees import AgentWorktrees, make_merge_gate
 from sdlc_harness.workspaces.manager import WORKSPACE_ARTIFACT
 from sdlc_harness.workspaces.model import RunWorkspaceRecord
@@ -240,6 +242,23 @@ def test_prepare_reuses_runner_fingerprints_for_dependencies_and_generated_sourc
     assert calls[-1] == (("run", "db:generate"), root) and len(calls) == 3
 
 
+def fake_unit_report(argv, root, files):
+    path = Path(next(arg for arg in argv if arg.startswith("--outputFile.json=")).split("=", 1)[1])
+    assert path.is_relative_to(root / "docs/sdlc-local")
+    failures = sum(status == "failed" for status in files.values())
+    path.write_text(json.dumps({
+        "success": failures == 0,
+        "numFailedTestSuites": failures,
+        "numFailedTests": failures,
+        "testResults": [
+            {"name": str(root / file), "status": "failed" if status == "failed" else "passed",
+             "assertionResults": [{"fullName": "suite > test", "status": status}]}
+            for file, status in files.items()
+        ],
+    }), encoding="utf-8")
+    return path
+
+
 @pytest.mark.parametrize("extras", [(), ("migrate_and_seed", "database_ready")])
 def test_gate_uses_only_pinned_stages_and_stores_the_log(tmp_path, monkeypatch, extras):
     # This pinned policy contains probe/capture stages with extra prerequisites the merge gate never selects.
@@ -255,6 +274,8 @@ def test_gate_uses_only_pinned_stages_and_stores_the_log(tmp_path, monkeypatch, 
         calls.append(argv[2])
         if argv[2].startswith("db:"):
             assert env["COMPOSE_PROJECT_NAME"].startswith("sdlc_")
+        if argv[2] == "test:unit":
+            fake_unit_report(argv, root, {"src/existing.test.ts": "passed"})
         return subprocess.CompletedProcess(argv, 0, f"ran {argv[2]}", "")
 
     monkeypatch.setattr(verification.shutil, "which", lambda tool, **options: f"fake-{tool}")
@@ -266,6 +287,8 @@ def test_gate_uses_only_pinned_stages_and_stores_the_log(tmp_path, monkeypatch, 
     log = json.loads((tmp_path / result.log_ref).read_text(encoding="utf-8"))
     assert log["executed_stage_ids"] == (["database_ready", "migrate_and_seed"] if extras else []) + ["typecheck", "unit"]
     assert log["stage_results"][-1]["stdout"] == "ran test:unit"
+    assert log["stage_results"][-1]["unit_tests"] == {"src/existing.test.ts": [["suite > test", "passed"]]}
+    assert list((root / "docs/sdlc-local").iterdir()) == []
 
 
 def test_gate_reports_failed_stage_and_rejects_unapproved_extras(tmp_path, monkeypatch):
@@ -321,3 +344,95 @@ def test_gate_lock_is_shared_by_different_gate_instances(tmp_path, monkeypatch):
         one, two = a.result(timeout=5), b.result(timeout=5)
         assert second_entered.is_set()
         assert one.log_ref != two.log_ref
+
+
+@pytest.mark.parametrize(("scope", "status", "ok"), [
+    ("allowed", "failed", True),
+    ("unrelated", "failed", False),
+    ("finding", "failed", True),
+    ("finding", "passed", True),
+    ("selected", "passed", True),
+    ("selected", "failed", False),
+    ("selected", "skipped", False),
+    ("selected", "unattributed", False),
+])
+def test_unit_report_gate_distinguishes_expected_and_unexpected_failures(tmp_path, monkeypatch, scope, status, ok):
+    policy = build_verification_stage_policy(project=PROJECT)
+    store = RuntimeStore(repo_root=tmp_path, runtime_root=tmp_path / "runtime")
+    file = "src/finding.test.ts"
+    write(tmp_path, "package.json", json.dumps({"scripts": {"typecheck": "fake", "test:unit": "fake"}}))
+    write(tmp_path, file, "test")
+    reports, commands = [], []
+
+    def run(argv, *, cwd, **_):
+        commands.append(argv[2])
+        if argv[2] == "typecheck":
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        assert argv[:6] == ["fake-npm", "run", "test:unit", "--", "--reporter=default", "--reporter=json"]
+        assert argv[7:] == ([file] if scope == "selected" else [])
+        reported = "src/unrelated.test.ts" if scope == "unrelated" else file
+        report = fake_unit_report(argv, Path(cwd), {reported: "passed" if status == "unattributed" else status})
+        reports.append(report)
+        return subprocess.CompletedProcess(argv, int(status in {"failed", "unattributed"}), "", "")
+
+    monkeypatch.setattr(verification.shutil, "which", lambda tool, **options: f"fake-{tool}")
+    monkeypatch.setattr(verification, "_run_bounded", run)
+    options = {
+        "allowed": {"allowed_red_unit_files": frozenset({file})},
+        "unrelated": {"allowed_red_unit_files": frozenset({file})},
+        "finding": {"finding_unit_files": frozenset({file})},
+        "selected": {"unit_file": file},
+    }[scope]
+    result = make_merge_gate(store=store, run_id=RUN, verification_policy=policy, **options)(tmp_path)
+    assert result.ok is ok
+    assert commands == (["test:unit"] if scope == "selected" else ["typecheck", "test:unit"])
+    assert reports and not reports[0].exists()
+    if scope == "unrelated":
+        assert result.summary == "Unexpected failing unit test files: src/unrelated.test.ts"
+    if scope == "finding":
+        assert result.unit_statuses == {file: status}
+    if scope == "selected":
+        expected = "failed" if status == "skipped" else status
+        assert result.unit_statuses == (None if status == "unattributed" else {file: expected})
+
+
+def test_unit_gate_without_result_report_uses_exit_code(tmp_path, monkeypatch):
+    store = RuntimeStore(repo_root=tmp_path, runtime_root=tmp_path / "runtime")
+    policy = build_verification_stage_policy(project=PROJECT)
+    specs = agent_workspace.resolve_verification_stage_specs
+
+    def without_report(*args, **kwargs):
+        return tuple(replace(spec, result_report=None) for spec in specs(*args, **kwargs))
+
+    def run(argv, **_):
+        assert len(argv) == 3
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    write(tmp_path, "package.json", json.dumps({"scripts": {"typecheck": "fake", "test:unit": "fake"}}))
+    monkeypatch.setattr(agent_workspace, "resolve_verification_stage_specs", without_report)
+    monkeypatch.setattr(verification.shutil, "which", lambda tool, **options: f"fake-{tool}")
+    monkeypatch.setattr(verification, "_run_bounded", run)
+    result = make_merge_gate(store=store, run_id=RUN, verification_policy=policy)(tmp_path)
+    assert result.ok and result.unit_statuses is None
+    with pytest.raises(HarnessError, match="no per-test result report"):
+        make_merge_gate(store=store, run_id=RUN, verification_policy=policy, unit_file="a.test.ts")(tmp_path)
+
+
+def test_vitest_describe_suites_are_not_test_files(tmp_path):
+    file = "apps/api/src/zz-probe.test.ts"
+    root = tmp_path / "SDLC Target Conduit"
+    write(root, file, "test")
+    report = root / "report.json"
+    assertions = [("probe finding passes", "passed"), ("probe finding fails on purpose", "failed")]
+    report.write_text(json.dumps({
+        "numTotalTestSuites": 2,
+        "numFailedTestSuites": 2,
+        "numFailedTests": 1,
+        "success": False,
+        "testResults": [{
+            "name": (root / file).as_posix(),
+            "status": "failed",
+            "assertionResults": [{"fullName": name, "status": status} for name, status in assertions],
+        }],
+    }), encoding="utf-8")
+    assert verification._vitest_unit_results(report, root.resolve(), 1) == {file: assertions}
