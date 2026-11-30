@@ -213,9 +213,24 @@ def review_check_name(role: str) -> str:
     return f"review-check{role.removeprefix('reviewer-qa')}.json"
 
 
-def review_packet(group, evidence_ref, facts_ref, journeys, finding_tests, role="reviewer-qa"):
+def review_packet(group, evidence_ref, facts_ref, journeys, finding_tests, role="reviewer-qa", again=None):
+    """`again` ({"step", "head", "problems"}) marks a review of a group this session reviewed before: r4 epoch 5
+    (owner 2026-11-30) reviewers g1 and g4 got the same packet in the same session after a repair and returned their
+    earlier table word for word, without opening the new evidence, citing step IDs that had moved."""
+
+    header = [] if again is None else [
+        f"## Review again: {again['step']} at H {again['head'][:12]}",
+        "The QA agent repaired its journeys after your last review in this session and the Harness ran every journey "
+        "again: the evidence, the readable listing and the scenario files below are new, and step IDs may have moved. "
+        "Your earlier table does not carry over. Re-read the current files and judge every SC and AC again; cite only "
+        "step IDs of the current evidence.",
+        "Your earlier problems, to check against the new evidence:",
+        *(f"- {row['sc']} {row['ac']} {row['verdict']}: {row['problem']}" for row in again["problems"]),
+        *([] if again["problems"] else ["- none (the group was repaired for another reason)"]),
+        "",
+    ]
     return "\n".join([
-        "# Review QA evidence", "", f"Review {facts_ref} and {evidence_ref} for {', '.join(group)}.",
+        "# Review QA evidence", "", *header, f"Review {facts_ref} and {evidence_ref} for {', '.join(group)}.",
         f"A readable listing of the same evidence (every step with its API calls and attachment paths) is "
         f"{evidence_ref.rsplit('.', 1)[0]}.md; read it instead of scripting the JSON.",
         "Open the evidence attachments and compare them against the approved ACs. Review any exemption reasons.",
@@ -234,6 +249,13 @@ def review_packet(group, evidence_ref, facts_ref, journeys, finding_tests, role=
         "since you cannot write files, and checks the table with the Harness's own reader: the columns, every SC and "
         "AC once, the verdict words, the cited steps). Fix what it prints and run it again; answer only when it prints "
         "OK, with the same table.",
+        # r4 epoch 5: four reviewers found the here-string; one tried `python -c "import subprocess ..."` and G15 stopped
+        # it (an inline script that starts a process). Show the form that works.
+        "Run it as one PowerShell command with a here-string, the table between the two marker lines and the closing "
+        "'@ at the start of its line:",
+        "@'", "| SC | AC | Verdict | Steps | Problem |", "| --- | --- | --- | --- | --- |", "<your rows>",
+        f"'@ | python {QA_SELF_CHECK} {role} --review -",
+        "Never wrap it in python -c or another interpreter: the Harness stops inline scripts that start processes.",
         "", "| SC | AC | Verdict | Steps | Problem |", "| --- | --- | --- | --- | --- |",
     ])
 

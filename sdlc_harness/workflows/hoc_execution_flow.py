@@ -60,6 +60,7 @@ _FLOW_EVENTS = {
     "FindingTest", "FindingRecheck", "FindingRepairStarted", "FlakyRerun",
     "QaTurnStarted", "QaTurnChecked", "QaEvidenceRun", "QaRepairStarted", "QaReview", "QaFlakyRerun",
     "QaResources", "QaMemoryWait", "QaPaused", "QaSlots", "QaCalibration", "QaBrowserQueue", "TurnAlert",
+    "QaReviewRerun",
 }
 _INTEGRATION_ROUNDS = 2
 _BUDGET_EXHAUSTED = "Integration repair budget exhausted"
@@ -228,6 +229,65 @@ def resume_after_stop(store: RuntimeStore, run_id: str, *, reason: str) -> dict[
     record.pop("stopped")
     store._write_json(record_path, record)
     return event
+
+
+def _set_aside(events) -> list[tuple[int, int]]:
+    """Journal version ranges an owner `rerun-qa-review` set aside: [first review of the rerun step, the rerun row)."""
+
+    return [(int(row["from_version"]), int(row["version"])) for row in events if row["type"] == "QaReviewRerun"]
+
+
+def _counts(row, cuts) -> bool:
+    return not any(start <= row["version"] < end for start, end in cuts)
+
+
+def rerun_last_review(store: RuntimeStore, run_id: str, *, reason: str, head: str) -> dict[str, object]:
+    """Owner action `rerun-qa-review` (2026-11-30): review the current QA evidence again, without a repair round.
+
+    r4 epoch 5: after a repair round two reviewers answered from their earlier review instead of the new evidence; the
+    journal kept their verdicts and the next step was a repair round on outdated problems. One QaReviewRerun row sets
+    every QA row of the epoch from the first review of the last reviewed step up to it aside (`_qa_events`); nothing is
+    deleted, a stop is lifted like resume-execution. `head` must be that step's evidence head, H's HEAD by now. The
+    caller holds the run's H-OC execution lock.
+    """
+
+    directory = store.run_dir(run_id) / "hoc_execution"
+    record_path, events_path = directory / "flow_v1.json", directory / "agent_events.jsonl"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    events = [json.loads(line) for line in events_path.read_bytes().splitlines() if line.strip()]
+    step, first, evidence_head = last_review(events, record.get("qa_epoch", 0), run_id=run_id)
+    if head != evidence_head:
+        raise HarnessError("qa_review_rerun_unavailable", "H is not at the head of the reviewed QA evidence.",
+                           run_id=run_id)
+    stopped = record.pop("stopped", None)
+    if stopped:
+        append_resumed(events_path, reason=f"rerun-qa-review: {reason}", stopped_reason=stopped.get("reason"))
+        events = [json.loads(line) for line in events_path.read_bytes().splitlines() if line.strip()]
+    event = {"type": "QaReviewRerun", "agent_id": "integration", "version": len(events) + 1,
+             "qa_epoch": record.get("qa_epoch", 0), "step": step, "from_version": first, "head": evidence_head,
+             "reason": reason, "at": _now()}
+    with events_path.open("ab") as log:
+        log.write((json.dumps(event, ensure_ascii=True) + "\n").encode())
+        log.flush()
+        os.fsync(log.fileno())
+    store._write_json(record_path, record)
+    return event
+
+
+def last_review(events, epoch, *, run_id) -> tuple[str, int, str]:
+    """(step, first journal version of its reviews, evidence head) of the last QA review of `epoch` still counting."""
+
+    cuts = _set_aside(events)
+    live = [row for row in events if row.get("qa_epoch", 0) == epoch and _counts(row, cuts)]
+    reviews = [row for row in live if row["type"] == "QaReview"]
+    if not reviews:
+        raise HarnessError("qa_review_rerun_unavailable", "The current QA epoch has no review to run again.",
+                           run_id=run_id)
+    step = reviews[-1]["step"]
+    evidence = [row for row in live if row["type"] == "QaEvidenceRun" and row["step"] in {step, step + "-flaky"}]
+    if not evidence:
+        raise HarnessError("qa_review_rerun_unavailable", f"No evidence run for {step}.", run_id=run_id)
+    return step, min(row["version"] for row in reviews if row["step"] == step), str(evidence[-1]["head"])
 
 
 def append_resumed(events_path: Path, *, reason: str, stopped_reason: object) -> dict[str, object]:
@@ -1314,9 +1374,10 @@ class _Execution:
         self.green = self.record["base_commit"]
         self.queue = git.MergeQueue()
         self.seq = 0
+        cuts = _set_aside(self.events)  # journey commits of a set-aside review round are no longer in H
         for event in self.events:
             role, kind = event["agent_id"], event["type"]
-            if kind == "QaTurnChecked" and event.get("sha"):
+            if kind == "QaTurnChecked" and event.get("sha") and _counts(event, cuts):
                 self.green = event["sha"]
             if self.actors[role].number is None:
                 if kind == "MergeFinished" and event["result"] == "merged":
@@ -1863,8 +1924,11 @@ class _Execution:
         return retry, reasons
 
     def _qa_events(self, kind):
+        """This epoch's QA rows of `kind`, without those an owner `rerun-qa-review` set aside."""
+
+        cuts = _set_aside(self.events)
         return [row for row in self._actor_events(self.actors["integration"], kind)
-                if row.get("qa_epoch", 0) == self.record.get("qa_epoch", 0)]
+                if row.get("qa_epoch", 0) == self.record.get("qa_epoch", 0) and _counts(row, cuts)]
 
     def _qa_event(self, kind, **fields):
         epoch = self.record.get("qa_epoch", 0)
@@ -2277,6 +2341,29 @@ class _Execution:
             if len(envs) >= cap:
                 return
 
+    def _qa_written(self, step):
+        """Whether the group turn at `step` and its own-gate fix chain already ended in the journal, the way
+        `_qa_write_on_copy` and `_qa_fix_turn` would replay them."""
+
+        checked = {row["step"]: row for row in self._qa_events("QaTurnChecked")}
+        repairs = {row["trigger"]: row for row in self._qa_events("QaRepairStarted")}
+        turn = checked.get(step)
+        while turn is not None and turn["issues"]:
+            repair = repairs.get(turn["version"])
+            turn = checked.get(repair["step"]) if repair else None
+        return turn is not None
+
+    @contextmanager
+    def _qa_batch(self, step, cap, groups, steps):
+        """The memory guard and services of a QA batch, none when every turn of it is already in the journal (owner
+        2026-11-30: each resume rebuilt the database, app copies and web builds of finished batches, ~10 min)."""
+
+        if all(self._qa_written(item) for item in steps):
+            yield
+            return
+        with self._qa_guard(step), self._qa_services(step, cap, groups):
+            yield
+
     def _qa_write(self, step, index, group, all_packets, feedback=None):
         """One group's QA turn and its own-gate fix chain, in that group's Codex session."""
 
@@ -2306,7 +2393,7 @@ class _Execution:
         round_event = self._qa_repair(trigger, scs, {"groups": [index + 1 for index in indexes]}, scope="round")
         step = round_event["step"]
         cap = self._qa_cap(len(indexes))
-        with self._qa_guard(step), self._qa_services(step, cap, len(indexes)):
+        with self._qa_batch(step, cap, len(indexes), [f"{step}-g{index + 1}" for index in indexes]):
             turns = self._run_jobs(
                 [(self._qa_write, (f"{step}-g{index + 1}", index, groups[index], all_packets, feedback[index]))
                  for index in indexes],
@@ -2347,8 +2434,10 @@ class _Execution:
 
     def _qa_evidence(self, step, all_packets, choices):
         first, evidence = self._qa_evidence_attempt(step, all_packets, choices)
+        cuts = _set_aside(self.events)
         baseline = next((row for row in reversed(self.events) if row["type"] == "QaEvidenceRun"
-                         and row["version"] < first["version"] and row["status"] == "passed"), None)
+                         and row["version"] < first["version"] and row["status"] == "passed" and _counts(row, cuts)),
+                        None)
         if not baseline or not first["failed_specs"] or any(not issue.get("sc") for issue in evidence["issues"]) or any(
             git._git(self.h, "diff", "--quiet", "--no-ext-diff", baseline["head"], first["head"], "--",
                      f":(literal){file}", check=False).returncode != 0 for file in first["failed_specs"]
@@ -2424,10 +2513,15 @@ class _Execution:
             # what the reviewer's self-check reads its table against: exactly what the parse below uses
             self._qa_snapshot(qa_packets.review_check_name(role),
                               {"pairs": sorted(pairs), "steps": steps, "exemptions": sorted(exemptions)})
+            head = git._clean_head(self.h)
+            # the same session reviews the group again after a repair: say so (owner 2026-11-30, r4 epoch 5)
+            earlier = [row for row in self._qa_events("QaReview") if row["group"] == group and row["step"] != step]
+            again = None if not earlier else {"step": step, "head": head, "problems": [
+                row for row in earlier[-1]["verdicts"] if row["verdict"] != "satisfied"]}
             packet = qa_packets.review_packet(group, reading, facts,
                                               [evidence["scenarios"][sc]["choice"]["spec"] for sc in group
-                                               if evidence["scenarios"][sc]["choice"]["spec"]], tests, role=role)
-            head = git._clean_head(self.h)
+                                               if evidence["scenarios"][sc]["choice"]["spec"]], tests, role=role,
+                                              again=again)
             _, verdicts = self._formatted(
                 self.actors["integration"], role, self.h, "qa_review", packet,
                 lambda answer: qa_packets.parse_qa_review(answer, pairs, steps, exemptions), read_only=True,
@@ -2445,7 +2539,7 @@ class _Execution:
         prefix = self._qa_prefix()
         step = f"{prefix}-write"
         cap = self._qa_cap(len(groups))
-        with self._qa_guard(step), self._qa_services(step, cap, len(groups)):
+        with self._qa_batch(step, cap, len(groups), [f"{prefix}-group-{index + 1}" for index in range(len(groups))]):
             turns = self._run_jobs(
                 [(self._qa_write, (f"{prefix}-group-{index + 1}", index, group, all_packets))
                  for index, group in enumerate(groups)],

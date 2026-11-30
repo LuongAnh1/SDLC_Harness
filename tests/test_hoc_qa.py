@@ -978,6 +978,14 @@ def test_qa_prompt_names_the_gate_rules_and_the_self_check_tool():
     # the reviewer gets its own words: the QA writers' statuses must not read as verdicts (r4 epoch 4)
     assert packets.REVIEW_REQUIREMENT_FIRST in review and "product_defect" not in review
     assert all(verdict in review for verdict in packets.QA_VERDICTS)
+    # the self-check call in the form that passes G15 (r4 epoch 5: `python -c "import subprocess"` was stopped)
+    assert f"\n@'\n| SC | AC | Verdict | Steps | Problem |" in review
+    assert f"\n'@ | python {packets.QA_SELF_CHECK} reviewer-qa --review -\n" in review
+    shell = '"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '
+    piped = (shell + f"\"@'\n| SC-1 | AC-1 | satisfied | SC-1-T1-S1 | |\n'@ | python {packets.QA_SELF_CHECK} "
+             "reviewer-qa-g1 --review -\"")
+    assert forbidden_command(piped) is None  # how Codex records a reviewer's command (sessions without qa)
+    assert forbidden_command(shell + '"python -c \\"import subprocess; subprocess.run([\'python\'])\\""') is not None
 
 
 @pytest.mark.parametrize("command,allowed", [
@@ -1183,6 +1191,29 @@ def test_a_qa_reviewer_retry_names_what_was_unreadable(workspace, monkeypatch):
     assert not (workspace[2] / packets.QA_SELF_CHECK).exists()  # gone with the batch
     # the reviewer's copy of each image carries its step (owner 2026-11-30: r4 epoch 4 reviewer g2 mixed up images)
     assert ("qa-0-initial-SC-1-T1-S1-screenshot.png", "SC-1-T1-S1 | screenshot at the end of the step") in labels
+
+
+def test_a_second_review_of_a_group_says_the_evidence_changed(workspace):
+    """r4 epoch 5 (owner 2026-11-30): after a repair the same reviewer session got the same packet and returned its
+    earlier table word for word; the session stays, the packet now says the evidence is new and lists the earlier
+    problems."""
+
+    reviews = []
+
+    def worker(role, root, packet, read_only):
+        if role == "qa":
+            early.WRITE(root, SPEC, f"journey {len(reviews)}\n")
+            return answer()
+        if role == "reviewer-qa":
+            reviews.append(packet)
+            return review("weak_evidence") if len(reviews) == 1 else review()
+        return None
+
+    ctx = synthetic_context(workspace, worker)
+    late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
+    assert len(reviews) == 2 and "Review again" not in reviews[0]
+    assert "\n## Review again: qa-0-repair-1 at H " in reviews[1] and "Your earlier table does not carry over" in reviews[1]
+    assert "\n- SC-1 AC-1 weak_evidence: Repair evidence\n" in reviews[1]
 
 
 def test_label_image_prints_the_step_in_a_bar_above_the_image(tmp_path):

@@ -20,7 +20,8 @@ from .hoc_qa_runtime import calibrate_browser, qa_group_session, qa_session
 from ..verification.parallel_services import parallel_services_spec
 from .graph import node_for
 from .hoc_execution_flow import (
-    HocExecutionContext, append_resumed, extend_integration_budget, resume_after_stop, run_hoc_execution,
+    HocExecutionContext, append_resumed, extend_integration_budget, last_review, rerun_last_review, resume_after_stop,
+    run_hoc_execution,
 )
 from .phase4 import _verification_policy_for_state
 
@@ -227,6 +228,71 @@ class HocExecutionWorkflow:
             self._running(state)
         return self._advance(run_id)
 
+    def rerun_qa_review(self, *, run_id: str, reason: str) -> dict[str, object]:
+        """Owner action (2026-11-30): set the last QA review round of the current epoch aside and review the same
+        evidence again, without a repair round (`rerun_last_review`; r4 epoch 5: two re-reviews repeated their earlier
+        verdicts). H goes back to that evidence's head first: only journey commits may be dropped (bundled into
+        audit/) and only uncommitted journey edits (kept in audit/)."""
+
+        if not reason.strip():
+            raise HarnessError("qa_review_rerun_reason_required", "A QA review rerun needs a reason.", run_id=run_id)
+        worktrees = AgentWorktrees(self.settings, run_id=run_id)
+        with worktrees.manager.hoc_execution_lock(run_id):
+            state = self.store.read_state(run_id)
+            run = self.store.run_dir(run_id).resolve()
+            execution = run / "hoc_execution"
+            record_path = execution / "flow_v1.json"
+            record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
+            if (state.get("current_phase") != _PHASE or state.get("status") not in {"blocked", _RUNNING}
+                    or state.get("hoc_restart") or not record.get("final_review_done") or record.get("qa_done")):
+                raise HarnessError("qa_review_rerun_unavailable",
+                                   "Only an H-OC run stopped or interrupted during SQ can review its QA evidence again.",
+                                   run_id=run_id)
+            events = [json.loads(line) for line in (execution / "agent_events.jsonl").read_bytes().splitlines()
+                      if line.strip()]
+            step, _, target = last_review(events, record.get("qa_epoch", 0), run_id=run_id)
+            h = worktrees.root(None)
+            head = worktrees._git(h, "rev-parse", "HEAD").stdout.decode().strip()
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            audit = run / "audit" / f"qa_review_rerun_{stamp}"
+            audit.mkdir(parents=True, exist_ok=True)
+            self._back_to_evidence(worktrees, h, head, target, audit, run_id)
+            event = rerun_last_review(self.store, run_id, reason=reason.strip(), head=target)
+            state.pop("hoc_call_active", None)
+            state.setdefault("recoveries", []).append({
+                "code": "rerun_qa_review", "from_status": state["status"], "reason": reason.strip(), "step": step,
+                "set_aside_from": event["from_version"], "h_from": head, "audit_dir": self.store.relative(audit),
+                "recovered_at": utc_now_iso(),
+            })
+            self._running(state)
+        return self._advance(run_id)
+
+    @classmethod
+    def _back_to_evidence(cls, worktrees, h, head, target, audit, run_id):
+        """H at the reviewed evidence head: journey commits after it bundled, uncommitted journey edits kept, anything
+        else refused (rerun-safe: a second call finds H there)."""
+
+        if head != target:
+            cls._qa_rerun_target(worktrees, h, head, target, run_id)  # an ancestor, only tests/qa/ in between
+            worktrees._git(h, "bundle", "create", str(audit / "h_qa_commits.bundle"), "HEAD", f"^{target}")
+            worktrees._git(h, "reset", "-q", "--hard", target)
+        dirty = [line[3:] for line in worktrees._git(h, "status", "--porcelain", "-uall").stdout.decode().splitlines()]
+        outside = [path for path in dirty if not path.startswith("tests/qa/")]
+        if outside:
+            raise HarnessError("qa_review_rerun_unavailable", "H has uncommitted changes outside tests/qa/: "
+                               + ", ".join(outside[:5]), run_id=run_id)
+        if dirty:  # an interrupted QA turn's edits
+            (audit / "h_uncommitted_qa.diff").write_bytes(worktrees._git(h, "diff", "HEAD", "--", "tests/qa").stdout)
+            untracked = worktrees._git(h, "ls-files", "--others", "--exclude-standard", "--", "tests/qa").stdout
+            for path in untracked.decode().splitlines():
+                (audit / "h_untracked_qa" / path).parent.mkdir(parents=True, exist_ok=True)
+                (audit / "h_untracked_qa" / path).write_bytes((h / path).read_bytes())
+            worktrees._git(h, "reset", "-q", "--hard", "HEAD")
+            worktrees._git(h, "clean", "-fdq", "--", "tests/qa")
+        if worktrees._git(h, "status", "--porcelain").stdout.strip():
+            raise HarnessError("qa_review_rerun_unavailable", "H is not clean at the reviewed evidence head.",
+                               run_id=run_id)
+
     @staticmethod
     def _qa_rerun_target(worktrees, h, head, from_commit, run_id):
         """The full sha of `from_commit` when going back there only drops journeys (tests/qa/)."""
@@ -367,7 +433,7 @@ class HocExecutionWorkflow:
             return self._update(state, status="blocked", last_error=last_error,
                                 allowed_next_actions=_BLOCKED_ACTIONS + (["adjust_budget"] if budget
                                                                          else ["resume_execution"])
-                                + (["rerun_qa"] if in_sq else []),
+                                + (["rerun_qa", "rerun_qa_review"] if in_sq else []),
                                 summary_for_user=f"Thực thi H-OC đã dừng: {failure.message}")
         if result.status in {"base_done", "wave_done", "integration_done", "final_review_done"}:
             return self._running(state)

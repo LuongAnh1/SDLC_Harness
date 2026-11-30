@@ -97,6 +97,7 @@ class ApplicationService:
             "restart-execution",
             "resume-execution",
             "rerun-qa",
+            "rerun-qa-review",
             "revalidate-requirement",
             "clarify-more",
             "challenge-assumption",
@@ -336,6 +337,11 @@ class ApplicationService:
             )
         if name == "resume-execution":
             return HocExecutionWorkflow(settings).resume_execution(
+                run_id=self._required_text(command, "run_id"),
+                reason=self._required_text(command, "reason"),
+            )
+        if name == "rerun-qa-review":
+            return HocExecutionWorkflow(settings).rerun_qa_review(
                 run_id=self._required_text(command, "run_id"),
                 reason=self._required_text(command, "reason"),
             )

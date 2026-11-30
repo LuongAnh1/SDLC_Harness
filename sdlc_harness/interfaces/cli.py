@@ -139,6 +139,11 @@ def build_parser() -> argparse.ArgumentParser:
     resume_execution.add_argument("--reason", required=True)
     resume_execution.add_argument("--runtime-root", default=None)
 
+    rerun_qa_review = subparsers.add_parser("rerun-qa-review")
+    rerun_qa_review.add_argument("--run-id", required=True)
+    rerun_qa_review.add_argument("--reason", required=True)
+    rerun_qa_review.add_argument("--runtime-root", default=None)
+
     rerun_qa = subparsers.add_parser("rerun-qa")
     rerun_qa.add_argument("--run-id", required=True)
     rerun_qa.add_argument("--reason", required=True)
@@ -221,6 +226,7 @@ _COMMAND_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "restart-execution": ("run_id", "reason"),
     "resume-execution": ("run_id", "reason"),
     "rerun-qa": ("run_id", "reason", "from_commit"),
+    "rerun-qa-review": ("run_id", "reason"),
     "rewind-run": ("run_id", "node", "reason"),
     "adjust-budget": ("run_id", "budget_id", "limit", "reason"),
     "run-until-checkpoint": ("run_id", "max_steps"),
