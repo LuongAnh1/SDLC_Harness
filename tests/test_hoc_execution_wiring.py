@@ -162,6 +162,7 @@ def test_plan_approval_exposes_each_stage_and_pins_inputs_and_config(run):
         "worker": "codex", "model": "pinned-model", "effort": "high", "mode": "a", "pause_after_base": True,
         "reviewer_model": "pinned-review-model", "reviewer_effort": "medium", "qa_enabled": False, "qa_parallel": 3,
         "turn_timeout": 3000, "ram_reserve_percent": 15, "ram_floor_percent": 4, "qa_copies": True,
+        "qa_ram_mode": "risky",
     }
     inputs = fakes["contexts"][0]
     assert inputs.known_ids == {"R-1", "Q-1", "U-1", "D-1", "SC-1"}
@@ -507,10 +508,84 @@ def test_rerun_qa_from_commit_drops_only_journey_commits(run, blocked):
     assert (store.repo_root / recovery["audit_dir"] / "h_qa_commits.bundle").is_file()
 
 
+def test_rerun_qa_review_reviews_the_same_evidence_again_without_a_repair_round(run, monkeypatch):
+    """Owner 2026-11-30 (r4 epoch 5): two re-reviews repeated their earlier verdicts and the next step was a repair
+    round on outdated problems. rerun-qa-review sets the last review round aside (journal kept), brings H back to the
+    reviewed evidence head (an interrupted turn's journey edits go to audit/) and reviews again; the replay of the
+    finished batches starts no QA services (each resume rebuilt them, ~10 min on r4)."""
+
+    execute, store, _, h, _, _, fakes = run
+    sessions = []
+    fake_session = wiring.qa_session
+
+    def counted_session(root, **kwargs):
+        sessions.append(root)
+        return fake_session(root, **kwargs)
+
+    monkeypatch.setattr(wiring, "qa_session", counted_session)
+    state = store.read_state(RUN)
+    for name, value in (("requirement_trace", sq.REQ), ("design_trace", sq.DESIGN)):
+        store._write_json(store.repo_root / state["approved_artifacts"][name], value)
+    (store.repo_root / state["approved_artifacts"]["design_markdown"]).write_text(sq.MARKDOWN, encoding="utf-8")
+    base_turn = fakes["turn"]
+    qa_turns, reviews = [], []
+
+    def worker(role, root, packet, read_only):
+        role = sq.base_role(role)
+        if role == "qa":
+            qa_turns.append(packet)
+            early.WRITE(root, sq.SPEC, f"journey {len(qa_turns)}\n")
+            return sq.answer()
+        if role == "reviewer-qa":
+            reviews.append(packet)
+            return sq.review("weak_evidence" if len(reviews) <= 3 else "satisfied")
+        return base_turn(role, root, packet, read_only)
+
+    fakes["turn"] = worker
+    fakes["qa_runner"] = lambda root, **_: sq.report(root)
+    execute("approve-checkpoint", {"SDLC_HOC_QA_ENABLED": "on"})
+    execute("approve-checkpoint")
+    execute("continue-run")
+    execute("continue-run")
+    stopped = execute("continue-run")
+    assert stopped["status"] == "blocked" and "QA repair budget exhausted" in stopped["last_error"]["message"]
+    assert "rerun_qa_review" in stopped["allowed_next_actions"] and len(reviews) == 3 and len(qa_turns) == 3
+    assert len(sessions) == 3  # the write batch and two repair rounds
+    tip = GIT(h, "rev-parse", "HEAD")
+    (h / sq.SPEC).write_text("half-written by an interrupted turn\n", encoding="utf-8")
+    (h / "tests/qa/sc-9.qa.ts").write_text("new\n", encoding="utf-8")
+    (h / "src/stray.ts").write_text("not a journey\n", encoding="utf-8")
+    with pytest.raises(HarnessError) as error:
+        execute("rerun-qa-review", reason="the re-review repeated its earlier table")
+    assert error.value.error_code == "qa_review_rerun_unavailable" and "src/stray.ts" in error.value.message
+    (h / "src/stray.ts").unlink()
+    final = execute("rerun-qa-review", reason="the re-review repeated its earlier table")
+    assert final["status"] == FINAL and len(reviews) == 4 and len(qa_turns) == 3  # no repair round
+    assert len(sessions) == 3  # the replay rebuilt no services for the finished batches
+    assert "\n## Review again: qa-0-repair-2 at H " in reviews[3]
+    assert GIT(h, "rev-parse", "HEAD") == tip and GIT(h, "status", "--porcelain") == ""
+    recovery = store.read_state(RUN)["recoveries"][-1]
+    assert (recovery["code"], recovery["step"], recovery["h_from"]) == ("rerun_qa_review", "qa-0-repair-2", tip)
+    audit = store.repo_root / recovery["audit_dir"]
+    assert "half-written" in (audit / "h_uncommitted_qa.diff").read_text(encoding="utf-8")
+    assert (audit / "h_untracked_qa" / "tests/qa/sc-9.qa.ts").read_text(encoding="utf-8") == "new\n"
+    rows = [json.loads(line) for line in store.run_dir(RUN).joinpath(
+        "hoc_execution", "agent_events.jsonl").read_text(encoding="utf-8").splitlines()]
+    rerun = next(row for row in rows if row["type"] == "QaReviewRerun")
+    third = [row for row in rows if row["type"] == "QaReview"][2]
+    assert rerun["from_version"] == third["version"] and rerun["head"] == tip
+    assert len([row for row in rows if row["type"] == "QaReview"]) == 4  # nothing deleted
+    with pytest.raises(HarnessError) as error:
+        execute("rerun-qa-review", reason="after the checkpoint")
+    assert error.value.error_code == "qa_review_rerun_unavailable"
+
+
 def test_rerun_qa_cli_and_default(tmp_path):
     command = build_parser().parse_args(["rerun-qa", "--run-id", RUN, "--reason", "later"])
     assert command.run_id == RUN and command.reason == "later"
     command = build_parser().parse_args(["rerun-qa", "--run-id", RUN, "--reason", "x", "--from-commit", "1a1d36a"])
     assert command.from_commit == "1a1d36a"
+    command = build_parser().parse_args(["rerun-qa-review", "--run-id", RUN, "--reason", "stale review"])
+    assert command.run_id == RUN and command.reason == "stale review"
     assert load_settings(root=tmp_path).hoc_qa_enabled is True
     assert load_settings(root=tmp_path, overrides={"SDLC_HOC_QA_ENABLED": "off"}).hoc_qa_enabled is False

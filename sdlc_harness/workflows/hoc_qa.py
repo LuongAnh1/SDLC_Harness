@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import functools
 import json
+import logging
 from collections.abc import Mapping
 from pathlib import Path
 import re
@@ -59,6 +61,45 @@ _DIAGNOSTICS = {"trace": ("application/zip", ".zip"), "screenshot": ("image/png"
 
 
 MAX_FRAMES = 8
+
+
+@functools.cache
+def _pillow():
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        logging.getLogger(__name__).warning("Pillow is not installed: QA evidence images are not labeled with their step")
+        return None
+    return Image, ImageDraw, ImageFont
+
+
+def label_image(path: Path, label: str) -> bool:
+    """Print `label` in a bar above the image at `path`, in place (owner 2026-11-30: r4 epoch 4 reviewer g2 opened
+    nine screenshots in one call and gave SC-4's draft page the comment form of an SC-6 published page; a label inside
+    the image cannot drift from it). Needs Pillow (the optional `qa` extra); without it, or for an unreadable image,
+    the image stays as it was and False is returned."""
+
+    if _pillow() is None:
+        return False
+    Image, ImageDraw, ImageFont = _pillow()
+    try:
+        with Image.open(path) as image:
+            image_format = image.format or "PNG"
+            source = image.convert("RGB")
+        try:
+            font = ImageFont.load_default(size=max(14, source.width // 50))
+        except TypeError:  # Pillow < 10.1 has one fixed-size default font
+            font = ImageFont.load_default()
+        left, top, right, bottom = ImageDraw.Draw(source).textbbox((0, 0), label, font=font)
+        pad = max(6, (bottom - top) // 3)
+        bar = bottom - top + 2 * pad
+        labeled = Image.new("RGB", (max(source.width, right - left + 2 * pad), source.height + bar), (24, 24, 24))
+        labeled.paste(source, (0, bar))
+        ImageDraw.Draw(labeled).text((pad - left, pad - top), label, fill=(255, 214, 0), font=font)
+        labeled.save(path, format=image_format)
+    except OSError:
+        return False
+    return True
 
 
 def trace_frames(trace: Path, steps, *, directory: Path, relative) -> dict[str, list[str]]:

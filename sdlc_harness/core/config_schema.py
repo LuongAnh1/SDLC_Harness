@@ -454,13 +454,18 @@ CONFIG_SECTIONS: tuple[dict[str, object], ...] = (
             ),
             _field(
                 "SDLC_HOC_RAM_RESERVE_PERCENT", "H-OC RAM reserve (%)", "integer", 15,
-                "Phần RAM dự phòng khi QA chạy song song: dưới mức này không mở nhóm mới và giữ lại lần chạy trình duyệt mới; 0 = tắt.",
+                "Phần RAM dự phòng khi QA chạy song song (vạch của chế độ safe); 0 = tắt việc canh RAM và chia nhóm theo RAM.",
                 minimum=0,
             ),
             _field(
                 "SDLC_HOC_RAM_FLOOR_PERCENT", "H-OC RAM floor (%)", "integer", 4,
                 "Sàn RAM cứng: dưới mức này liên tục 15 giây thì tạm dừng nhóm mở sau cùng, chạy tiếp khi RAM hồi lại.",
                 minimum=0,
+            ),
+            _field(
+                "SDLC_HOC_QA_RAM_MODE", "H-OC QA RAM mode", "enum", "risky",
+                "Vạch RAM khi chia nhóm QA và cấp suất Playwright: safe = mức dự phòng; risky = sàn + một lần chạy trình duyệt (cho nhiều nhóm hơn, hàng đợi Playwright và sàn cứng vẫn canh).",
+                options=("safe", "risky"),
             ),
             _field("SDLC_IMPLEMENTATION_REPAIR_LIMIT", "Implementation repair limit", "integer", 2, "Số vòng Developer, Verification và Validator.", minimum=0),
             _field("SDLC_IMPLEMENTATION_VALIDATION_CALL_BUDGET", "Implementation call budget", "integer", 0, "Ngân sách call cho Code Validator; 0 = tự tính 2 x số task review.", minimum=0),

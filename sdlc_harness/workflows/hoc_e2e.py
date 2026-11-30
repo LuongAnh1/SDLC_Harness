@@ -117,9 +117,10 @@ def sandbox_browsers(runtime_root: Path) -> Path | None:
 @contextmanager
 def integration_e2e_session(
     root: Path, *, store: RuntimeStore, run_id: str, verification_policy: VerificationStagePolicy,
-    artifact_prefix: str = "hoc_e2e",
+    artifact_prefix: str = "hoc_e2e", fresh_database: bool = False,
 ) -> Iterator[dict[str, str]]:
-    """Yield the extra environment of one integration turn while the run's services are up."""
+    """Yield the extra environment of one integration turn while the run's services are up. `fresh_database` first
+    drops and recreates the run's database, so migrations and the seed fill it alone (SQ, owner 2026-11-30)."""
 
     def failure(message: str) -> HarnessError:
         return HarnessError("hoc_e2e_session_failed", message, run_id=run_id)
@@ -127,6 +128,17 @@ def integration_e2e_session(
     stages = tuple(stage for stage in verification_policy.stage_ids if stage in _PREPARATION_STAGES)
     if "browser_e2e" not in verification_policy.stage_ids or set(stages) != set(_PREPARATION_STAGES):
         raise failure("The pinned verification policy cannot prepare browser specs for the agent.")
+    if fresh_database:
+        from .hoc_qa_copies import recreate_database  # imports this module
+
+        ready = VerificationRunner().run_harness_stages(
+            target_path=root, run_id=run_id, verification_policy=verification_policy, stage_ids=("database_ready",),
+        )
+        if ready.status != "passed":
+            raise failure(f"Starting the run database failed: {ready.reason}")
+        e2e = next(item for item in resolve_verification_stage_specs(verification_policy, run_id=run_id)
+                   if item.stage_id == "browser_e2e")
+        recreate_database(root, {**dict(e2e.fixed_env), **_run_scoped_env(run_id)}["DATABASE_URL"])
     prepared = VerificationRunner().run_harness_stages(
         target_path=root, run_id=run_id, verification_policy=verification_policy, stage_ids=stages,
     )

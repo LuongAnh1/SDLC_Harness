@@ -41,6 +41,23 @@ REQUIREMENT_FIRST = (
     "from the Design is design_deviation (cite the Design ID and the AC). Never spend the turn deciding whether the "
     "Requirement or the Design is right: the Requirement always wins."
 )
+QA_VERDICTS = ("satisfied", "not_satisfied", "weak_evidence")
+# The reviewer's own words for the same order (owner 2026-11-30: r4 epoch 4 reviewers g1 and g2 took the QA writers'
+# "product_defect" from REQUIREMENT_FIRST as a verdict, twice, and stopped the run).
+REVIEW_REQUIREMENT_FIRST = (
+    "The ACs (the Requirement) are what must hold; the Design excerpt only explains how the product was meant to do "
+    "it, and the Requirement always wins. Verdict is exactly one of satisfied, not_satisfied or weak_evidence: an AC "
+    "the product misses is not_satisfied, an AC the evidence does not prove is weak_evidence, and an AC the product "
+    "meets is satisfied even where the product differs from the Design (a journey the QA agent marked "
+    "design_deviation)."
+)
+# Owner 2026-11-30 (r4 epoch 4 SC-8, SC-12): an absence check passed on a page still loading or one the app had
+# redirected away from, so the evidence showed another state than the one the AC is about.
+WEB_END_STATE = (
+    "In a web step, first assert the page is in the state the AC is about (its URL, and content that only shows once "
+    "that page has loaded), then check what must be absent: a check that something is missing passes on a page that "
+    "is still loading or that the app navigated away from."
+)
 QA_REVIEW = ("SC", "AC", "Verdict", "Steps", "Problem")
 PRODUCT_FIXES = ("Unit", "Failing check", "Evidence")
 
@@ -134,6 +151,7 @@ def qa_packet(group, facts, command, *, role="qa", feedback=None) -> str:
         "Use the api and db fixtures for API evidence and SELECT queries. Use the page fixture for web evidence.",
         "Evidence is captured per qaStep: an api step records every API response it makes, in call order; a web step "
         "records the page at the end of the step. Give each state an AC needs its own step.",
+        WEB_END_STATE,
         "Create unique data with uniqueName and compare before and after. Use seed records only as defined in the seed.",
         f"Run your journeys with {command}.",
         "Return one row per listed SC. Status is pass, product_defect, design_deviation or not_observable.",
@@ -189,22 +207,55 @@ def parse_qa_answer(answer, group, units):
     return {"results": result, "product_fixes": fixes}
 
 
-def review_packet(group, evidence_ref, facts_ref, journeys, finding_tests):
+def review_check_name(role: str) -> str:
+    """The file in QA_LOCAL with what the Harness checks a QA reviewer's table against (pairs, steps, exemptions)."""
+
+    return f"review-check{role.removeprefix('reviewer-qa')}.json"
+
+
+def review_packet(group, evidence_ref, facts_ref, journeys, finding_tests, role="reviewer-qa", again=None):
+    """`again` ({"step", "head", "problems"}) marks a review of a group this session reviewed before: r4 epoch 5
+    (owner 2026-11-30) reviewers g1 and g4 got the same packet in the same session after a repair and returned their
+    earlier table word for word, without opening the new evidence, citing step IDs that had moved."""
+
+    header = [] if again is None else [
+        f"## Review again: {again['step']} at H {again['head'][:12]}",
+        "The QA agent repaired its journeys after your last review in this session and the Harness ran every journey "
+        "again: the evidence, the readable listing and the scenario files below are new, and step IDs may have moved. "
+        "Your earlier table does not carry over. Re-read the current files and judge every SC and AC again; cite only "
+        "step IDs of the current evidence.",
+        "Your earlier problems, to check against the new evidence:",
+        *(f"- {row['sc']} {row['ac']} {row['verdict']}: {row['problem']}" for row in again["problems"]),
+        *([] if again["problems"] else ["- none (the group was repaired for another reason)"]),
+        "",
+    ]
     return "\n".join([
-        "# Review QA evidence", "", f"Review {facts_ref} and {evidence_ref} for {', '.join(group)}.",
+        "# Review QA evidence", "", *header, f"Review {facts_ref} and {evidence_ref} for {', '.join(group)}.",
         f"A readable listing of the same evidence (every step with its API calls and attachment paths) is "
         f"{evidence_ref.rsplit('.', 1)[0]}.md; read it instead of scripting the JSON.",
         "Open the evidence attachments and compare them against the approved ACs. Review any exemption reasons.",
-        REQUIREMENT_FIRST + " A design_deviation row is satisfied when its AC holds.",
+        REVIEW_REQUIREMENT_FIRST,
         "An api step's response attachment lists every API response of that step in call order; a web step's "
         "screenshot, ARIA snapshot and URL show the page at the end of that step, and its frames show the page "
-        "during the step.",
+        "during the step. Each image shows its step ID in a bar above it: judge an image as evidence of that step.",
         "For an SC with data_required, use data_units to see why it requires a passing data step.",
         "Journey sources: " + ", ".join(journeys),
         "Related S5 finding tests: " + (", ".join(finding_tests) or "none"),
         "Return each requested SC and AC once. Cite comma-separated step IDs belonging to that SC.",
         "For satisfied, cite passing steps or explicitly accept a complete not_observable exemption in Problem.",
         "For not_satisfied or weak_evidence, state the problem.",
+        # owner 2026-11-30: every machine-checkable part of a parallel agent's answer is a tool it runs itself
+        f"Before you answer, pipe your table to python {QA_SELF_CHECK} {role} --review - (it reads standard input, "
+        "since you cannot write files, and checks the table with the Harness's own reader: the columns, every SC and "
+        "AC once, the verdict words, the cited steps). Fix what it prints and run it again; answer only when it prints "
+        "OK, with the same table.",
+        # r4 epoch 5: four reviewers found the here-string; one tried `python -c "import subprocess ..."` and G15 stopped
+        # it (an inline script that starts a process). Show the form that works.
+        "Run it as one PowerShell command with a here-string, the table between the two marker lines and the closing "
+        "'@ at the start of its line:",
+        "@'", "| SC | AC | Verdict | Steps | Problem |", "| --- | --- | --- | --- | --- |", "<your rows>",
+        f"'@ | python {QA_SELF_CHECK} {role} --review -",
+        "Never wrap it in python -c or another interpreter: the Harness stops inline scripts that start processes.",
         "", "| SC | AC | Verdict | Steps | Problem |", "| --- | --- | --- | --- | --- |",
     ])
 
@@ -222,8 +273,10 @@ def parse_qa_review(answer, pairs, steps, exemptions=()):
         if verdict == "satisfied":
             if (not ids and (key not in exemptions or not problem)) or any(steps[sc][step] != "passed" for step in ids):
                 raise ValueError("Satisfied requires passing steps or an accepted complete exemption")
-        elif verdict not in {"not_satisfied", "weak_evidence"} or not problem:
-            raise ValueError("QA reviewer must use an allowed verdict and explain negative verdicts")
+        elif verdict not in QA_VERDICTS:
+            raise ValueError(f"{sc} {ac}: Verdict {verdict!r} is not allowed; use exactly one of {', '.join(QA_VERDICTS)}")
+        elif not problem:
+            raise ValueError(f"{sc} {ac}: a {verdict} row must state the problem")
         seen.add(key)
         result.append({"sc": sc, "ac": ac, "verdict": verdict, "steps": ids, "problem": problem})
     if seen != pairs:

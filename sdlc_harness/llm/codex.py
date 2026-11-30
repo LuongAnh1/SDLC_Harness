@@ -304,9 +304,12 @@ class CodexWorker:
                             raise self._error("Invalid Codex file change path.")
                         touched[path] = None
 
+        # rtk (the owner's ~/.codex rule) cannot find its config directory inside the elevated sandbox even with HOME
+        # set, and fails each command it wraps; with CLAUDE_CONFIG_DIR it runs (probe 2026-11-30, SQ plan section 16).
+        process_env = {"CLAUDE_CONFIG_DIR": str(Path.home() / ".claude"), **os.environ, **(env or {})}
         code = _run_turn(argv, root=root, task=task, timeout=timeout, on_line=on_line,
                          stderr_path=answer.with_name(answer.name.replace("_answer.txt", "_stderr.txt")),
-                         env={**os.environ, **env} if env else None, **({"cancel": cancel} if cancel else {}))
+                         env=process_env, **({"cancel": cancel} if cancel else {}))
         if failed or code:
             raise self._error(f"Codex turn failed ({failed or f'exit {code}'}).")
         if thread is None or cumulative is None:

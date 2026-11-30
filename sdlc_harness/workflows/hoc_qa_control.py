@@ -29,10 +29,13 @@ def seed_argv(verification_policy, *, run_id: str) -> list[str] | None:
 
 
 @contextmanager
-def control_server(root: Path, admin_url: str, *, env: dict[str, str], argv: list[str] | None, runner=_run_bounded):
-    """Yield the env keys of a running control endpoint (`SDLC_QA_CONTROL_URL`, `SDLC_QA_CONTROL_TOKEN`)."""
+def control_server(root: Path, admin_url: str, *, env: dict[str, str], argv: list[str] | None, runner=_run_bounded,
+                   browser_gate=None, holder: str = ""):
+    """Yield the env keys of a running control endpoint (`SDLC_QA_CONTROL_URL`, `SDLC_QA_CONTROL_TOKEN`, and
+    `SDLC_QA_BROWSER_QUEUE` when `browser_gate`, a `hoc_resources.BrowserQueue`, serves this copy's Playwright runs
+    as `holder`: `/browser/acquire` answers once the run may start, `/browser/release` ends it)."""
 
-    if not argv:
+    if not argv and browser_gate is None:
         yield {}
         return
     token = secrets.token_hex(16)
@@ -43,8 +46,19 @@ def control_server(root: Path, admin_url: str, *, env: dict[str, str], argv: lis
             return
 
         def do_POST(self):  # noqa: N802 (http.server API)
-            if self.path != "/reseed" or not secrets.compare_digest(self.headers.get("X-SDLC-Token", ""), token):
+            routes = {"/reseed": argv, "/browser/acquire": browser_gate, "/browser/release": browser_gate}
+            if not routes.get(self.path) or not secrets.compare_digest(self.headers.get("X-SDLC-Token", ""), token):
                 self._send(403, {"ok": False, "tail": "forbidden"})
+                return
+            if self.path == "/browser/acquire":
+                self._acquire()
+                return
+            if self.path == "/browser/release":
+                length = int(self.headers.get("Content-Length") or 0)
+                lease = json.loads(self.rfile.read(length) or b"{}").get("lease") if length else None
+                if isinstance(lease, str):
+                    browser_gate.release(lease)
+                self._send(200, {"ok": True})
                 return
             with lock:
                 result = runner(argv, cwd=str(root), timeout=300, env={**os.environ, **env, "DATABASE_URL": admin_url})
@@ -59,11 +73,35 @@ def control_server(root: Path, admin_url: str, *, env: dict[str, str], argv: lis
             self.end_headers()
             self.wfile.write(data)
 
+        def _acquire(self):
+            # The answer starts at once and a space every beat keeps Node's fetch timeouts away while the run waits;
+            # a caller that went away (its Playwright was killed) gives its place up when a beat cannot be written.
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Connection", "close")
+            self.end_headers()
+
+            def alive():
+                try:
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    return True
+                except OSError:
+                    return False
+
+            lease = browser_gate.acquire(holder, alive=alive)
+            try:
+                self.wfile.write(json.dumps({"lease": lease}).encode())
+            except OSError:
+                if lease:
+                    browser_gate.release(lease)
+
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield {"SDLC_QA_CONTROL_URL": f"http://127.0.0.1:{server.server_address[1]}", "SDLC_QA_CONTROL_TOKEN": token}
+        yield {"SDLC_QA_CONTROL_URL": f"http://127.0.0.1:{server.server_address[1]}", "SDLC_QA_CONTROL_TOKEN": token,
+               **({"SDLC_QA_BROWSER_QUEUE": "1"} if browser_gate is not None else {})}
     finally:
         server.shutdown()
         server.server_close()

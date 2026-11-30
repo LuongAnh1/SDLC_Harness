@@ -5,6 +5,10 @@ description = "Workflow execution harness for SDLC context handoff"
 requires-python = ">=3.10"
 
 [project.optional-dependencies]
+# H-OC SQ labels each evidence image with its step for the QA agents and reviewers; without it they stay unlabeled.
+qa = [
+    "Pillow>=10",
+]
 test = [
     "pytest>=7.4,<9",
     "pytest-xdist>=3.6,<4",

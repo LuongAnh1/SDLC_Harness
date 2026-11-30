@@ -9,6 +9,9 @@ QA2), so the agent runs the Harness's own checks before it answers, and only ans
   `build_evidence` reads the report (every required AC/layer pair, one AC per web step, data step, attachments);
 - QA8 (+QA3/QA7 of the table): `--answer` reads the draft answer with the gate's `parse_qa_answer`.
 
+A QA reviewer (`reviewer-qa-g<n>`) checks its verdict table with `--review -` (standard input, its sandbox is
+read-only): the gate's `parse_qa_review` against the pairs, step statuses and exemptions the Harness staged.
+
 The Harness stages a launcher (`docs/sdlc-local/qa/self_check.py`) that imports this module; nothing here writes
 outside H's ignored `docs/sdlc-local/qa/` and `test-results/`.
 """
@@ -22,6 +25,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 from ..agents.developer import hoc_qa_packets as packets
 from ..verification.runner import _run_bounded
@@ -30,6 +34,7 @@ from .hoc_e2e import _npx
 from .hoc_qa_runtime import _failure, check_sources
 
 _ROLE = re.compile(r"qa(-g[1-9][0-9]*)?")
+_REVIEWER = re.compile(r"reviewer-qa(-g[1-9][0-9]*)?")
 
 LAUNCHER = '''"""Staged by the Harness for this run: the SQ gates as a self-check (do not edit)."""
 import os, subprocess, sys
@@ -117,28 +122,54 @@ def check(root: Path, role: str, *, answer: Path | None = None, run: bool = True
     defects = {sc for sc, choice in choices.items() if choice.get("status") == "product_defect"}
     kept = [item for item in evidence["issues"] if not (item.get("sc") in defects and _run_outcome(item))]
     notes.extend(f"{sc} is answered product_defect: its failing journey is expected; the Harness routes your Product "
-                 "fixes rows to the unit owner" for sc in sorted(defects))
+                 "fixes rows to the unit owner. Every step it runs still needs its evidence: make the defect fail in the "
+                 "step that observes it" for sc in sorted(defects))
     return [f"{item['code']} {item.get('sc') or 'run'}: {item['detail']}" for item in kept]
 
 
+def check_review(root: Path, role: str, text: str) -> list[str]:
+    """A QA reviewer's table read with the gate's own `parse_qa_review` and the data the Harness staged for this role
+    (owner 2026-11-30: r4 epoch 4 reviewers g1 and g2 wrote an unknown verdict twice and stopped the run)."""
+
+    data = json.loads((root / packets.QA_LOCAL / packets.review_check_name(role)).read_text(encoding="utf-8"))
+    try:
+        packets.parse_qa_review(text, {tuple(pair) for pair in data["pairs"]}, data["steps"],
+                                {tuple(pair) for pair in data["exemptions"]})
+    except ValueError as exc:
+        return [f"review: {exc}"]
+    return []
+
+
 def _run_outcome(item: dict) -> bool:
-    """An issue that only says the journey did not pass (failed test, missing passing step or step evidence)."""
+    """An issue that only says the journey did not pass (failed test, missing passing step). A step without its
+    evidence (QA6) is never one (owner 2026-11-30: r4 epoch 4 qa-g5 asserted U-24's 400 in an api step that made no
+    call; the evidence run rejected it and would again after the fix)."""
 
     detail = str(item.get("detail") or "")
     return (item["code"] == "QA3" and " reported " in detail) or (item["code"] == "QA4" and "has no passing" in detail) \
-        or (item["code"] == "QA5" and "No passing" in detail) or (item["code"] == "QA6" and " lacks " in detail)
+        or (item["code"] == "QA5" and "No passing" in detail)
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="self_check.py", description="Run the Harness's SQ gates on your group.")
-    parser.add_argument("role", help="your QA role, e.g. qa-g1")
+    parser.add_argument("role", help="your QA role, e.g. qa-g1 or reviewer-qa-g1")
     parser.add_argument("--answer", type=Path, help="your draft answer (the ## QA result table and DONE)")
     parser.add_argument("--no-run", action="store_true", help="static checks only, do not run the journeys")
+    parser.add_argument("--review", help="a QA reviewer's table: a file, or - to read it from standard input")
     args = parser.parse_args(argv)
     root = Path.cwd()
     notes: list[str] = []
     try:
-        issues = check(root, args.role, answer=args.answer, run=not args.no_run, notes=notes)
+        if _REVIEWER.fullmatch(args.role):
+            if not args.review:
+                print("pass your table with --review - (standard input) or --review <file>")
+                return 2
+            # a read-only reviewer cannot write a draft file, so its table usually arrives on standard input
+            text = (sys.stdin.buffer.read().decode("utf-8", errors="replace") if args.review == "-"
+                    else Path(args.review).read_text(encoding="utf-8"))
+            issues = check_review(root, args.role, text)
+        else:
+            issues = check(root, args.role, answer=args.answer, run=not args.no_run, notes=notes)
     except Exception as exc:  # the tool must always tell the agent something readable
         print(f"self-check could not run: {type(exc).__name__}: {exc}")
         return 2
@@ -148,5 +179,6 @@ def main(argv: list[str]) -> int:
         print(f"{len(issues)} issue(s); fix them and run the self-check again before you answer:")
         print("\n".join(f"- {line}" for line in issues))
         return 1
-    print("OK: the Harness gates pass for " + args.role + ("" if args.answer else " (answer table not checked)"))
+    print("OK: the Harness gates pass for " + args.role
+          + ("" if args.answer or args.review else " (answer table not checked)"))
     return 0

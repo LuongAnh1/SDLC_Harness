@@ -14,7 +14,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 from queue import Empty, Queue
-from threading import Event, Lock, get_ident
+from threading import Condition, Event, Lock, Thread, get_ident
 from typing import Protocol
 
 from ..agents.developer import hoc_agent_state as states
@@ -37,11 +37,19 @@ from .hoc_e2e import SelectedTestRunner, e2e_command, run_selected_tests
 from .hoc_execution_report import execution_metrics, is_finding_repair_round
 from . import hoc_qa, hoc_resources
 from .hoc_qa_runtime import OUTPUT as QA_OUTPUT, check_sources as check_qa_sources, run_evidence as run_qa_evidence
+from .hoc_qa_runtime import staged_qa_files
 
 _FIX_BUDGET = 2
 _G15_RETURNS = 2  # G15 blocks one turn may get back before it stops the run (owner 2026-11-29)
 _MEMORY_RETURNS = 6  # memory pauses and held-back browser runs one QA turn may wait out
-_BROWSER_RUN = re.compile(r"\bplaywright(\.cmd)?\s+test\b|self_check\.py(?![^\n]*--no-run)", re.IGNORECASE)
+_MEMORY_WAIT_SAMPLES = 360  # a paused QA turn waits at most this many guard samples (30 min at 5 s), then the run stops
+_GROW_SAMPLES = 6  # free RAM must hold one more group above the reserve this long (30 s) before a copy is added
+# The one RAM part not measured per run: a Codex CLI agent and one of its shells (2026-11-30: two codex processes
+# took ~90 MB). Copies are measured as they start and the browser part by a calibration visit.
+_AGENT_MB = 150
+_MIN_COPY_MB = 100  # floor for a measured copy cost (free RAM is noisy; a delta near 0 would mean unlimited copies)
+_DEFAULT_SHARE = 0.08  # share of time a QA agent runs Playwright before a run measured its own (r4 epoch 4: 4-9 %)
+_QUEUE_RISK = 0.05  # chance that a browser run waits in the queue that the start sizing accepts
 _DB_STAGES = ("database_ready", "migrate_and_seed")
 _INTERRUPT = "Your previous turn was interrupted; the worktree may already hold part of the work."
 _FAILURES = {"own_gate_failed", "merge_conflict", "integration_gate_failed"}
@@ -51,7 +59,8 @@ _FLOW_EVENTS = {
     "ExecutionResumed",
     "FindingTest", "FindingRecheck", "FindingRepairStarted", "FlakyRerun",
     "QaTurnStarted", "QaTurnChecked", "QaEvidenceRun", "QaRepairStarted", "QaReview", "QaFlakyRerun",
-    "QaResources", "QaMemoryWait", "QaPaused", "TurnAlert",
+    "QaResources", "QaMemoryWait", "QaPaused", "QaSlots", "QaCalibration", "QaBrowserQueue", "TurnAlert",
+    "QaReviewRerun",
 }
 _INTEGRATION_ROUNDS = 2
 _BUDGET_EXHAUSTED = "Integration repair budget exhausted"
@@ -95,7 +104,7 @@ class HocExecutionContext:
     requirement_trace: Mapping[str, object] = field(default_factory=dict)
     design_trace: Mapping[str, object] = field(default_factory=dict)
     qa_session: Callable[[Path], AbstractContextManager[dict[str, str]]] | None = None
-    # One app copy per parallel QA role, {role: env} (hoc_qa_runtime.qa_group_session); None shares one service.
+    # One app copy per parallel QA slot, {name: env} (hoc_qa_runtime.qa_group_session); None shares one service.
     qa_group_session: Callable[[Path, list[str]], AbstractContextManager[dict[str, dict[str, str]]]] | None = None
     qa_parallel: int = 1
     # Real-time RAM guard of parallel QA batches (owner 2026-11-29): reserve and hard floor as % of the machine's RAM;
@@ -105,6 +114,13 @@ class HocExecutionContext:
     memory_total: Callable[[], int | None] | None = hoc_resources.total_ram_mb
     memory_probe: Callable[[], int | None] | None = None
     memory_interval: float | None = None
+    # Measures the RAM one browser run takes on an app copy, (root, env, probe=...) -> {"browser_mb", "exit_code", ...}
+    # (hoc_qa_runtime.calibrate_browser). With the reserve and the copy cost measured as copies start it sets how many
+    # QA groups run at once (owner 2026-11-30: measured, never a fixed guess). None keeps the configured width.
+    qa_calibrate: Callable[..., dict] | None = None
+    # The line free RAM must stay above when groups start and browser runs get a slot: "safe" = the reserve,
+    # "risky" = the floor plus one browser run (owner 2026-11-30, SDLC_HOC_QA_RAM_MODE).
+    qa_ram_mode: str = "safe"
     qa_source_checker: Callable[[Path, list[str]], dict[str, list[dict[str, str]]]] = check_qa_sources
     qa_runner: Callable[..., tuple[dict, int]] = run_qa_evidence
 
@@ -215,6 +231,65 @@ def resume_after_stop(store: RuntimeStore, run_id: str, *, reason: str) -> dict[
     return event
 
 
+def _set_aside(events) -> list[tuple[int, int]]:
+    """Journal version ranges an owner `rerun-qa-review` set aside: [first review of the rerun step, the rerun row)."""
+
+    return [(int(row["from_version"]), int(row["version"])) for row in events if row["type"] == "QaReviewRerun"]
+
+
+def _counts(row, cuts) -> bool:
+    return not any(start <= row["version"] < end for start, end in cuts)
+
+
+def rerun_last_review(store: RuntimeStore, run_id: str, *, reason: str, head: str) -> dict[str, object]:
+    """Owner action `rerun-qa-review` (2026-11-30): review the current QA evidence again, without a repair round.
+
+    r4 epoch 5: after a repair round two reviewers answered from their earlier review instead of the new evidence; the
+    journal kept their verdicts and the next step was a repair round on outdated problems. One QaReviewRerun row sets
+    every QA row of the epoch from the first review of the last reviewed step up to it aside (`_qa_events`); nothing is
+    deleted, a stop is lifted like resume-execution. `head` must be that step's evidence head, H's HEAD by now. The
+    caller holds the run's H-OC execution lock.
+    """
+
+    directory = store.run_dir(run_id) / "hoc_execution"
+    record_path, events_path = directory / "flow_v1.json", directory / "agent_events.jsonl"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    events = [json.loads(line) for line in events_path.read_bytes().splitlines() if line.strip()]
+    step, first, evidence_head = last_review(events, record.get("qa_epoch", 0), run_id=run_id)
+    if head != evidence_head:
+        raise HarnessError("qa_review_rerun_unavailable", "H is not at the head of the reviewed QA evidence.",
+                           run_id=run_id)
+    stopped = record.pop("stopped", None)
+    if stopped:
+        append_resumed(events_path, reason=f"rerun-qa-review: {reason}", stopped_reason=stopped.get("reason"))
+        events = [json.loads(line) for line in events_path.read_bytes().splitlines() if line.strip()]
+    event = {"type": "QaReviewRerun", "agent_id": "integration", "version": len(events) + 1,
+             "qa_epoch": record.get("qa_epoch", 0), "step": step, "from_version": first, "head": evidence_head,
+             "reason": reason, "at": _now()}
+    with events_path.open("ab") as log:
+        log.write((json.dumps(event, ensure_ascii=True) + "\n").encode())
+        log.flush()
+        os.fsync(log.fileno())
+    store._write_json(record_path, record)
+    return event
+
+
+def last_review(events, epoch, *, run_id) -> tuple[str, int, str]:
+    """(step, first journal version of its reviews, evidence head) of the last QA review of `epoch` still counting."""
+
+    cuts = _set_aside(events)
+    live = [row for row in events if row.get("qa_epoch", 0) == epoch and _counts(row, cuts)]
+    reviews = [row for row in live if row["type"] == "QaReview"]
+    if not reviews:
+        raise HarnessError("qa_review_rerun_unavailable", "The current QA epoch has no review to run again.",
+                           run_id=run_id)
+    step = reviews[-1]["step"]
+    evidence = [row for row in live if row["type"] == "QaEvidenceRun" and row["step"] in {step, step + "-flaky"}]
+    if not evidence:
+        raise HarnessError("qa_review_rerun_unavailable", f"No evidence run for {step}.", run_id=run_id)
+    return step, min(row["version"] for row in reviews if row["step"] == step), str(evidence[-1]["head"])
+
+
 def append_resumed(events_path: Path, *, reason: str, stopped_reason: object) -> dict[str, object]:
     """One ExecutionResumed journal row: an AgentStopped before it no longer stops a replay, and own-gate fix chains
     count again from here (owner resumes follow a fixed Harness defect or a new QA epoch)."""
@@ -258,10 +333,17 @@ class _Execution:
         self.stopped_by = None
         self.transport_error: HarnessError | None = None
         self._qa_env: dict[str, str] | None = None  # one services session shared by parallel QA turns
-        self._qa_envs: dict[str, dict[str, str]] | None = None  # or one app copy per QA role
-        self._memory: hoc_resources.MemoryGuard | None = None  # set while a parallel QA batch runs
+        self._qa_envs: dict[str, dict[str, str]] | None = None  # or the app copy each running QA role holds
+        self._qa_pool: list[dict[str, str]] = []  # app copies no running QA role holds
+        self._qa_queue: list[str] = []  # QA roles waiting for a copy, first come first served
+        self._memory: hoc_resources.MemoryGuard | None = None  # set while a QA batch runs
         self._qa_live: dict[str, tuple[int, Event]] = {}  # running QA turns: start order and pause switch
         self._qa_live_lock = Lock()
+        self._qa_copies = Condition(self._qa_live_lock)  # a copy came free or was added
+        self._qa_paused = 0  # paused QA turns waiting for memory
+        self._qa_group_mb: int | None = None  # measured RAM of one more group: its copy and agent, plus one browser run
+        self._qa_turn_mb: int | None = None  # measured RAM a paused turn needs back: its agent and one browser run
+        self._browsers: hoc_resources.BrowserQueue | None = None  # Playwright runs of a parallel QA batch
         self._qa_starts = 0
         self.h = ctx.worktrees.root(None)
         workspace = ctx.worktrees.manager.read(ctx.run_id)
@@ -709,7 +791,7 @@ class _Execution:
         memory = None
         guard = self._memory if _qa_writer(role) else None
         cancel = Event() if guard else None
-        machine = {"cancel": cancel, "command_gate": self._memory_gate} if guard else {}
+        machine = {"cancel": cancel} if guard else {}
         try:
             if guard:
                 with self._qa_live_lock:
@@ -753,7 +835,7 @@ class _Execution:
                 # G15 returns the turn to its agent in the same session (owner 2026-11-29): the worker killed the
                 # command as it started, and all three G15 stops of r4 were harmless commands that stopped a run.
                 returned = failure
-            elif (isinstance(exc, HarnessError) and exc.error_code in {"hoc_turn_paused", "hoc_memory_short"}
+            elif (isinstance(exc, HarnessError) and exc.error_code == "hoc_turn_paused"
                   and guard is not None and held < _MEMORY_RETURNS):
                 memory = exc.error_code
             else:
@@ -763,17 +845,19 @@ class _Execution:
             if guard:
                 with self._qa_live_lock:
                     self._qa_live.pop(role, None)
+                if self._browsers is not None:  # a killed Playwright never gives its browser slot back
+                    self._browsers.release_holder(((self._qa_envs or {}).get(role) or {}).get("SDLC_QA_COPY", ""))
             self._on_main(self._measure, actor, kind, role, start, _now(), reply, failure, format_only, transport_failed)
-        if memory:
-            waited = guard.wait_until_ok(lambda: not self._qa_live)
-            self._qa_event("QaPaused" if memory == "hoc_turn_paused" else "QaMemoryWait", role=role,
-                           free_mb=guard.free_mb, reserve_mb=guard.reserve_mb, waited_seconds=waited, detail=failure[:300])
+        if memory == "hoc_turn_paused":
+            waited, level = self._wait_after_pause(guard)
+            self._qa_event("QaPaused", role=role, free_mb=guard.free_mb, reserve_mb=guard.reserve_mb, resume_mb=level,
+                           waited_seconds=waited, detail=failure[:300])
+            if waited is None:
+                raise _Stopped(f"{role} was paused for memory and free RAM did not stay at {level} MB within "
+                               f"{_MEMORY_WAIT_SAMPLES * guard.interval / 60:.0f} min; free RAM, then resume-execution")
             note = ("The Harness paused your previous turn because the machine ran short of memory; there is memory "
                     "again now. Continue where you stopped (your work so far is in the worktree) and end your answer "
-                    "exactly as the task asks." if memory == "hoc_turn_paused" else
-                    f"The Harness held back one of your browser runs while the machine was short of memory: {failure}. "
-                    "There is memory again now: run it again, continue the same task and end your answer exactly as "
-                    "the task asks.")
+                    "exactly as the task asks.")
             return self._call(actor, role, root, kind, note + "\n\n" + task, read_only=read_only,
                               format_only=format_only, blocked=blocked, continuation=note, held=held + 1)
         note = (f"G15: the Harness stopped one of your commands as it started.\n{returned}\nDo not run it again. "
@@ -781,29 +865,41 @@ class _Execution:
         return self._call(actor, role, root, kind, note + "\n\n" + task, read_only=read_only,
                           format_only=format_only, blocked=blocked + 1, continuation=note, held=held)
 
-    def _memory_gate(self, command: str) -> str | None:
-        """Hold back a starting browser run while the reserve is broken and another QA turn also runs."""
-
-        guard = self._memory
-        if guard is None or not guard.soft or len(self._qa_live) <= 1 or not _BROWSER_RUN.search(command):
-            return None
-        return f"the machine is short of memory ({guard.free_mb} MB free, reserve {guard.reserve_mb} MB)"
-
     def _pause_youngest(self) -> None:
-        """Hard memory limit: pause the QA turn that started last (never the only one left)."""
+        """Hard memory limit: pause the QA turn that started last, also when it is the only one (owner 2026-11-30:
+        the last turn waits for stable RAM too)."""
 
         with self._qa_live_lock:
-            if len(self._qa_live) <= 1:
-                return
-            _, cancel = max(self._qa_live.values(), key=lambda item: item[0])
-            cancel.set()
+            if self._qa_live:
+                _, cancel = max(self._qa_live.values(), key=lambda item: item[0])
+                cancel.set()
+
+    def _wait_after_pause(self, guard):
+        """Wait until free RAM stays at the resume level for `hold` samples; one paused turn resumes per window.
+        Level: the reserve while other QA turns run; alone, room above the floor for its agent and one browser run
+        (its copy keeps its services while the turn is paused, so the reserve may stay out of reach). (seconds or None,
+        level)."""
+
+        def level():
+            if self._qa_live or not self._qa_turn_mb:
+                return guard.reserve_mb
+            return min(guard.reserve_mb, guard.floor_mb + self._qa_turn_mb)
+
+        with self._qa_live_lock:
+            self._qa_paused += 1
+        try:
+            return guard.wait_steady(level, limit=_MEMORY_WAIT_SAMPLES * guard.interval), level()
+        finally:
+            with self._qa_live_lock:
+                self._qa_paused -= 1
 
     @contextmanager
-    def _qa_guard(self, step: str, width: int):
-        """Watch free RAM in real time over one parallel QA batch (owner 2026-11-29: reserve 15 %, floor 4 %)."""
+    def _qa_guard(self, step: str):
+        """Watch free RAM in real time over one QA batch, sequential ones too (owner 2026-11-29: reserve 15 %, floor
+        4 %; 2026-11-30: the only running group needs it most)."""
 
         total = self.ctx.memory_total() if self.ctx.memory_total else None
-        if width <= 1 or not self.ctx.ram_reserve_percent or not total or self._memory is not None:
+        if not self.ctx.ram_reserve_percent or not total or self._memory is not None:
             yield
             return
         guard = hoc_resources.MemoryGuard(
@@ -858,9 +954,12 @@ class _Execution:
         reply = self._call(actor, role, root, kind, task, read_only=read_only)
         try:
             return reply, parse(reply.completion.content)
-        except ValueError:
+        except ValueError as exc:
+            # The retry names what was unreadable (r4 epoch 4: two QA reviewers, told nothing, repeated the same
+            # verdict and stopped the run), like the QA writers' own retry in `_qa_turn`.
             reply = self._call(
-                actor, role, root, kind, "Format-only retry. Do not change any file.\n\n" + task,
+                actor, role, root, kind,
+                f"Format-only retry. Do not change any file.\nThe Harness could not read your answer: {exc}\n\n" + task,
                 read_only=read_only, format_only=True,
             )
         return reply, parse(reply.completion.content)
@@ -1275,9 +1374,10 @@ class _Execution:
         self.green = self.record["base_commit"]
         self.queue = git.MergeQueue()
         self.seq = 0
+        cuts = _set_aside(self.events)  # journey commits of a set-aside review round are no longer in H
         for event in self.events:
             role, kind = event["agent_id"], event["type"]
-            if kind == "QaTurnChecked" and event.get("sha"):
+            if kind == "QaTurnChecked" and event.get("sha") and _counts(event, cuts):
                 self.green = event["sha"]
             if self.actors[role].number is None:
                 if kind == "MergeFinished" and event["result"] == "merged":
@@ -1824,8 +1924,11 @@ class _Execution:
         return retry, reasons
 
     def _qa_events(self, kind):
+        """This epoch's QA rows of `kind`, without those an owner `rerun-qa-review` set aside."""
+
+        cuts = _set_aside(self.events)
         return [row for row in self._actor_events(self.actors["integration"], kind)
-                if row.get("qa_epoch", 0) == self.record.get("qa_epoch", 0)]
+                if row.get("qa_epoch", 0) == self.record.get("qa_epoch", 0) and _counts(row, cuts)]
 
     def _qa_event(self, kind, **fields):
         epoch = self.record.get("qa_epoch", 0)
@@ -1906,21 +2009,119 @@ class _Execution:
         git._git(self.h, "commit", "-m", message, "--", *files)
         return self._head(self.h)
 
+    def _qa_cap(self, groups):
+        """At most min(groups, SDLC_HOC_QA_PARALLEL) QA groups of a batch run at once."""
+
+        return max(1, min(groups, int(self.ctx.qa_parallel or 1)))
+
+    def _qa_size(self, step, groups, cap, envs, free_before):
+        """How many app copies a batch starts with, from what this machine measures (owner 2026-11-30, model in
+        docs/evaluation/UC4/H-OC-r4/step5c-qa-parallel-sizing-model.md). S = copy + agent: the copy costs what qa-c1
+        took to start, the agent is `_AGENT_MB`; P = one browser run, from a calibration visit of qa-c1 per QA epoch
+        (repair rounds reuse it); d = the share of time an agent holds a browser slot (`_qa_share`). The browser runs
+        to budget are B(n), the least k with P(X > k) <= `_QUEUE_RISK` for X ~ Binomial(n, d); rarer overlaps wait in
+        the browser queue. Start = the largest n <= cap with n * S + B(n) * P <= free RAM - L, where the line L is the
+        reserve (`safe`) or the floor plus one browser run (`risky`, SDLC_HOC_QA_RAM_MODE). A failed calibration
+        starts one group and adds none."""
+
+        probe = self.ctx.memory_probe or hoc_resources.free_ram_mb
+        total = self.ctx.memory_total()
+        reserve, floor = total * self.ctx.ram_reserve_percent // 100, total * self.ctx.ram_floor_percent // 100
+        after = probe()
+        copy_mb = max(_MIN_COPY_MB, free_before - after) if after is not None else _MIN_COPY_MB
+        calibration = next((row for row in reversed(self._qa_events("QaCalibration")) if row["exit_code"] == 0), None)
+        reused = calibration is not None
+        if not reused:
+            measured = self.ctx.qa_calibrate(
+                self.h, next(iter(envs.values())), **({"probe": self.ctx.memory_probe} if self.ctx.memory_probe else {}))
+            calibration = self._qa_event("QaCalibration", step=step, browser_mb=measured.get("browser_mb"),
+                                         exit_code=measured.get("exit_code"), free_before_mb=measured.get("free_before_mb"),
+                                         samples=measured.get("samples"))
+        browser = calibration["browser_mb"]
+        ok = calibration["exit_code"] == 0 and isinstance(browser, int)
+        steady, share = copy_mb + _AGENT_MB, self._qa_share()
+        line, slots = reserve, 1
+        if ok:
+            line = reserve if self.ctx.qa_ram_mode == "safe" else min(reserve, floor + browser)
+            slots = next((n for n in range(cap, 0, -1)
+                          if n * steady + hoc_resources.browser_slots(n, share, risk=_QUEUE_RISK) * browser
+                          <= free_before - line), 1)
+            self._qa_group_mb, self._qa_turn_mb = steady + browser, _AGENT_MB + browser
+            self._memory.reserve_mb = line  # the guard's soft line (new groups, resumes) follows the chosen mode
+            self._browsers.configure(browser_mb=browser, line_mb=line)
+        self._qa_event("QaSlots", step=step, reason="start", groups=groups, parallel=self.ctx.qa_parallel, cap=cap,
+                       mode=self.ctx.qa_ram_mode, free_mb=free_before, reserve_mb=reserve, floor_mb=floor, line_mb=line,
+                       copy_mb=copy_mb, agent_mb=_AGENT_MB, browser_mb=browser, share=share,
+                       browser_slots=hoc_resources.browser_slots(slots, share, risk=_QUEUE_RISK),
+                       calibration="reused" if reused else "measured" if ok else "failed", slots=slots)
+        return slots
+
+    def _qa_share(self):
+        """The share of their time this run's QA agents held a browser slot (QaBrowserQueue rows of earlier batches),
+        or `_DEFAULT_SHARE` before any."""
+
+        rows = [row for row in self.events if row["type"] == "QaBrowserQueue"]
+        held, turns = sum(row["held_seconds"] for row in rows), sum(row["turn_seconds"] for row in rows)
+        return round(held / turns, 3) if held > 0 and turns > 0 else _DEFAULT_SHARE
+
+    def _qa_queue_report(self, step, since):
+        """One QaBrowserQueue row for the batch: its browser runs and the time its QA writer turns took."""
+
+        runs = self._browsers.runs
+        turns = sum((datetime.fromisoformat(row["ended_at"]) - datetime.fromisoformat(row["started_at"])).total_seconds()
+                    for row in self.events[since:] if row["type"] == "TurnMeasured" and _qa_writer(str(row["role"])))
+        self._qa_event("QaBrowserQueue", step=step, runs=len(runs),
+                       held_seconds=round(sum(run["held_seconds"] for run in runs), 1),
+                       waited_seconds=round(sum(run["waited_seconds"] for run in runs), 1),
+                       max_waited_seconds=max((run["waited_seconds"] for run in runs), default=0),
+                       turn_seconds=round(turns, 1))
+
     @contextmanager
-    def _qa_services(self, roles=()):
-        """The services for every QA writer of a batch: one app copy per role when the batch runs in parallel and
-        the profile knows how (owner 2026-11-29: groups must not share what they write), else one shared run."""
+    def _qa_services(self, step="", cap=1, groups=1):
+        """The services for every QA writer of a batch: when up to `cap` > 1 groups may run at once and the profile
+        knows how, app copies: as many as the measured RAM allows (`_qa_size`), more while groups wait and RAM frees
+        up, and one browser queue for their Playwright runs (owner 2026-11-29: groups must not share what they write;
+        2026-11-30: even one slot gets a copy, since a copy is made from the main database only while nothing is
+        connected to it). Else one shared run."""
 
         if self._qa_env is not None or self._qa_envs is not None:
             yield
             return
-        if self.ctx.qa_group_session is not None and len(roles) > 1 and self.ctx.qa_parallel > 1:
-            with self.ctx.qa_group_session(self.h, list(roles)) as envs:
-                self._qa_envs = envs
+        if self.ctx.qa_group_session is not None and cap > 1:
+            total = self.ctx.memory_total() if self.ctx.memory_total else None
+            sized = bool(total and self.ctx.ram_reserve_percent and self.ctx.qa_calibrate and self._memory)
+            probe = self.ctx.memory_probe or hoc_resources.free_ram_mb
+            free = probe() if sized else None
+            names = ["qa-c1"] if free is not None else [f"qa-c{n}" for n in range(1, cap + 1)]
+            self._browsers = hoc_resources.BrowserQueue(probe=probe, interval=min(1.0, self.ctx.memory_interval or 1.0)) \
+                if free is not None else None
+            since = len(self.events)
+            with self.ctx.qa_group_session(self.h, names, **({"browser_gate": self._browsers} if self._browsers else {})) \
+                    as envs:
+                slots = self._qa_size(step, groups, cap, envs, free) if free is not None else cap
+                for n in range(len(envs) + 1, slots + 1):
+                    envs.add(f"qa-c{n}")
+                self._qa_envs, self._qa_pool, self._qa_queue = {}, list(envs.values())[::-1], []
+                done, grown = Event(), []
+                grower = Thread(target=self._qa_grow, args=(envs, cap, done, grown), daemon=True) \
+                    if slots < cap and self._qa_group_mb and callable(getattr(envs, "add", None)) else None
+                if grower:
+                    grower.start()
                 try:
                     yield
                 finally:
-                    self._qa_envs = None
+                    done.set()
+                    if grower:
+                        grower.join()  # an add in progress finishes inside the session that will drop it
+                    if self._browsers is not None:
+                        self._browsers.close()
+                    self._qa_envs, self._qa_pool = None, []
+                    self._qa_group_mb = self._qa_turn_mb = None
+                    for row in grown:
+                        self._qa_event("QaSlots", step=step, **row)
+                    if self._browsers is not None:
+                        self._qa_queue_report(step, since)
+                    self._browsers = None
             return
         if self.ctx.qa_session is None:
             yield
@@ -2087,13 +2288,94 @@ class _Execution:
             feedback = {"issues": checked["issues"]}
             scope, origin = "turn", origin or repair["step"]
 
+    @contextmanager
+    def _qa_copy(self, role):
+        """Lend `role` an app copy for its whole turn chain, first come first served: a waiting group takes over a
+        finished group's copy or one `_qa_grow` added (owner 2026-11-30)."""
+
+        if self._qa_envs is None:
+            yield
+            return
+        # shortcut: the copy keeps the earlier group's rows (as the main DB keeps earlier runs'); re-copy it from the
+        # template on hand-over if a journey ever depends on a pristine copy.
+        with self._qa_copies:
+            self._qa_queue.append(role)
+            try:
+                while not (self._qa_pool and self._qa_queue[0] == role):
+                    if self.stop.is_set():
+                        raise _Interrupted("Execution is stopping")
+                    self._qa_copies.wait(1)
+            finally:
+                self._qa_queue.remove(role)
+            self._qa_envs[role] = self._qa_pool.pop()
+            self._qa_copies.notify_all()
+        try:
+            yield
+        finally:
+            with self._qa_copies:
+                self._qa_pool.append(self._qa_envs.pop(role))
+                self._qa_copies.notify_all()
+
+    def _qa_grow(self, envs, cap, done, grown):
+        """Add one app copy at a time while groups wait for one, no paused turn waits, and free RAM has held one more
+        group above the reserve for `_GROW_SAMPLES` samples (owner 2026-11-30). A copy that fails to start ends the
+        growth, never the run: the batch goes on with the copies it has."""
+
+        while not done.wait(self.ctx.memory_interval or 5.0):
+            guard = self._memory
+            with self._qa_copies:
+                wanted = bool(self._qa_queue) and not self._qa_paused and len(envs) < cap
+            if not wanted or guard is None or not guard.claim(guard.reserve_mb + self._qa_group_mb, _GROW_SAMPLES):
+                continue
+            name, free = f"qa-c{len(envs) + 1}", guard.free_mb
+            try:
+                env = envs.add(name)
+            except Exception as exc:  # noqa: BLE001 - recorded; the batch keeps its copies
+                grown.append({"reason": "grow_failed", "copy": name, "free_mb": free, "at": _now(),
+                              "detail": str(exc)[:300]})
+                return
+            with self._qa_copies:
+                self._qa_pool.append(env)
+                self._qa_copies.notify_all()
+            grown.append({"reason": "grow", "copy": name, "slots": len(envs), "cap": cap, "free_mb": free, "at": _now()})
+            if len(envs) >= cap:
+                return
+
+    def _qa_written(self, step):
+        """Whether the group turn at `step` and its own-gate fix chain already ended in the journal, the way
+        `_qa_write_on_copy` and `_qa_fix_turn` would replay them."""
+
+        checked = {row["step"]: row for row in self._qa_events("QaTurnChecked")}
+        repairs = {row["trigger"]: row for row in self._qa_events("QaRepairStarted")}
+        turn = checked.get(step)
+        while turn is not None and turn["issues"]:
+            repair = repairs.get(turn["version"])
+            turn = checked.get(repair["step"]) if repair else None
+        return turn is not None
+
+    @contextmanager
+    def _qa_batch(self, step, cap, groups, steps):
+        """The memory guard and services of a QA batch, none when every turn of it is already in the journal (owner
+        2026-11-30: each resume rebuilt the database, app copies and web builds of finished batches, ~10 min)."""
+
+        if all(self._qa_written(item) for item in steps):
+            yield
+            return
+        with self._qa_guard(step), self._qa_services(step, cap, groups):
+            yield
+
     def _qa_write(self, step, index, group, all_packets, feedback=None):
         """One group's QA turn and its own-gate fix chain, in that group's Codex session."""
 
+        with self._qa_copy(f"qa-g{index + 1}"):
+            return self._qa_write_on_copy(step, index, group, all_packets, feedback)
+
+    def _qa_write_on_copy(self, step, index, group, all_packets, feedback):
         role = f"qa-g{index + 1}"
         guard = self._memory
         if guard is not None and not any(row["step"] == step for row in self._qa_events("QaTurnStarted")):
-            waited = guard.wait_until_ok(lambda: not self._qa_live)  # no new group while the reserve is broken
+            # no new group while the reserve is broken or a paused turn still waits for memory (it resumes first)
+            waited = guard.wait_until_ok(lambda: not self._qa_live, held=lambda: self._qa_paused > 0)
             if waited:
                 self._qa_event("QaMemoryWait", step=step, role=role, free_mb=guard.free_mb,
                                reserve_mb=guard.reserve_mb, waited_seconds=waited, detail="before the group started")
@@ -2110,11 +2392,12 @@ class _Execution:
         scs = [sc for index in indexes for sc in groups[index]]
         round_event = self._qa_repair(trigger, scs, {"groups": [index + 1 for index in indexes]}, scope="round")
         step = round_event["step"]
-        with self._qa_services([f"qa-g{index + 1}" for index in indexes]), self._qa_guard(step, self.ctx.qa_parallel):
+        cap = self._qa_cap(len(indexes))
+        with self._qa_batch(step, cap, len(indexes), [f"{step}-g{index + 1}" for index in indexes]):
             turns = self._run_jobs(
                 [(self._qa_write, (f"{step}-g{index + 1}", index, groups[index], all_packets, feedback[index]))
                  for index in indexes],
-                self.ctx.qa_parallel,
+                cap,  # groups beyond the copies queue for one (`_qa_copy`)
             )
         self._qa_clean_after_batch()
         return step, dict(zip(indexes, turns))
@@ -2151,8 +2434,10 @@ class _Execution:
 
     def _qa_evidence(self, step, all_packets, choices):
         first, evidence = self._qa_evidence_attempt(step, all_packets, choices)
+        cuts = _set_aside(self.events)
         baseline = next((row for row in reversed(self.events) if row["type"] == "QaEvidenceRun"
-                         and row["version"] < first["version"] and row["status"] == "passed"), None)
+                         and row["version"] < first["version"] and row["status"] == "passed" and _counts(row, cuts)),
+                        None)
         if not baseline or not first["failed_specs"] or any(not issue.get("sc") for issue in evidence["issues"]) or any(
             git._git(self.h, "diff", "--quiet", "--no-ext-diff", baseline["head"], first["head"], "--",
                      f":(literal){file}", check=False).returncode != 0 for file in first["failed_specs"]
@@ -2177,12 +2462,15 @@ class _Execution:
             for test in item["tests"]:
                 for entry in [test, *test["steps"]]:
                     frames = []
-                    for ref in entry.get("frames", ()):
+                    for number, ref in enumerate(entry.get("frames", ()), 1):
                         source = (self.ctx.store.repo_root / ref).resolve()
                         if not source.is_relative_to((self.dir / "qa").resolve()) or not source.is_file():
                             raise _Stopped("Missing QA evidence frame")
                         dest = self._qa_local(f"{folder}/{source.parent.name}-{source.name}")
                         dest.write_bytes(source.read_bytes())
+                        # every image carries its step (owner 2026-11-30): the copy is labeled, the evidence is not
+                        hoc_qa.label_image(dest, f"{entry['id']} | frame {number} of {len(entry['frames'])} "
+                                                 "during the step")
                         frames.append(dest.relative_to(self.h).as_posix())
                     if frames:
                         entry["frames"] = frames
@@ -2192,6 +2480,9 @@ class _Execution:
                             raise _Stopped("Missing QA evidence attachment")
                         dest = self._qa_local(f"{folder}/{source.parent.name}-{source.name}")
                         dest.write_bytes(source.read_bytes())
+                        if kind == "screenshot":
+                            hoc_qa.label_image(dest, f"{entry['id']} | " + (
+                                "screenshot at the end of the step" if entry is not test else "failure screenshot"))
                         entry["attachments"][kind] = dest.relative_to(self.h).as_posix()
         return view
 
@@ -2218,15 +2509,22 @@ class _Execution:
                 if evidence["scenarios"][sc]["choice"]["status"] == "not_observable"
                 and set(all_packets[sc]["required"][ac]) <= set(evidence["scenarios"][sc]["choice"]["exempt"])
             }
+            role, steps = f"reviewer-qa-g{number}" if number else "reviewer-qa", hoc_qa.review_steps(evidence, group)
+            # what the reviewer's self-check reads its table against: exactly what the parse below uses
+            self._qa_snapshot(qa_packets.review_check_name(role),
+                              {"pairs": sorted(pairs), "steps": steps, "exemptions": sorted(exemptions)})
+            head = git._clean_head(self.h)
+            # the same session reviews the group again after a repair: say so (owner 2026-11-30, r4 epoch 5)
+            earlier = [row for row in self._qa_events("QaReview") if row["group"] == group and row["step"] != step]
+            again = None if not earlier else {"step": step, "head": head, "problems": [
+                row for row in earlier[-1]["verdicts"] if row["verdict"] != "satisfied"]}
             packet = qa_packets.review_packet(group, reading, facts,
                                               [evidence["scenarios"][sc]["choice"]["spec"] for sc in group
-                                               if evidence["scenarios"][sc]["choice"]["spec"]], tests)
-            head = git._clean_head(self.h)
+                                               if evidence["scenarios"][sc]["choice"]["spec"]], tests, role=role,
+                                              again=again)
             _, verdicts = self._formatted(
-                self.actors["integration"], f"reviewer-qa-g{number}" if number else "reviewer-qa", self.h,
-                "qa_review", packet,
-                lambda answer: qa_packets.parse_qa_review(answer, pairs, hoc_qa.review_steps(evidence, group), exemptions),
-                read_only=True,
+                self.actors["integration"], role, self.h, "qa_review", packet,
+                lambda answer: qa_packets.parse_qa_review(answer, pairs, steps, exemptions), read_only=True,
             )
             if git._clean_head(self.h) != head:
                 raise _Stopped("The read-only QA reviewer changed H")
@@ -2239,15 +2537,17 @@ class _Execution:
         width = max(1, int(self.ctx.qa_parallel or 1))
         index_of = {sc: index for index, group in enumerate(groups) for sc in group}
         prefix = self._qa_prefix()
-        with self._qa_services([f"qa-g{index + 1}" for index in range(len(groups))]), \
-                self._qa_guard(f"{prefix}-write", width):
+        step = f"{prefix}-write"
+        cap = self._qa_cap(len(groups))
+        with self._qa_batch(step, cap, len(groups), [f"{prefix}-group-{index + 1}" for index in range(len(groups))]):
             turns = self._run_jobs(
                 [(self._qa_write, (f"{prefix}-group-{index + 1}", index, group, all_packets))
                  for index, group in enumerate(groups)],
-                width,
+                cap,  # groups beyond the copies queue for one (`_qa_copy`)
             )
         self._qa_clean_after_batch()
         choices, product, reviews = {}, [], {}
+        asked = {index for index, turn in enumerate(turns) if turn["product_fixes"]}  # groups that asked for fixes
         for turn in turns:
             choices.update(turn["results"])
             product.extend(turn["product_fixes"])
@@ -2256,9 +2556,12 @@ class _Execution:
             observed, evidence = self._qa_evidence(step, all_packets, choices)
             feedback, trigger = {}, observed["version"]
             if evidence["issues"] or product:
+                # Only groups with an issue or a Product fixes row repair; the fixes are routed after the round and the
+                # next evidence run covers every SC (owner 2026-11-30: r4 epoch 4 would have rerun four green groups).
                 affected = {row["sc"] for row in evidence["issues"] if row.get("sc")}
                 affected.update(sc for sc, row in choices.items() if row["status"] == "product_defect")
-                if product or any(not row.get("sc") for row in evidence["issues"]):
+                affected.update(sc for index in (asked if product else ()) for sc in groups[index])
+                if any(not row.get("sc") for row in evidence["issues"]):
                     affected.update(all_packets)
                 for index in sorted({index_of[sc] for sc in affected}):
                     group = groups[index]
@@ -2270,10 +2573,12 @@ class _Execution:
                 # Review every group not yet satisfied at once, then repair all of them in one round (r4 SQ:
                 # reviewing and repairing one group at a time cost about 30 minutes per group and round).
                 pending = [index for index in range(len(groups)) if index not in reviews]
-                rows = self._run_jobs(
-                    [(self._qa_review, (step, groups[index], all_packets, evidence, index + 1)) for index in pending],
-                    len(pending) if width > 1 else 1,
-                )
+                with staged_qa_files(self.h, tool_only=True):  # the reviewers' self-check (owner 2026-11-30)
+                    rows = self._run_jobs(
+                        [(self._qa_review, (step, groups[index], all_packets, evidence, index + 1))
+                         for index in pending],
+                        len(pending) if width > 1 else 1,
+                    )
                 for index, row in zip(pending, rows):
                     bad = [verdict for verdict in row["verdicts"] if verdict["verdict"] != "satisfied"]
                     if bad:
