@@ -162,7 +162,6 @@ def test_plan_approval_exposes_each_stage_and_pins_inputs_and_config(run):
         "worker": "codex", "model": "pinned-model", "effort": "high", "mode": "a", "pause_after_base": True,
         "reviewer_model": "pinned-review-model", "reviewer_effort": "medium", "qa_enabled": False, "qa_parallel": 3,
         "turn_timeout": 3000, "ram_reserve_percent": 15, "ram_floor_percent": 4, "qa_copies": True,
-        "qa_group_mb": 1000,
     }
     inputs = fakes["contexts"][0]
     assert inputs.known_ids == {"R-1", "Q-1", "U-1", "D-1", "SC-1"}

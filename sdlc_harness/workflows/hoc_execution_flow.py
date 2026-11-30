@@ -43,6 +43,10 @@ _G15_RETURNS = 2  # G15 blocks one turn may get back before it stops the run (ow
 _MEMORY_RETURNS = 6  # memory pauses and held-back browser runs one QA turn may wait out
 _MEMORY_WAIT_SAMPLES = 360  # a paused QA turn waits at most this many guard samples (30 min at 5 s), then the run stops
 _GROW_SAMPLES = 6  # free RAM must hold one more group above the reserve this long (30 s) before a copy is added
+# The one RAM part not measured per run: a Codex CLI agent and one of its shells (2026-11-30: two codex processes
+# took ~90 MB). Copies are measured as they start and the browser part by a calibration visit.
+_AGENT_MB = 150
+_MIN_COPY_MB = 100  # floor for a measured copy cost (free RAM is noisy; a delta near 0 would mean unlimited copies)
 _BROWSER_RUN = re.compile(r"\bplaywright(\.cmd)?\s+test\b|self_check\.py(?![^\n]*--no-run)", re.IGNORECASE)
 _DB_STAGES = ("database_ready", "migrate_and_seed")
 _INTERRUPT = "Your previous turn was interrupted; the worktree may already hold part of the work."
@@ -53,7 +57,7 @@ _FLOW_EVENTS = {
     "ExecutionResumed",
     "FindingTest", "FindingRecheck", "FindingRepairStarted", "FlakyRerun",
     "QaTurnStarted", "QaTurnChecked", "QaEvidenceRun", "QaRepairStarted", "QaReview", "QaFlakyRerun",
-    "QaResources", "QaMemoryWait", "QaPaused", "QaSlots", "TurnAlert",
+    "QaResources", "QaMemoryWait", "QaPaused", "QaSlots", "QaCalibration", "TurnAlert",
 }
 _INTEGRATION_ROUNDS = 2
 _BUDGET_EXHAUSTED = "Integration repair budget exhausted"
@@ -107,9 +111,10 @@ class HocExecutionContext:
     memory_total: Callable[[], int | None] | None = hoc_resources.total_ram_mb
     memory_probe: Callable[[], int | None] | None = None
     memory_interval: float | None = None
-    # RAM one parallel QA group needs (its app copy, agent and browser runs); with the reserve it sets how many groups
-    # run at once and how many copies are built (owner 2026-11-30). 0 keeps the configured width.
-    qa_group_mb: int = 0
+    # Measures the RAM one browser run takes on an app copy, (root, env, probe=...) -> {"browser_mb", "exit_code", ...}
+    # (hoc_qa_runtime.calibrate_browser). With the reserve and the copy cost measured as copies start it sets how many
+    # QA groups run at once (owner 2026-11-30: measured, never a fixed guess). None keeps the configured width.
+    qa_calibrate: Callable[..., dict] | None = None
     qa_source_checker: Callable[[Path, list[str]], dict[str, list[dict[str, str]]]] = check_qa_sources
     qa_runner: Callable[..., tuple[dict, int]] = run_qa_evidence
 
@@ -271,6 +276,8 @@ class _Execution:
         self._qa_live_lock = Lock()
         self._qa_copies = Condition(self._qa_live_lock)  # a copy came free or was added
         self._qa_paused = 0  # paused QA turns waiting for memory
+        self._qa_group_mb: int | None = None  # measured RAM of one more group: its copy and agent, plus one browser run
+        self._qa_turn_mb: int | None = None  # measured RAM a paused turn needs back: its agent and one browser run
         self._qa_starts = 0
         self.h = ctx.worktrees.root(None)
         workspace = ctx.worktrees.manager.read(ctx.run_id)
@@ -817,13 +824,14 @@ class _Execution:
 
     def _wait_after_pause(self, guard):
         """Wait until free RAM stays at the resume level for `hold` samples; one paused turn resumes per window.
-        Level: the reserve while other QA turns run; alone, enough for one group above the floor (a copy keeps its
-        services while its turn is paused, so the reserve may stay out of reach). (seconds or None, level)."""
+        Level: the reserve while other QA turns run; alone, room above the floor for its agent and one browser run
+        (its copy keeps its services while the turn is paused, so the reserve may stay out of reach). (seconds or None,
+        level)."""
 
         def level():
-            if self._qa_live or self.ctx.qa_group_mb <= 0:
+            if self._qa_live or not self._qa_turn_mb:
                 return guard.reserve_mb
-            return min(guard.reserve_mb, guard.floor_mb + self.ctx.qa_group_mb)
+            return min(guard.reserve_mb, guard.floor_mb + self._qa_turn_mb)
 
         with self._qa_live_lock:
             self._qa_paused += 1
@@ -1942,40 +1950,64 @@ class _Execution:
         git._git(self.h, "commit", "-m", message, "--", *files)
         return self._head(self.h)
 
-    def _qa_slots(self, step, groups):
-        """(cap, slots) of a QA batch: at most `cap` = min(groups, SDLC_HOC_QA_PARALLEL) groups run at once; it starts
-        with `slots`, the cap cut to what free RAM holds above the reserve at `qa_group_mb` per group (owner 2026-11-30:
-        the copies used to start without a RAM check, and one Postgres holds every copy and the main database)."""
+    def _qa_cap(self, groups):
+        """At most min(groups, SDLC_HOC_QA_PARALLEL) QA groups of a batch run at once."""
 
-        cap = max(1, min(groups, int(self.ctx.qa_parallel or 1)))
-        total = self.ctx.memory_total() if self.ctx.memory_total else None
-        if cap <= 1 or not total or not self.ctx.ram_reserve_percent or self.ctx.qa_group_mb <= 0:
-            return cap, cap
-        free = (self.ctx.memory_probe or hoc_resources.free_ram_mb)()
-        if free is None:
-            return cap, cap
-        reserve = total * self.ctx.ram_reserve_percent // 100
-        slots = max(1, min(cap, (free - reserve) // self.ctx.qa_group_mb))
+        return max(1, min(groups, int(self.ctx.qa_parallel or 1)))
+
+    def _qa_size(self, step, groups, cap, envs, free_before):
+        """How many app copies a batch starts with, from what this machine measures (owner 2026-11-30: never a fixed
+        guess). A copy costs what qa-c1 took to start; the browser part is one calibration visit of qa-c1 per QA epoch
+        (repair rounds reuse it); the agent part is `_AGENT_MB`. Start = (free RAM before the copies - reserve - one
+        browser run) // (copy + agent), within 1..cap: one browser run of headroom is enough, since the guard holds back
+        browser runs under the reserve. A failed calibration starts one group and adds none."""
+
+        probe = self.ctx.memory_probe or hoc_resources.free_ram_mb
+        reserve = self.ctx.memory_total() * self.ctx.ram_reserve_percent // 100
+        after = probe()
+        copy_mb = max(_MIN_COPY_MB, free_before - after) if after is not None else _MIN_COPY_MB
+        calibration = next((row for row in reversed(self._qa_events("QaCalibration")) if row["exit_code"] == 0), None)
+        reused = calibration is not None
+        if not reused:
+            measured = self.ctx.qa_calibrate(
+                self.h, next(iter(envs.values())), **({"probe": self.ctx.memory_probe} if self.ctx.memory_probe else {}))
+            calibration = self._qa_event("QaCalibration", step=step, browser_mb=measured.get("browser_mb"),
+                                         exit_code=measured.get("exit_code"), free_before_mb=measured.get("free_before_mb"),
+                                         samples=measured.get("samples"))
+        browser = calibration["browser_mb"]
+        ok = calibration["exit_code"] == 0 and isinstance(browser, int)
+        steady = copy_mb + _AGENT_MB
+        slots = max(1, min(cap, (free_before - reserve - browser) // steady)) if ok else 1
+        if ok:
+            self._qa_group_mb, self._qa_turn_mb = steady + browser, _AGENT_MB + browser
         self._qa_event("QaSlots", step=step, reason="start", groups=groups, parallel=self.ctx.qa_parallel, cap=cap,
-                       free_mb=free, reserve_mb=reserve, group_mb=self.ctx.qa_group_mb, slots=slots)
-        return cap, slots
+                       free_mb=free_before, reserve_mb=reserve, copy_mb=copy_mb, agent_mb=_AGENT_MB, browser_mb=browser,
+                       calibration="reused" if reused else "measured" if ok else "failed", slots=slots)
+        return slots
 
     @contextmanager
-    def _qa_services(self, step="", slots=1, cap=1):
+    def _qa_services(self, step="", cap=1, groups=1):
         """The services for every QA writer of a batch: when up to `cap` > 1 groups may run at once and the profile
-        knows how, `slots` app copies, and more while groups wait and RAM frees up (owner 2026-11-29: groups must not
-        share what they write; 2026-11-30: even one slot gets a copy, since a copy is made from the main database only
-        while nothing is connected to it). Else one shared run."""
+        knows how, app copies: as many as the measured RAM allows (`_qa_size`), more while groups wait and RAM frees
+        up (owner 2026-11-29: groups must not share what they write; 2026-11-30: even one slot gets a copy, since a copy
+        is made from the main database only while nothing is connected to it). Else one shared run."""
 
         if self._qa_env is not None or self._qa_envs is not None:
             yield
             return
         if self.ctx.qa_group_session is not None and cap > 1:
-            with self.ctx.qa_group_session(self.h, [f"qa-c{n}" for n in range(1, slots + 1)]) as envs:
+            total = self.ctx.memory_total() if self.ctx.memory_total else None
+            sized = bool(total and self.ctx.ram_reserve_percent and self.ctx.qa_calibrate)
+            free = (self.ctx.memory_probe or hoc_resources.free_ram_mb)() if sized else None
+            names = ["qa-c1"] if free is not None else [f"qa-c{n}" for n in range(1, cap + 1)]
+            with self.ctx.qa_group_session(self.h, names) as envs:
+                slots = self._qa_size(step, groups, cap, envs, free) if free is not None else cap
+                for n in range(len(envs) + 1, slots + 1):
+                    envs.add(f"qa-c{n}")
                 self._qa_envs, self._qa_pool, self._qa_queue = {}, list(envs.values())[::-1], []
                 done, grown = Event(), []
                 grower = Thread(target=self._qa_grow, args=(envs, cap, done, grown), daemon=True) \
-                    if slots < cap and callable(getattr(envs, "add", None)) else None
+                    if slots < cap and self._qa_group_mb and callable(getattr(envs, "add", None)) else None
                 if grower:
                     grower.start()
                 try:
@@ -1985,6 +2017,7 @@ class _Execution:
                     if grower:
                         grower.join()  # an add in progress finishes inside the session that will drop it
                     self._qa_envs, self._qa_pool = None, []
+                    self._qa_group_mb = self._qa_turn_mb = None
                     for row in grown:
                         self._qa_event("QaSlots", step=step, **row)
             return
@@ -2190,7 +2223,7 @@ class _Execution:
             guard = self._memory
             with self._qa_copies:
                 wanted = bool(self._qa_queue) and not self._qa_paused and len(envs) < cap
-            if not wanted or guard is None or not guard.claim(guard.reserve_mb + self.ctx.qa_group_mb, _GROW_SAMPLES):
+            if not wanted or guard is None or not guard.claim(guard.reserve_mb + self._qa_group_mb, _GROW_SAMPLES):
                 continue
             name, free = f"qa-c{len(envs) + 1}", guard.free_mb
             try:
@@ -2234,12 +2267,12 @@ class _Execution:
         scs = [sc for index in indexes for sc in groups[index]]
         round_event = self._qa_repair(trigger, scs, {"groups": [index + 1 for index in indexes]}, scope="round")
         step = round_event["step"]
-        cap, slots = self._qa_slots(step, len(indexes))
-        with self._qa_guard(step), self._qa_services(step, slots, cap):
+        cap = self._qa_cap(len(indexes))
+        with self._qa_guard(step), self._qa_services(step, cap, len(indexes)):
             turns = self._run_jobs(
                 [(self._qa_write, (f"{step}-g{index + 1}", index, groups[index], all_packets, feedback[index]))
                  for index in indexes],
-                cap if self._qa_envs is not None else slots,  # copies queue the groups beyond them
+                cap,  # groups beyond the copies queue for one (`_qa_copy`)
             )
         self._qa_clean_after_batch()
         return step, dict(zip(indexes, turns))
@@ -2365,12 +2398,12 @@ class _Execution:
         index_of = {sc: index for index, group in enumerate(groups) for sc in group}
         prefix = self._qa_prefix()
         step = f"{prefix}-write"
-        cap, slots = self._qa_slots(step, len(groups))
-        with self._qa_guard(step), self._qa_services(step, slots, cap):
+        cap = self._qa_cap(len(groups))
+        with self._qa_guard(step), self._qa_services(step, cap, len(groups)):
             turns = self._run_jobs(
                 [(self._qa_write, (f"{prefix}-group-{index + 1}", index, group, all_packets))
                  for index, group in enumerate(groups)],
-                cap if self._qa_envs is not None else slots,  # copies queue the groups beyond them
+                cap,  # groups beyond the copies queue for one (`_qa_copy`)
             )
         self._qa_clean_after_batch()
         choices, product, reviews = {}, [], {}

@@ -124,7 +124,6 @@ class Settings:
     hoc_ram_reserve_percent: int = 15
     hoc_ram_floor_percent: int = 4
     hoc_qa_copies: bool = True
-    hoc_qa_group_mb: int = 1000
 
 
 @dataclass(frozen=True)
@@ -521,7 +520,6 @@ def load_settings(
         hoc_turn_timeout=_int_value(merged.get("SDLC_HOC_TURN_TIMEOUT"), default=2700, minimum=300, maximum=7200),
         hoc_ram_reserve_percent=_int_value(merged.get("SDLC_HOC_RAM_RESERVE_PERCENT"), default=15, minimum=0, maximum=50),
         hoc_ram_floor_percent=_int_value(merged.get("SDLC_HOC_RAM_FLOOR_PERCENT"), default=4, minimum=0, maximum=25),
-        hoc_qa_group_mb=_int_value(merged.get("SDLC_HOC_QA_GROUP_MB"), default=1000, minimum=0, maximum=16000),
         hoc_qa_copies=bool(normalize_config_value(
             config_field_index()["SDLC_HOC_QA_COPIES"], merged["SDLC_HOC_QA_COPIES"],
         )),

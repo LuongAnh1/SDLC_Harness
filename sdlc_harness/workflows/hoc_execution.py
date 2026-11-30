@@ -16,7 +16,7 @@ from ..repo_context.plan_facts import clean_path
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..workspaces.agent_worktrees import AgentWorktrees, make_merge_gate
 from .hoc_e2e import integration_e2e_session
-from .hoc_qa_runtime import qa_group_session, qa_session
+from .hoc_qa_runtime import calibrate_browser, qa_group_session, qa_session
 from ..verification.parallel_services import parallel_services_spec
 from .graph import node_for
 from .hoc_execution_flow import (
@@ -62,7 +62,6 @@ class HocExecutionWorkflow:
             "ram_reserve_percent": self.settings.hoc_ram_reserve_percent,
             "ram_floor_percent": self.settings.hoc_ram_floor_percent,
             "qa_copies": self.settings.hoc_qa_copies,
-            "qa_group_mb": self.settings.hoc_qa_group_mb,
         }
         if config["worker"] == "opencode":
             raise HarnessError("hoc_worker_unavailable", "The H-OC execution worker opencode is unavailable.", run_id=run_id)
@@ -440,7 +439,7 @@ class HocExecutionWorkflow:
             qa_parallel=int(config.get("qa_parallel", self.settings.hoc_qa_parallel)),
             ram_reserve_percent=int(config.get("ram_reserve_percent", self.settings.hoc_ram_reserve_percent)),
             ram_floor_percent=int(config.get("ram_floor_percent", self.settings.hoc_ram_floor_percent)),
-            qa_group_mb=int(config.get("qa_group_mb", self.settings.hoc_qa_group_mb)),
+            qa_calibrate=calibrate_browser,
             requirement_trace=requirement, design_trace=design,
             qa_session=partial(qa_session, store=self.store, run_id=run_id, verification_policy=policy),
             qa_group_session=partial(qa_group_session, store=self.store, run_id=run_id, verification_policy=policy)

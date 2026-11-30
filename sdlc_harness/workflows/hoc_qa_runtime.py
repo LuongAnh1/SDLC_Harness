@@ -208,3 +208,65 @@ def run_evidence(root, *, store, run_id, verification_policy):
             raise _failure(f"Could not read the Playwright QA report: {exc}") from exc
         finally:
             report.unlink(missing_ok=True)
+
+
+_CALIBRATE_CONFIG = """import qa from "./playwright.qa.config";
+
+// Written by the SDLC Harness: one short browser visit of a QA app copy, to measure the RAM a browser run takes.
+const only = { testDir: ".", testMatch: "calibrate.harness.ts" };
+export default { ...qa, ...only, projects: qa.projects?.map(project => ({ ...project, ...only })) };
+"""
+_CALIBRATE_SPEC = """import { test } from "@playwright/test";
+
+// Written by the SDLC Harness: load the app and the first pages it links to, as a journey's browser would.
+test("SDLC Harness RAM calibration", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  const links = await page.locator("a[href]").evaluateAll(anchors => [...new Set(anchors
+    .map(anchor => anchor.getAttribute("href") ?? "").filter(href => /^[#/]/.test(href)))].slice(0, 6));
+  for (const href of links) {
+    await page.goto(href).catch(() => undefined);
+    await page.waitForLoadState("networkidle").catch(() => undefined);
+  }
+});
+"""
+
+
+def calibrate_browser(root, env, *, probe=None, interval=0.5, timeout=180):
+    """The free-RAM drop (MB) while Playwright runs one short visit of the app copy in `env` with the QA config, the
+    browser part of a QA group's RAM (owner 2026-11-30: measure it on the machine, never guess). Needs the staged QA
+    files (`staged_qa_files`)."""
+
+    from threading import Event, Thread
+
+    from .hoc_resources import free_ram_mb
+
+    probe = probe or free_ram_mb
+    local = root / QA_LOCAL
+    config, spec = local / "playwright.calibrate.config.ts", local / "calibrate.harness.ts"
+    output = root / "test-results" / "hoc-qa-calibrate"
+    config.write_text(_CALIBRATE_CONFIG, encoding="utf-8")
+    spec.write_text(_CALIBRATE_SPEC, encoding="utf-8")
+    before, samples, stop = probe(), [], Event()
+
+    def sample():
+        while not stop.wait(interval):
+            value = probe()
+            if value is not None:
+                samples.append(value)
+
+    sampler = Thread(target=sample, daemon=True)
+    sampler.start()
+    try:
+        result = _run_bounded([_npx(_failure), "playwright", "test", "--config", config.relative_to(root).as_posix(),
+                               "--reporter=line", f"--output={output.relative_to(root).as_posix()}"],
+                              cwd=str(root), timeout=timeout, env={**os.environ, **env})
+    finally:
+        stop.set()
+        sampler.join(timeout=interval + 5)
+        config.unlink(missing_ok=True)
+        spec.unlink(missing_ok=True)
+        shutil.rmtree(output, ignore_errors=True)
+    lowest = min([value for value in [before, *samples] if value is not None], default=None)
+    return {"browser_mb": max(0, before - lowest) if before is not None and lowest is not None else None,
+            "free_before_mb": before, "samples": len(samples), "exit_code": result.returncode}

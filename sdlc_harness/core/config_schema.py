@@ -462,11 +462,6 @@ CONFIG_SECTIONS: tuple[dict[str, object], ...] = (
                 "Sàn RAM cứng: dưới mức này liên tục 15 giây thì tạm dừng nhóm mở sau cùng, chạy tiếp khi RAM hồi lại.",
                 minimum=0,
             ),
-            _field(
-                "SDLC_HOC_QA_GROUP_MB", "H-OC RAM per QA group (MB)", "integer", 1000,
-                "RAM một nhóm QA song song cần (bản sao app + agent + trình duyệt). Đầu mỗi đợt: số nhóm chạy cùng lúc = min(số nhóm, SDLC_HOC_QA_PARALLEL, (RAM trống - dự phòng) / số này), chỉ dựng bấy nhiêu bản sao; 0 = không giới hạn theo RAM.",
-                minimum=0,
-            ),
             _field("SDLC_IMPLEMENTATION_REPAIR_LIMIT", "Implementation repair limit", "integer", 2, "Số vòng Developer, Verification và Validator.", minimum=0),
             _field("SDLC_IMPLEMENTATION_VALIDATION_CALL_BUDGET", "Implementation call budget", "integer", 0, "Ngân sách call cho Code Validator; 0 = tự tính 2 x số task review.", minimum=0),
             _field("SDLC_IMPLEMENTATION_VALIDATION_STEP_REVIEW_ENABLED", "Pause Code Validator LLM steps", "boolean", False, "Dừng Phase 4 tại từng input/output Code Validator để người vận hành kiểm tra."),

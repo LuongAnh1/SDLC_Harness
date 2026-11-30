@@ -313,94 +313,125 @@ def test_parallel_qa_groups_each_get_their_own_app_copy_env(workspace):
     assert sorted(env["SDLC_QA_COPY"] for env in qa_envs.values()) == ["qa-c1", "qa-c2"]
 
 
-@pytest.mark.parametrize("free, slots", [(3700, 2), (2000, 1)])
-def test_free_ram_sets_the_slots_and_a_waiting_group_takes_over_a_finished_groups_copy(workspace, free, slots):
-    """Owner 2026-11-30: slots = min(groups, SDLC_HOC_QA_PARALLEL, (free RAM - reserve) / RAM per group), copies are
-    built only for the slots, and a group that waits for a slot takes over the copy of the group that finished."""
+def _sized_copies(memory, built, cost=400):
+    """A copies session where each copy started takes `cost` MB of the fake free RAM."""
 
-    import threading
-    import time
-
-    opened, running, peak = [], set(), [0]
-    lock, third = threading.Lock(), threading.Event()
-
-    @contextmanager
-    def copies(root, roles):
-        opened.append(list(roles))
-        yield {role: {"SDLC_QA_COPY": role} for role in roles}
-
-    def worker(role, root, packet, read_only):
-        kind = base_role(role)
-        if kind == "reviewer-qa":
-            facts = json.loads((root / packets.QA_LOCAL / f"review-scenarios-{role.rsplit('-', 1)[1]}.json").read_bytes())
-            return REVIEW + "".join(f"| {sc} | AC-{sc[3:]} | satisfied | {sc}-T1-S1 | |\n" for sc in facts)
-        if kind != "qa":
-            return None
-        with lock:
-            running.add(role)
-            peak[0] = max(peak[0], len(running))
-        if role == "qa-g3":
-            third.set()
-        if role == "qa-g1" and slots > 1:
-            assert third.wait(10)  # g1 holds its copy until g3 runs, so g3 must take over g2's
-        time.sleep(0.05)
-        with lock:
-            running.discard(role)
-        return _journeys(root, f"sc-packets-{role}.json", RESULT)
-
-    ctx, groups = _two_groups(workspace, worker, scs=7, qa_parallel=3, qa_group_session=copies, qa_group_mb=1000,
-                              ram_reserve_percent=15, ram_floor_percent=4, memory_total=lambda: 10000,
-                              memory_probe=lambda: free, memory_interval=0.05)
-    assert len(groups) == 3
-    late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
-    rows = early.events(ctx)
-    decided = [row for row in rows if row["type"] == "QaSlots"]
-    assert [(row["groups"], row["free_mb"], row["reserve_mb"], row["slots"]) for row in decided] == [(3, free, 1500, slots)]
-    assert peak[0] == slots
-    envs = {role: env for role, env in ctx.worker.envs if base_role(role) == "qa"}
-    if slots == 1:  # one slot still gets a copy (copies are made only while the main DB has no connection)
-        assert opened == [["qa-c1"]] and {env["SDLC_QA_COPY"] for env in envs.values()} == {"qa-c1"}
-    else:
-        assert opened == [["qa-c1", "qa-c2"]]
-        assert envs["qa-g1"]["SDLC_QA_COPY"] != envs["qa-g2"]["SDLC_QA_COPY"] == envs["qa-g3"]["SDLC_QA_COPY"]
-    assert [row["status"] for row in rows if row["type"] == "QaTurnChecked"] == ["accepted"] * 3
-
-
-def test_copies_grow_one_at_a_time_while_groups_wait_and_ram_frees_up(workspace):
-    """Owner 2026-11-30: a batch starts with what free RAM holds (here 1 slot); while groups wait, each time free RAM
-    has held one more group above the reserve for 6 samples (30 s) one more copy starts, up to the cap."""
-
-    import threading
     from sdlc_harness.workflows.hoc_qa_copies import Copies
-
-    memory, built, together = {"free": 2600}, [], threading.Barrier(3, timeout=20)
 
     @contextmanager
     def copies(root, names):
-        envs = Copies(lambda name: built.append(name) or {"SDLC_QA_COPY": name})
+        def build(name):
+            memory["free"] -= cost
+            built.append(name)
+            return {"SDLC_QA_COPY": name}
+
+        envs = Copies(build)
         for name in names:
             envs.add(name)
         yield envs
 
-    def worker(role, root, packet, read_only):
-        kind = base_role(role)
-        if kind == "reviewer-qa":
-            facts = json.loads((root / packets.QA_LOCAL / f"review-scenarios-{role.rsplit('-', 1)[1]}.json").read_bytes())
-            return REVIEW + "".join(f"| {sc} | AC-{sc[3:]} | satisfied | {sc}-T1-S1 | |\n" for sc in facts)
-        if kind != "qa":
-            return None
-        memory["free"] = 9000  # RAM frees up once the first group runs
-        together.wait()  # the three groups can only meet if two copies were added
-        return _journeys(root, f"sc-packets-{role}.json", RESULT)
+    return copies
 
-    ctx, groups = _two_groups(workspace, worker, scs=7, qa_parallel=3, qa_group_session=copies, qa_group_mb=1000,
-                              ram_reserve_percent=15, ram_floor_percent=4, memory_total=lambda: 10000,
-                              memory_probe=lambda: memory["free"], memory_interval=0.05)
+
+def _calibrator(calls, browser_mb=700, exit_code=0):
+    def calibrate(root, env, probe=None):
+        calls.append(env["SDLC_QA_COPY"])
+        return {"browser_mb": browser_mb, "exit_code": exit_code, "free_before_mb": probe(), "samples": 3}
+
+    return calibrate
+
+
+def _review_or_journeys(role, root):
+    kind = base_role(role)
+    if kind == "reviewer-qa":
+        facts = json.loads((root / packets.QA_LOCAL / f"review-scenarios-{role.rsplit('-', 1)[1]}.json").read_bytes())
+        return REVIEW + "".join(f"| {sc} | AC-{sc[3:]} | satisfied | {sc}-T1-S1 | |\n" for sc in facts)
+    return _journeys(root, f"sc-packets-{role}.json", RESULT) if kind == "qa" else None
+
+
+@pytest.mark.parametrize("free, slots", [(3400, 2), (2600, 1)])
+def test_measured_ram_sets_the_slots_and_a_waiting_group_takes_over_a_finished_groups_copy(workspace, free, slots):
+    """Owner 2026-11-30: the slots come from what the machine measures: the copy cost (free RAM before and after
+    qa-c1 starts), one browser run (a calibration visit of qa-c1) and the agent (`_AGENT_MB`):
+    (free - reserve - browser) // (copy + agent). Copies start only for the slots; a group that waits takes over the
+    copy of the group that finished. Here copy 400 + agent 150 = 550, browser 700, reserve 1500; free RAM after the
+    copies stays under what one more group needs (2750), so nothing grows."""
+
+    import threading
+    import time
+
+    memory, built, calls, running, peak = {"free": free}, [], [], set(), [0]
+    lock, third = threading.Lock(), threading.Event()
+
+    def worker(role, root, packet, read_only):
+        if base_role(role) == "qa":
+            with lock:
+                running.add(role)
+                peak[0] = max(peak[0], len(running))
+            if role == "qa-g3":
+                third.set()
+            if role == "qa-g1" and slots > 1:
+                assert third.wait(10)  # g1 holds its copy until g3 runs, so g3 must take over g2's
+            time.sleep(0.05)
+            with lock:
+                running.discard(role)
+        return _review_or_journeys(role, root)
+
+    ctx, groups = _two_groups(workspace, worker, scs=7, qa_parallel=3, qa_group_session=_sized_copies(memory, built),
+                              qa_calibrate=_calibrator(calls), ram_reserve_percent=15, ram_floor_percent=4,
+                              memory_total=lambda: 10000, memory_probe=lambda: memory["free"], memory_interval=0.05)
+    assert len(groups) == 3
+    late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
+    rows = early.events(ctx)
+    decided = [(row["groups"], row["free_mb"], row["reserve_mb"], row["copy_mb"], row["agent_mb"], row["browser_mb"],
+                row["calibration"], row["slots"]) for row in rows if row["type"] == "QaSlots"]
+    assert decided == [(3, free, 1500, 400, flow._AGENT_MB, 700, "measured", slots)]
+    assert calls == ["qa-c1"] and [row["browser_mb"] for row in rows if row["type"] == "QaCalibration"] == [700]
+    assert peak[0] == slots and built == [f"qa-c{n}" for n in range(1, slots + 1)]
+    envs = {role: env for role, env in ctx.worker.envs if base_role(role) == "qa"}
+    if slots == 1:  # one slot still gets a copy (copies are made only while the main DB has no connection)
+        assert {env["SDLC_QA_COPY"] for env in envs.values()} == {"qa-c1"}
+    else:
+        assert envs["qa-g1"]["SDLC_QA_COPY"] != envs["qa-g2"]["SDLC_QA_COPY"] == envs["qa-g3"]["SDLC_QA_COPY"]
+    assert [row["status"] for row in rows if row["type"] == "QaTurnChecked"] == ["accepted"] * 3
+
+
+def test_a_failed_calibration_starts_one_group_and_adds_no_copy(workspace):
+    memory, built, calls = {"free": 9000}, [], []
+    ctx, _ = _two_groups(workspace, lambda role, root, packet, read_only: _review_or_journeys(role, root),
+                         qa_group_session=_sized_copies(memory, built),
+                         qa_calibrate=_calibrator(calls, browser_mb=None, exit_code=1), ram_reserve_percent=15,
+                         ram_floor_percent=4, memory_total=lambda: 10000, memory_probe=lambda: memory["free"],
+                         memory_interval=0.05)
+    late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
+    rows = early.events(ctx)
+    assert [(row["calibration"], row["slots"]) for row in rows if row["type"] == "QaSlots"] == [("failed", 1)]
+    assert built == ["qa-c1"]
+
+
+def test_copies_grow_one_at_a_time_while_groups_wait_and_ram_frees_up(workspace):
+    """Owner 2026-11-30: a batch starts with what free RAM holds (here 1 slot); while groups wait, each time free RAM
+    has held one more group (copy + agent + one browser run, measured) above the reserve for 6 samples (30 s), one
+    more copy starts, up to the cap."""
+
+    import threading
+
+    memory, built, calls, together = {"free": 2600}, [], [], threading.Barrier(3, timeout=20)
+
+    def worker(role, root, packet, read_only):
+        if base_role(role) == "qa":
+            memory["free"] = 9000  # RAM frees up once the first group runs
+            together.wait()  # the three groups can only meet if two copies were added
+        return _review_or_journeys(role, root)
+
+    ctx, groups = _two_groups(workspace, worker, scs=7, qa_parallel=3, qa_group_session=_sized_copies(memory, built),
+                              qa_calibrate=_calibrator(calls), ram_reserve_percent=15, ram_floor_percent=4,
+                              memory_total=lambda: 10000, memory_probe=lambda: memory["free"], memory_interval=0.05)
     late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
     rows = early.events(ctx)
     assert [(row["reason"], row.get("copy"), row["slots"]) for row in rows if row["type"] == "QaSlots"] == [
         ("start", None, 1), ("grow", "qa-c2", 2), ("grow", "qa-c3", 3)]
-    assert built == ["qa-c1", "qa-c2", "qa-c3"]
+    assert built == ["qa-c1", "qa-c2", "qa-c3"] and calls == ["qa-c1"]
     envs = {role: env for role, env in ctx.worker.envs if base_role(role) == "qa"}
     assert sorted(env["SDLC_QA_COPY"] for env in envs.values()) == ["qa-c1", "qa-c2", "qa-c3"]
 
@@ -495,6 +526,33 @@ def test_app_copy_ports_skip_used_ones_and_stay_per_run():
     again = copies.pick_ports("run_a", 4, free=lambda port: port not in taken)
     assert len(set(first)) == 4 and first[1] not in again and again[0] == first[0]
     assert copies.pick_ports("run_b", 1)[0] != first[0] or copies.pick_ports("run_c", 1)[0] != first[0]
+
+
+def test_calibration_measures_the_free_ram_drop_of_one_browser_visit_and_cleans_up(tmp_path, monkeypatch):
+    """Owner 2026-11-30: the browser part of a QA group's RAM is measured by one short Playwright visit of a copy."""
+
+    import time
+
+    memory, seen = {"free": 5000}, {}
+
+    def command(argv, *, cwd, timeout, env):
+        local = tmp_path / packets.QA_LOCAL
+        seen["files"] = sorted(path.name for path in local.iterdir())
+        seen["argv"], seen["web"] = argv, env["SDLC_QA_WEB_URL"]
+        for free in (4400, 4100, 4600):  # the browser starts, peaks, then settles
+            memory["free"] = free
+            time.sleep(0.1)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runtime, "_run_bounded", command)
+    monkeypatch.setattr(runtime, "_npx", lambda _failure: "npx")
+    (tmp_path / packets.QA_LOCAL).mkdir(parents=True)
+    result = runtime.calibrate_browser(tmp_path, {"SDLC_QA_WEB_URL": "http://127.0.0.1:42001"},
+                                       probe=lambda: memory["free"], interval=0.02)
+    assert result["browser_mb"] == 900 and result["exit_code"] == 0 and result["free_before_mb"] == 5000
+    assert seen["files"] == ["calibrate.harness.ts", "playwright.calibrate.config.ts"]
+    assert "docs/sdlc-local/qa/playwright.calibrate.config.ts" in seen["argv"] and seen["web"] == "http://127.0.0.1:42001"
+    assert not list((tmp_path / packets.QA_LOCAL).iterdir())  # nothing of the calibration stays in H
 
 
 def test_qa_group_session_gives_each_copy_its_own_read_only_role(tmp_path, monkeypatch):
