@@ -47,7 +47,8 @@ _GROW_SAMPLES = 6  # free RAM must hold one more group above the reserve this lo
 # took ~90 MB). Copies are measured as they start and the browser part by a calibration visit.
 _AGENT_MB = 150
 _MIN_COPY_MB = 100  # floor for a measured copy cost (free RAM is noisy; a delta near 0 would mean unlimited copies)
-_BROWSER_RUN = re.compile(r"\bplaywright(\.cmd)?\s+test\b|self_check\.py(?![^\n]*--no-run)", re.IGNORECASE)
+_DEFAULT_SHARE = 0.08  # share of time a QA agent runs Playwright before a run measured its own (r4 epoch 4: 4-9 %)
+_QUEUE_RISK = 0.05  # chance that a browser run waits in the queue that the start sizing accepts
 _DB_STAGES = ("database_ready", "migrate_and_seed")
 _INTERRUPT = "Your previous turn was interrupted; the worktree may already hold part of the work."
 _FAILURES = {"own_gate_failed", "merge_conflict", "integration_gate_failed"}
@@ -57,7 +58,7 @@ _FLOW_EVENTS = {
     "ExecutionResumed",
     "FindingTest", "FindingRecheck", "FindingRepairStarted", "FlakyRerun",
     "QaTurnStarted", "QaTurnChecked", "QaEvidenceRun", "QaRepairStarted", "QaReview", "QaFlakyRerun",
-    "QaResources", "QaMemoryWait", "QaPaused", "QaSlots", "QaCalibration", "TurnAlert",
+    "QaResources", "QaMemoryWait", "QaPaused", "QaSlots", "QaCalibration", "QaBrowserQueue", "TurnAlert",
 }
 _INTEGRATION_ROUNDS = 2
 _BUDGET_EXHAUSTED = "Integration repair budget exhausted"
@@ -115,6 +116,9 @@ class HocExecutionContext:
     # (hoc_qa_runtime.calibrate_browser). With the reserve and the copy cost measured as copies start it sets how many
     # QA groups run at once (owner 2026-11-30: measured, never a fixed guess). None keeps the configured width.
     qa_calibrate: Callable[..., dict] | None = None
+    # The line free RAM must stay above when groups start and browser runs get a slot: "safe" = the reserve,
+    # "risky" = the floor plus one browser run (owner 2026-11-30, SDLC_HOC_QA_RAM_MODE).
+    qa_ram_mode: str = "safe"
     qa_source_checker: Callable[[Path, list[str]], dict[str, list[dict[str, str]]]] = check_qa_sources
     qa_runner: Callable[..., tuple[dict, int]] = run_qa_evidence
 
@@ -278,6 +282,7 @@ class _Execution:
         self._qa_paused = 0  # paused QA turns waiting for memory
         self._qa_group_mb: int | None = None  # measured RAM of one more group: its copy and agent, plus one browser run
         self._qa_turn_mb: int | None = None  # measured RAM a paused turn needs back: its agent and one browser run
+        self._browsers: hoc_resources.BrowserQueue | None = None  # Playwright runs of a parallel QA batch
         self._qa_starts = 0
         self.h = ctx.worktrees.root(None)
         workspace = ctx.worktrees.manager.read(ctx.run_id)
@@ -725,7 +730,7 @@ class _Execution:
         memory = None
         guard = self._memory if _qa_writer(role) else None
         cancel = Event() if guard else None
-        machine = {"cancel": cancel, "command_gate": self._memory_gate} if guard else {}
+        machine = {"cancel": cancel} if guard else {}
         try:
             if guard:
                 with self._qa_live_lock:
@@ -769,7 +774,7 @@ class _Execution:
                 # G15 returns the turn to its agent in the same session (owner 2026-11-29): the worker killed the
                 # command as it started, and all three G15 stops of r4 were harmless commands that stopped a run.
                 returned = failure
-            elif (isinstance(exc, HarnessError) and exc.error_code in {"hoc_turn_paused", "hoc_memory_short"}
+            elif (isinstance(exc, HarnessError) and exc.error_code == "hoc_turn_paused"
                   and guard is not None and held < _MEMORY_RETURNS):
                 memory = exc.error_code
             else:
@@ -779,6 +784,8 @@ class _Execution:
             if guard:
                 with self._qa_live_lock:
                     self._qa_live.pop(role, None)
+                if self._browsers is not None:  # a killed Playwright never gives its browser slot back
+                    self._browsers.release_holder(((self._qa_envs or {}).get(role) or {}).get("SDLC_QA_COPY", ""))
             self._on_main(self._measure, actor, kind, role, start, _now(), reply, failure, format_only, transport_failed)
         if memory == "hoc_turn_paused":
             waited, level = self._wait_after_pause(guard)
@@ -787,31 +794,15 @@ class _Execution:
             if waited is None:
                 raise _Stopped(f"{role} was paused for memory and free RAM did not stay at {level} MB within "
                                f"{_MEMORY_WAIT_SAMPLES * guard.interval / 60:.0f} min; free RAM, then resume-execution")
-        elif memory:
-            waited = guard.wait_until_ok(lambda: not self._qa_live)
-            self._qa_event("QaMemoryWait", role=role, free_mb=guard.free_mb, reserve_mb=guard.reserve_mb,
-                           waited_seconds=waited, detail=failure[:300])
-        if memory:
             note = ("The Harness paused your previous turn because the machine ran short of memory; there is memory "
                     "again now. Continue where you stopped (your work so far is in the worktree) and end your answer "
-                    "exactly as the task asks." if memory == "hoc_turn_paused" else
-                    f"The Harness held back one of your browser runs while the machine was short of memory: {failure}. "
-                    "There is memory again now: run it again, continue the same task and end your answer exactly as "
-                    "the task asks.")
+                    "exactly as the task asks.")
             return self._call(actor, role, root, kind, note + "\n\n" + task, read_only=read_only,
                               format_only=format_only, blocked=blocked, continuation=note, held=held + 1)
         note = (f"G15: the Harness stopped one of your commands as it started.\n{returned}\nDo not run it again. "
                 "Continue the same task without it and end your answer exactly as the task asks.")
         return self._call(actor, role, root, kind, note + "\n\n" + task, read_only=read_only,
                           format_only=format_only, blocked=blocked + 1, continuation=note, held=held)
-
-    def _memory_gate(self, command: str) -> str | None:
-        """Hold back a starting browser run while the reserve is broken and another QA turn also runs."""
-
-        guard = self._memory
-        if guard is None or not guard.soft or len(self._qa_live) <= 1 or not _BROWSER_RUN.search(command):
-            return None
-        return f"the machine is short of memory ({guard.free_mb} MB free, reserve {guard.reserve_mb} MB)"
 
     def _pause_youngest(self) -> None:
         """Hard memory limit: pause the QA turn that started last, also when it is the only one (owner 2026-11-30:
@@ -1956,14 +1947,18 @@ class _Execution:
         return max(1, min(groups, int(self.ctx.qa_parallel or 1)))
 
     def _qa_size(self, step, groups, cap, envs, free_before):
-        """How many app copies a batch starts with, from what this machine measures (owner 2026-11-30: never a fixed
-        guess). A copy costs what qa-c1 took to start; the browser part is one calibration visit of qa-c1 per QA epoch
-        (repair rounds reuse it); the agent part is `_AGENT_MB`. Start = (free RAM before the copies - reserve - one
-        browser run) // (copy + agent), within 1..cap: one browser run of headroom is enough, since the guard holds back
-        browser runs under the reserve. A failed calibration starts one group and adds none."""
+        """How many app copies a batch starts with, from what this machine measures (owner 2026-11-30, model in
+        docs/evaluation/UC4/H-OC-r4/step5c-qa-parallel-sizing-model.md). S = copy + agent: the copy costs what qa-c1
+        took to start, the agent is `_AGENT_MB`; P = one browser run, from a calibration visit of qa-c1 per QA epoch
+        (repair rounds reuse it); d = the share of time an agent holds a browser slot (`_qa_share`). The browser runs
+        to budget are B(n), the least k with P(X > k) <= `_QUEUE_RISK` for X ~ Binomial(n, d); rarer overlaps wait in
+        the browser queue. Start = the largest n <= cap with n * S + B(n) * P <= free RAM - L, where the line L is the
+        reserve (`safe`) or the floor plus one browser run (`risky`, SDLC_HOC_QA_RAM_MODE). A failed calibration
+        starts one group and adds none."""
 
         probe = self.ctx.memory_probe or hoc_resources.free_ram_mb
-        reserve = self.ctx.memory_total() * self.ctx.ram_reserve_percent // 100
+        total = self.ctx.memory_total()
+        reserve, floor = total * self.ctx.ram_reserve_percent // 100, total * self.ctx.ram_floor_percent // 100
         after = probe()
         copy_mb = max(_MIN_COPY_MB, free_before - after) if after is not None else _MIN_COPY_MB
         calibration = next((row for row in reversed(self._qa_events("QaCalibration")) if row["exit_code"] == 0), None)
@@ -1976,31 +1971,65 @@ class _Execution:
                                          samples=measured.get("samples"))
         browser = calibration["browser_mb"]
         ok = calibration["exit_code"] == 0 and isinstance(browser, int)
-        steady = copy_mb + _AGENT_MB
-        slots = max(1, min(cap, (free_before - reserve - browser) // steady)) if ok else 1
+        steady, share = copy_mb + _AGENT_MB, self._qa_share()
+        line, slots = reserve, 1
         if ok:
+            line = reserve if self.ctx.qa_ram_mode == "safe" else min(reserve, floor + browser)
+            slots = next((n for n in range(cap, 0, -1)
+                          if n * steady + hoc_resources.browser_slots(n, share, risk=_QUEUE_RISK) * browser
+                          <= free_before - line), 1)
             self._qa_group_mb, self._qa_turn_mb = steady + browser, _AGENT_MB + browser
+            self._memory.reserve_mb = line  # the guard's soft line (new groups, resumes) follows the chosen mode
+            self._browsers.configure(browser_mb=browser, line_mb=line)
         self._qa_event("QaSlots", step=step, reason="start", groups=groups, parallel=self.ctx.qa_parallel, cap=cap,
-                       free_mb=free_before, reserve_mb=reserve, copy_mb=copy_mb, agent_mb=_AGENT_MB, browser_mb=browser,
+                       mode=self.ctx.qa_ram_mode, free_mb=free_before, reserve_mb=reserve, floor_mb=floor, line_mb=line,
+                       copy_mb=copy_mb, agent_mb=_AGENT_MB, browser_mb=browser, share=share,
+                       browser_slots=hoc_resources.browser_slots(slots, share, risk=_QUEUE_RISK),
                        calibration="reused" if reused else "measured" if ok else "failed", slots=slots)
         return slots
+
+    def _qa_share(self):
+        """The share of their time this run's QA agents held a browser slot (QaBrowserQueue rows of earlier batches),
+        or `_DEFAULT_SHARE` before any."""
+
+        rows = [row for row in self.events if row["type"] == "QaBrowserQueue"]
+        held, turns = sum(row["held_seconds"] for row in rows), sum(row["turn_seconds"] for row in rows)
+        return round(held / turns, 3) if held > 0 and turns > 0 else _DEFAULT_SHARE
+
+    def _qa_queue_report(self, step, since):
+        """One QaBrowserQueue row for the batch: its browser runs and the time its QA writer turns took."""
+
+        runs = self._browsers.runs
+        turns = sum((datetime.fromisoformat(row["ended_at"]) - datetime.fromisoformat(row["started_at"])).total_seconds()
+                    for row in self.events[since:] if row["type"] == "TurnMeasured" and _qa_writer(str(row["role"])))
+        self._qa_event("QaBrowserQueue", step=step, runs=len(runs),
+                       held_seconds=round(sum(run["held_seconds"] for run in runs), 1),
+                       waited_seconds=round(sum(run["waited_seconds"] for run in runs), 1),
+                       max_waited_seconds=max((run["waited_seconds"] for run in runs), default=0),
+                       turn_seconds=round(turns, 1))
 
     @contextmanager
     def _qa_services(self, step="", cap=1, groups=1):
         """The services for every QA writer of a batch: when up to `cap` > 1 groups may run at once and the profile
         knows how, app copies: as many as the measured RAM allows (`_qa_size`), more while groups wait and RAM frees
-        up (owner 2026-11-29: groups must not share what they write; 2026-11-30: even one slot gets a copy, since a copy
-        is made from the main database only while nothing is connected to it). Else one shared run."""
+        up, and one browser queue for their Playwright runs (owner 2026-11-29: groups must not share what they write;
+        2026-11-30: even one slot gets a copy, since a copy is made from the main database only while nothing is
+        connected to it). Else one shared run."""
 
         if self._qa_env is not None or self._qa_envs is not None:
             yield
             return
         if self.ctx.qa_group_session is not None and cap > 1:
             total = self.ctx.memory_total() if self.ctx.memory_total else None
-            sized = bool(total and self.ctx.ram_reserve_percent and self.ctx.qa_calibrate)
-            free = (self.ctx.memory_probe or hoc_resources.free_ram_mb)() if sized else None
+            sized = bool(total and self.ctx.ram_reserve_percent and self.ctx.qa_calibrate and self._memory)
+            probe = self.ctx.memory_probe or hoc_resources.free_ram_mb
+            free = probe() if sized else None
             names = ["qa-c1"] if free is not None else [f"qa-c{n}" for n in range(1, cap + 1)]
-            with self.ctx.qa_group_session(self.h, names) as envs:
+            self._browsers = hoc_resources.BrowserQueue(probe=probe, interval=min(1.0, self.ctx.memory_interval or 1.0)) \
+                if free is not None else None
+            since = len(self.events)
+            with self.ctx.qa_group_session(self.h, names, **({"browser_gate": self._browsers} if self._browsers else {})) \
+                    as envs:
                 slots = self._qa_size(step, groups, cap, envs, free) if free is not None else cap
                 for n in range(len(envs) + 1, slots + 1):
                     envs.add(f"qa-c{n}")
@@ -2016,10 +2045,15 @@ class _Execution:
                     done.set()
                     if grower:
                         grower.join()  # an add in progress finishes inside the session that will drop it
+                    if self._browsers is not None:
+                        self._browsers.close()
                     self._qa_envs, self._qa_pool = None, []
                     self._qa_group_mb = self._qa_turn_mb = None
                     for row in grown:
                         self._qa_event("QaSlots", step=step, **row)
+                    if self._browsers is not None:
+                        self._qa_queue_report(step, since)
+                    self._browsers = None
             return
         if self.ctx.qa_session is None:
             yield

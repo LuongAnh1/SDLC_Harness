@@ -174,6 +174,104 @@ class MemoryGuard:
         self._thread.join(timeout=self.interval + 5)
 
 
+def browser_slots(groups: int, share: float, *, risk: float = 0.05) -> int:
+    """Browser runs to budget for `groups` agents that each run Playwright a `share` of the time (owner 2026-11-30):
+    the least k >= 1 with P(X > k) <= `risk` for X ~ Binomial(groups, share). The rarer overlaps queue."""
+
+    from math import comb
+
+    tail = 1.0
+    for k in range(groups + 1):
+        tail -= comb(groups, k) * share ** k * (1 - share) ** (groups - k)
+        if k >= 1 and tail <= risk + 1e-12:
+            return k
+    return max(1, groups)
+
+
+class BrowserQueue:
+    """First come, first served Playwright runs of parallel QA groups (owner 2026-11-30: a run waits for RAM instead of
+    the whole agent turn being killed). A run starts when none runs or when free RAM minus one browser run stays at or
+    above `line`; until `configure`, every run starts at once. Each finished run is kept in `runs` (for the share)."""
+
+    def __init__(self, *, probe=free_ram_mb, interval: float = 1.0, max_hold: float = 1800.0, clock=time.monotonic):
+        self.probe, self.interval, self.max_hold, self.clock = probe, interval, max_hold, clock
+        self.browser_mb: int | None = None
+        self.line_mb: int | None = None
+        self.runs: list[dict] = []
+        self._held: dict[str, tuple[str, float, float]] = {}  # lease -> (holder, asked, granted)
+        self._waiting: list[str] = []
+        self._next = 0
+        self._closed = False
+        self._cond = threading.Condition()
+
+    def close(self) -> None:
+        """The batch is over: a run still waiting gets no lease, every held lease ends."""
+
+        with self._cond:
+            self._closed = True
+            for lease in list(self._held):
+                self._finish(lease, self.clock())
+            self._cond.notify_all()
+
+    def configure(self, *, browser_mb: int, line_mb: int) -> None:
+        with self._cond:
+            self.browser_mb, self.line_mb = browser_mb, line_mb
+            self._cond.notify_all()
+
+    def _room(self) -> bool:
+        if not self._held or self.line_mb is None or self.browser_mb is None:
+            return True
+        free = self.probe()
+        return free is None or free - self.browser_mb >= self.line_mb
+
+    def acquire(self, holder: str, *, alive=lambda: True, beat: float = 20.0) -> str | None:
+        """A lease once this run may start, keeping its place in the queue; every `beat` seconds `alive()` is asked
+        (it keeps the caller's connection open) and a False gives the place up (None)."""
+
+        asked = last = self.clock()
+        with self._cond:
+            self._next += 1
+            ticket = f"{holder}#{self._next}"
+            self._waiting.append(ticket)
+            try:
+                while not self._closed:
+                    now = self.clock()
+                    for lease, (_who, _asked, granted) in list(self._held.items()):
+                        if now - granted > self.max_hold:  # a run that never said it ended
+                            self._finish(lease, now)
+                    if self._waiting[0] == ticket and self._room():
+                        self._held[ticket] = (holder, asked, now)
+                        return ticket
+                    if now - last >= beat:
+                        last = now
+                        if not alive():
+                            return None
+                    self._cond.wait(self.interval)
+            finally:
+                self._waiting.remove(ticket)
+                self._cond.notify_all()
+
+    def _finish(self, lease: str, now: float) -> None:
+        holder, asked, granted = self._held.pop(lease)
+        self.runs.append({"holder": holder, "waited_seconds": round(granted - asked, 1),
+                          "held_seconds": round(now - granted, 1)})
+
+    def release(self, lease: str) -> None:
+        with self._cond:
+            if lease in self._held:
+                self._finish(lease, self.clock())
+            self._cond.notify_all()
+
+    def release_holder(self, holder: str) -> None:
+        """End every run of `holder` (its turn ended; a killed Playwright never says it ended)."""
+
+        with self._cond:
+            for lease, (who, _asked, _granted) in list(self._held.items()):
+                if who == holder:
+                    self._finish(lease, self.clock())
+            self._cond.notify_all()
+
+
 def wait_for_ram(min_free_mb: int, *, limit: float = 600.0, interval: float = 5.0, probe=free_ram_mb,
                  sleep=time.sleep) -> float:
     """Wait until `min_free_mb` MB are free (at most `limit` seconds); the seconds waited. 0 disables the gate."""

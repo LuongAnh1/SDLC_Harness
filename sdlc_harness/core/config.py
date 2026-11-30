@@ -124,6 +124,7 @@ class Settings:
     hoc_ram_reserve_percent: int = 15
     hoc_ram_floor_percent: int = 4
     hoc_qa_copies: bool = True
+    hoc_qa_ram_mode: str = "risky"
 
 
 @dataclass(frozen=True)
@@ -522,6 +523,9 @@ def load_settings(
         hoc_ram_floor_percent=_int_value(merged.get("SDLC_HOC_RAM_FLOOR_PERCENT"), default=4, minimum=0, maximum=25),
         hoc_qa_copies=bool(normalize_config_value(
             config_field_index()["SDLC_HOC_QA_COPIES"], merged["SDLC_HOC_QA_COPIES"],
+        )),
+        hoc_qa_ram_mode=str(normalize_config_value(
+            config_field_index()["SDLC_HOC_QA_RAM_MODE"], merged["SDLC_HOC_QA_RAM_MODE"],
         )),
         developer_max_action_retries=_int_value(merged.get("SDLC_DEVELOPER_MAX_ACTION_RETRIES"), default=2, minimum=0),
         developer_package_tool_timeout_seconds=_int_value(

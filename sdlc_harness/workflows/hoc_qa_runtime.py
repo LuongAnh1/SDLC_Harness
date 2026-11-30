@@ -33,6 +33,8 @@ const timeout = 120_000;
 
 export default {
   ...base, testDir: "../../../tests/qa", testMatch: "**/*.qa.ts", timeout,
+  // In a parallel QA batch a run first waits for a browser slot from the Harness (owner 2026-11-30).
+  globalSetup: "./browser-slot.ts",
   projects: base.projects?.map(project => ({
     ...project, testDir: "../../../tests/qa", testMatch: "**/*.qa.ts",
     retries: 0, timeout, use: use(project.use),
@@ -43,6 +45,22 @@ export default {
 };
 """
 EVIDENCE_TIMEOUT = 1800  # seconds for every committed journey in one run (15 journeys up to 120 s each in r4)
+_BROWSER_SLOT = """// Written by the SDLC Harness: in a parallel QA batch every Playwright run of a group (its own runs, the self-check)
+// first takes a browser slot from the Harness, so runs wait in line for RAM instead of piling up (owner 2026-11-30).
+export default async function browserSlot() {
+  const url = process.env.SDLC_QA_CONTROL_URL;
+  const token = process.env.SDLC_QA_CONTROL_TOKEN;
+  if (process.env.SDLC_QA_BROWSER_QUEUE !== "1" || !url || !token) return;
+  const post = (path: string, body: unknown) => fetch(`${url}${path}`, {
+    method: "POST", headers: { "X-SDLC-Token": token, "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const answer = await post("/browser/acquire", {});
+  const { lease } = JSON.parse(await answer.text());
+  if (!lease) throw new Error("The Harness gave no browser slot (the QA batch is over)");
+  return async () => { await post("/browser/release", { lease }).catch(() => undefined); };
+}
+"""
+QA_BROWSER_SLOT = f"{QA_LOCAL}/browser-slot.ts"
 _ROLE_SQL = """
 const { Client } = require("pg");
 const [action, role, password] = process.argv.slice(1);
@@ -130,7 +148,8 @@ def staged_qa_files(root):
     from .hoc_qa_selfcheck import launcher  # imports this module
 
     tool = launcher(Path(__file__).resolve().parents[2], sys.executable)
-    staged = {local / "harness.ts": fixture, root / QA_CONFIG: _CONFIG, root / QA_SELF_CHECK: tool}
+    staged = {local / "harness.ts": fixture, root / QA_CONFIG: _CONFIG, root / QA_SELF_CHECK: tool,
+              root / QA_BROWSER_SLOT: _BROWSER_SLOT}
     written = []
     try:
         if local.resolve() != local:
@@ -170,10 +189,11 @@ def qa_session(root, *, store, run_id, verification_policy):
 
 
 @contextmanager
-def qa_group_session(root, roles, *, store, run_id, verification_policy):
+def qa_group_session(root, roles, *, store, run_id, verification_policy, browser_gate=None):
     """One app copy per parallel QA slot (owner 2026-11-29): its own database copy, API and web build, so a group's
     writes and the counts it checks never meet another group's. Yields Copies {name: env}; `add(name)` starts one
-    more copy with its read-only role and control server (2026-11-30)."""
+    more copy with its read-only role and control server (2026-11-30). With `browser_gate` (a BrowserQueue) every
+    copy's Playwright runs take a slot from it, the copy's name as holder."""
 
     from .hoc_qa_copies import Copies, app_copies  # imports this module
 
@@ -183,7 +203,8 @@ def qa_group_session(root, roles, *, store, run_id, verification_policy):
         def env_for(name):
             copy = copies[name] if name in copies else copies.add(name)
             readonly = roles_stack.enter_context(readonly_role(root, copy["admin_url"]))
-            control = roles_stack.enter_context(control_server(root, copy["admin_url"], env=copy["env"], argv=argv))
+            control = roles_stack.enter_context(control_server(root, copy["admin_url"], env=copy["env"], argv=argv,
+                                                               browser_gate=browser_gate, holder=name))
             return {**isolated_env(copy["env"]), "SDLC_E2E_CONFIG": QA_CONFIG, "DATABASE_URL": readonly,
                     "SDLC_QA_DATABASE_URL": readonly, "SDLC_QA_API_URL": copy["api_url"],
                     "SDLC_QA_WEB_URL": copy["web_url"], **control}
@@ -214,7 +235,8 @@ _CALIBRATE_CONFIG = """import qa from "./playwright.qa.config";
 
 // Written by the SDLC Harness: one short browser visit of a QA app copy, to measure the RAM a browser run takes.
 const only = { testDir: ".", testMatch: "calibrate.harness.ts" };
-export default { ...qa, ...only, projects: qa.projects?.map(project => ({ ...project, ...only })) };
+// It runs before the agents start, outside the browser queue.
+export default { ...qa, ...only, globalSetup: undefined, projects: qa.projects?.map(project => ({ ...project, ...only })) };
 """
 _CALIBRATE_SPEC = """import { test } from "@playwright/test";
 

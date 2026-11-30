@@ -313,13 +313,17 @@ def test_parallel_qa_groups_each_get_their_own_app_copy_env(workspace):
     assert sorted(env["SDLC_QA_COPY"] for env in qa_envs.values()) == ["qa-c1", "qa-c2"]
 
 
-def _sized_copies(memory, built, cost=400):
-    """A copies session where each copy started takes `cost` MB of the fake free RAM."""
+def _sized_copies(memory, built, cost=400, gates=None):
+    """A copies session where each copy started takes `cost` MB of the fake free RAM; `gates` collects the browser
+    queue the batch hands it."""
 
     from sdlc_harness.workflows.hoc_qa_copies import Copies
 
     @contextmanager
-    def copies(root, names):
+    def copies(root, names, browser_gate=None):
+        if gates is not None:
+            gates.append(browser_gate)
+
         def build(name):
             memory["free"] -= cost
             built.append(name)
@@ -581,9 +585,13 @@ def test_qa_group_session_gives_each_copy_its_own_read_only_role(tmp_path, monke
     monkeypatch.setattr(copies_module, "app_copies", app_copies)
     monkeypatch.setattr(runtime, "_node", lambda: "fake-node")
     monkeypatch.setattr(runtime, "_run_bounded", command)
+    from sdlc_harness.workflows.hoc_resources import BrowserQueue
+
     with runtime.qa_group_session(tmp_path, ["qa-g1", "qa-g2"], store=None, run_id="run",
-                                  verification_policy=None) as envs:
+                                  verification_policy=None, browser_gate=BrowserQueue(probe=lambda: 9000)) as envs:
         assert (tmp_path / packets.QA_CONFIG).is_file() and (tmp_path / packets.QA_SELF_CHECK).is_file()
+        assert (tmp_path / runtime.QA_BROWSER_SLOT).is_file()  # the QA config's globalSetup takes a browser slot
+        assert all(env["SDLC_QA_BROWSER_QUEUE"] == "1" and env["SDLC_QA_CONTROL_URL"] for env in envs.values())
         assert envs["qa-g1"]["SDLC_QA_WEB_URL"] == "http://127.0.0.1:42000"
         assert envs["qa-g2"]["SDLC_QA_API_URL"] == "http://127.0.0.1:41001"
         assert all(env["DATABASE_URL"].startswith("postgresql://sdlc_qa_") and env["POSTGRES_PASSWORD"] == ""
@@ -625,42 +633,131 @@ def test_turn_alerts_flag_r4_epoch_3s_slow_groups_and_time_limits():
     ]
 
 
-@pytest.mark.parametrize("case", ["held", "paused"])
-def test_memory_guard_holds_back_or_pauses_a_parallel_qa_turn_and_resumes_it(workspace, case):
-    """Owner 2026-11-29: free RAM is watched in real time during a parallel QA batch. Below the reserve a starting
-    browser run is held back; below the floor the youngest turn is paused; both continue in their session."""
+def test_browser_slots_follow_the_binomial_tail():
+    """Owner 2026-11-30 (step5c model): B(n) = least k >= 1 with P(X > k) <= 5 %, X ~ Binomial(n, d)."""
+
+    from sdlc_harness.workflows import hoc_resources
+
+    assert [hoc_resources.browser_slots(n, 0.08) for n in range(1, 6)] == [1, 1, 1, 1, 2]
+    assert hoc_resources.browser_slots(4, 0.2) == 2 and hoc_resources.browser_slots(3, 0.2) == 2
+    assert hoc_resources.browser_slots(5, 0.5) == 4
+
+
+def test_browser_queue_lets_runs_wait_in_line_for_ram_and_frees_a_dead_holders_slot():
+    """A run starts when none runs or free RAM minus one browser run stays above the line; the others wait in order;
+    a holder whose turn ended gives its slot back; closing ends every slot and every wait."""
+
+    import threading
+    import time
+
+    from sdlc_harness.workflows import hoc_resources
+
+    memory = {"free": 2000}
+    queue = hoc_resources.BrowserQueue(probe=lambda: memory["free"], interval=0.01)
+    queue.configure(browser_mb=500, line_mb=1200)
+    first = queue.acquire("qa-c1")  # none runs: always allowed
+    memory["free"] = 1500  # the first browser runs; 1500 - 500 < 1200: the next waits
+    order, threads = [], []
+
+    def ask(holder):
+        lease = queue.acquire(holder, beat=0.05)
+        order.append((holder, lease))
+
+    for holder in ("qa-c2", "qa-c3"):
+        threads.append(threading.Thread(target=ask, args=(holder,)))
+        threads[-1].start()
+        time.sleep(0.05)
+    time.sleep(0.2)
+    assert first and order == []  # both wait
+    queue.release_holder("qa-c1")  # qa-c1's turn ended without the run saying so
+    threads[0].join(2)
+    assert [holder for holder, _ in order] == ["qa-c2"]  # first come, first served
+    memory["free"] = 3000  # RAM for one more browser run
+    threads[1].join(2)
+    assert [holder for holder, lease in order if lease] == ["qa-c2", "qa-c3"]
+    late = threading.Thread(target=ask, args=("qa-c4",))
+    memory["free"] = 1000
+    late.start()
+    time.sleep(0.1)
+    queue.close()
+    late.join(2)
+    assert order[-1] == ("qa-c4", None) and not queue._held
+    assert [run["holder"] for run in queue.runs][:1] == ["qa-c1"] and len(queue.runs) == 3
+
+
+def test_control_server_serves_browser_slots_behind_its_token(tmp_path):
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
+
+    from sdlc_harness.workflows import hoc_qa_control as control
+    from sdlc_harness.workflows import hoc_resources
+
+    queue = hoc_resources.BrowserQueue(probe=lambda: 9000, interval=0.01)
+    with control.control_server(tmp_path, "postgresql://a@127.0.0.1:5444/db", env={}, argv=None,
+                                browser_gate=queue, holder="qa-c2") as keys:
+        assert keys["SDLC_QA_BROWSER_QUEUE"] == "1"
+        url, token = keys["SDLC_QA_CONTROL_URL"], keys["SDLC_QA_CONTROL_TOKEN"]
+        with pytest.raises(HTTPError) as refused:
+            urlopen(Request(url + "/browser/acquire", data=b"{}", method="POST"), timeout=5)
+        assert refused.value.code == 403
+        with urlopen(Request(url + "/browser/acquire", data=b"{}", method="POST", headers={"X-SDLC-Token": token}),
+                     timeout=5) as answer:
+            lease = json.loads(answer.read())["lease"]
+        assert lease.startswith("qa-c2#") and lease in queue._held
+        body = json.dumps({"lease": lease}).encode()
+        with urlopen(Request(url + "/browser/release", data=body, method="POST",
+                             headers={"X-SDLC-Token": token, "Content-Type": "application/json"}), timeout=5):
+            pass
+        assert not queue._held and queue.runs[0]["holder"] == "qa-c2"
+
+
+@pytest.mark.parametrize("mode, slots", [("safe", 2), ("risky", 3)])
+def test_the_ram_mode_sets_the_line_the_slots_and_the_browser_queue_follow(workspace, mode, slots):
+    """Owner 2026-11-30: `safe` keeps free RAM above the reserve (1500), `risky` above the floor plus one browser run
+    (400 + 700 = 1100). Free 3500, copy 400 + agent 150 = 550, browser 700, d = 8 %: safe 2 groups (1800 <= 2000),
+    risky 3 (2350 <= 2400). A browser slot a turn leaves behind ends with its turn and is reported."""
+
+    memory, built, calls, gates = {"free": 3500}, [], [], []
+
+    def worker(role, root, packet, read_only):
+        if base_role(role) == "qa":
+            env = next(env for who, env in reversed(ctx.worker.envs) if who == role)
+            assert gates[0].acquire(env["SDLC_QA_COPY"])  # like a Playwright run killed before it said it ended
+        return _review_or_journeys(role, root)
+
+    ctx, groups = _two_groups(workspace, worker, scs=7, qa_parallel=3,
+                              qa_group_session=_sized_copies(memory, built, gates=gates), qa_calibrate=_calibrator(calls),
+                              qa_ram_mode=mode, ram_reserve_percent=15, ram_floor_percent=4, memory_total=lambda: 10000,
+                              memory_probe=lambda: memory["free"], memory_interval=0.05)
+    late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
+    rows = early.events(ctx)
+    start = next(row for row in rows if row["type"] == "QaSlots")
+    assert (start["mode"], start["line_mb"], start["share"], start["slots"], start["browser_slots"]) == (
+        mode, 1500 if mode == "safe" else 1100, flow._DEFAULT_SHARE, slots, 1)
+    report = next(row for row in rows if row["type"] == "QaBrowserQueue")
+    assert report["runs"] == 3 and report["turn_seconds"] >= 0 and not gates[0]._held
+
+
+def test_memory_guard_pauses_the_youngest_parallel_qa_turn_and_resumes_it(workspace):
+    """Owner 2026-11-29: free RAM is watched in real time during a parallel QA batch; below the floor the youngest
+    turn is paused and continues in its session once free RAM is steady again."""
 
     import threading
     import time
 
     memory = {"free": 9000}
-    live, first = threading.Event(), {}
-    done = threading.Event()
-    calls = {}
+    live, first, done, calls = threading.Event(), {}, threading.Event(), {}
 
     def worker(role, root, packet, read_only):
         kind = base_role(role)
-        if kind == "reviewer-qa":
-            facts = json.loads((root / packets.QA_LOCAL / f"review-scenarios-{role.rsplit('-', 1)[1]}.json").read_bytes())
-            return REVIEW + "".join(f"| {sc} | AC-{sc[3:]} | satisfied | {sc}-T1-S1 | |\n" for sc in facts)
-        if kind != "qa":
-            return None
-        calls[role] = calls.get(role, 0) + 1
-        if calls[role] == 1:
-            first[role] = True
-            if len(first) == 2:
-                live.set()
-            live.wait(10)
-            cancel, gate = ctx.worker.machine[role]
-            if case == "held" and role == "qa-g1":
-                memory["free"] = 1000  # below the 1500 MB reserve
-                time.sleep(0.3)
-                message = gate("npx.cmd playwright test tests/qa/sc-1.qa.ts --config docs/sdlc-local/qa/playwright.qa.config.ts")
-                assert message and "short of memory" in message
-                memory["free"] = 9000
-                done.set()
-                raise HarnessError("hoc_memory_short", message)
-            if case == "paused":
+        if kind == "qa":
+            calls[role] = calls.get(role, 0) + 1
+            if calls[role] == 1:
+                first[role] = True
+                if len(first) == 2:
+                    live.set()
+                live.wait(10)
+                cancel, _ = ctx.worker.machine[role]
                 memory["free"] = 100  # below the 400 MB floor
                 deadline = time.monotonic() + 10
                 while not cancel.is_set() and not done.is_set() and time.monotonic() < deadline:
@@ -669,20 +766,19 @@ def test_memory_guard_holds_back_or_pauses_a_parallel_qa_turn_and_resumes_it(wor
                     memory["free"] = 9000
                     done.set()
                     raise HarnessError("hoc_turn_paused", "paused")
-            done.wait(10)
-        return _journeys(root, f"sc-packets-{role}.json", RESULT)
+                done.wait(10)
+        return _review_or_journeys(role, root)
 
     ctx, groups = _two_groups(workspace, worker, ram_reserve_percent=15, ram_floor_percent=4,
                               memory_total=lambda: 10000, memory_probe=lambda: memory["free"], memory_interval=0.05)
     late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
     rows = early.events(ctx)
-    kind = "QaMemoryWait" if case == "held" else "QaPaused"
-    waits = [row for row in rows if row["type"] == kind]
+    waits = [row for row in rows if row["type"] == "QaPaused"]
     assert len(waits) == 1 and waits[0]["reserve_mb"] == 1500
     resumed = [note for role, note in ctx.worker.continuations if role == waits[0]["role"] and note]
-    assert resumed and resumed[-1].startswith("The Harness held back" if case == "held" else "The Harness paused")
+    assert resumed and resumed[-1].startswith("The Harness paused")
     resources = [row for row in rows if row["type"] == "QaResources"]
-    assert resources[0]["floor_mb"] == 400 and resources[0]["min_free_mb"] <= (1000 if case == "held" else 100)
+    assert resources[0]["floor_mb"] == 400 and resources[0]["min_free_mb"] <= 100
     assert [row["status"] for row in rows if row["type"] == "QaTurnChecked"] == ["accepted", "accepted"]
 
 
