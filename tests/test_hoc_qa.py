@@ -353,6 +353,33 @@ def _review_or_journeys(role, root):
     return _journeys(root, f"sc-packets-{role}.json", RESULT) if kind == "qa" else None
 
 
+def test_a_product_fix_repairs_only_the_group_that_asked_for_it(workspace):
+    """Owner 2026-11-30 (r4 epoch 4): only qa-g5 answered product_defect with a Product fixes row, yet the repair round
+    would have sent all five groups a turn while the other journeys passed; the fix is routed after the round and the
+    next evidence run covers every SC."""
+
+    calls = []
+
+    def worker(role, root, packet, read_only):
+        if base_role(role) != "qa":
+            return _review_or_journeys(role, root)
+        calls.append(role)
+        text = _journeys(root, f"sc-packets-{role}.json", RESULT)
+        if role == "qa-g2" and calls.count(role) == 1:
+            sc = min(json.loads((root / packets.QA_LOCAL / f"sc-packets-{role}.json").read_bytes())["scenarios"],
+                     key=lambda name: int(name.split("-")[1]))
+            row = f"| {sc} | tests/qa/sc-{sc[3:]}.qa.ts | "
+            text = text.replace(row + "pass |", row + "product_defect |").replace(
+                "DONE", late.PRODUCT + "| U-1 | GET drafts | 400 instead of 200 |\nDONE")
+        return text
+
+    ctx, groups = _two_groups(workspace, worker)
+    late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
+    assert sorted(calls) == ["qa-g1", "qa-g2", "qa-g2"]
+    repairs = [row for row in early.events(ctx) if row["type"] == "QaRepairStarted"]
+    assert [(row["group"], row["feedback"]) for row in repairs] == [(groups[1], {"groups": [2]})]
+
+
 @pytest.mark.parametrize("free, slots", [(3400, 2), (2600, 1)])
 def test_measured_ram_sets_the_slots_and_a_waiting_group_takes_over_a_finished_groups_copy(workspace, free, slots):
     """Owner 2026-11-30: the slots come from what the machine measures: the copy cost (free RAM before and after
@@ -881,9 +908,10 @@ def test_self_check_accepts_a_failing_journey_of_a_product_defect_sc(tmp_path, m
     (tmp_path / SPEC).write_text("journey\n")
     draft = local / "answer-qa-g1.md"
     draft.write_text(answer("product_defect", late.PRODUCT + "| U-2 | GET drafts | 400 instead of 200 |\n"))
+    omit = []
 
     def run(argv, *, cwd, timeout, env):
-        body, code = report(tmp_path, failed=True)
+        body, code = report(tmp_path, failed=True, omit=tuple(omit))
         Path(env["PLAYWRIGHT_JSON_OUTPUT_FILE"]).write_text(json.dumps(body))
         return SimpleNamespace(returncode=code, stdout="", stderr="")
 
@@ -894,6 +922,10 @@ def test_self_check_accepts_a_failing_journey_of_a_product_defect_sc(tmp_path, m
     notes = []
     assert selfcheck.check(tmp_path, "qa-g1", answer=draft, notes=notes) == []
     assert notes and "SC-1 is answered product_defect" in notes[0]
+    # r4 epoch 4 (owner 2026-11-30): a step without its evidence stays an issue, even in a product_defect journey
+    omit.append("response")
+    assert selfcheck.check(tmp_path, "qa-g1", answer=draft) == ["QA6 SC-1: SC-1-T1-S2 lacks response"]
+    omit.clear()
     draft.write_text(answer())  # the same failing run answered `pass` is still an issue
     assert any(line.startswith("QA3 SC-1") for line in selfcheck.check(tmp_path, "qa-g1", answer=draft))
 
@@ -942,7 +974,10 @@ def test_qa_prompt_names_the_gate_rules_and_the_self_check_tool():
     assert f"python {packets.QA_SELF_CHECK} qa-g2 --answer {packets.answer_draft('qa-g2')}" in packet
     assert all(name in packet for name in packets.QA_DENIED_NAMES) and "test.step" in packet
     review = packets.review_packet(["SC-1"], "e.json", "f.json", [SPEC], [])
-    assert packets.REQUIREMENT_FIRST in packet and packets.REQUIREMENT_FIRST in review  # owner 2026-11-30
+    assert packets.REQUIREMENT_FIRST in packet and packets.WEB_END_STATE in packet  # owner 2026-11-30
+    # the reviewer gets its own words: the QA writers' statuses must not read as verdicts (r4 epoch 4)
+    assert packets.REVIEW_REQUIREMENT_FIRST in review and "product_defect" not in review
+    assert all(verdict in review for verdict in packets.QA_VERDICTS)
 
 
 @pytest.mark.parametrize("command,allowed", [
@@ -1104,6 +1139,89 @@ def test_qa_review_table_may_sit_among_other_lines():
     steps = {"SC-1": {"SC-1-T1-S1": "passed"}}
     text = "## Verdicts\n\n" + REVIEW + "| SC-1 | AC-1 | satisfied | SC-1-T1-S1 | |\n\nAll checked.\n"
     assert packets.parse_qa_review(text, {("SC-1", "AC-1")}, steps)[0]["verdict"] == "satisfied"
+
+
+def test_qa_review_errors_name_the_row_and_the_allowed_verdicts():
+    steps, pairs = {"SC-1": {"SC-1-T1-S1": "passed"}}, {("SC-1", "AC-1")}
+    with pytest.raises(ValueError, match=re.escape(
+            "SC-1 AC-1: Verdict 'product_defect' is not allowed; use exactly one of satisfied, not_satisfied, "
+            "weak_evidence")):
+        packets.parse_qa_review(REVIEW + "| SC-1 | AC-1 | product_defect | SC-1-T1-S1 | tags shown |\n", pairs, steps)
+    with pytest.raises(ValueError, match="SC-1 AC-1: a weak_evidence row must state the problem"):
+        packets.parse_qa_review(REVIEW + "| SC-1 | AC-1 | weak_evidence | SC-1-T1-S1 | |\n", pairs, steps)
+
+
+def test_a_qa_reviewer_retry_names_what_was_unreadable(workspace, monkeypatch):
+    """r4 epoch 4 (owner 2026-11-30): reviewers g1 and g2 wrote product_defect; the format-only retry told them nothing,
+    they wrote it again and the run stopped."""
+
+    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+
+    reviews, labels = [], []
+    monkeypatch.setattr(qa, "label_image", lambda path, label: labels.append((path.name, label)) or True)
+
+    def worker(role, root, packet, read_only):
+        if role == "qa":
+            early.WRITE(root, SPEC, "journey\n")
+            return answer()
+        if role == "reviewer-qa":
+            reviews.append(packet)
+            # the reviewer's own self-check is staged for the batch and reads the table like the gate
+            assert (root / packets.QA_SELF_CHECK).is_file()
+            assert f"python {packets.QA_SELF_CHECK} reviewer-qa-g1 --review -" in packet
+            assert selfcheck.check_review(root, "reviewer-qa-g1", review()) == []
+            assert selfcheck.check_review(root, "reviewer-qa-g1", review("product_defect")) == [
+                "review: SC-1 AC-1: Verdict 'product_defect' is not allowed; use exactly one of satisfied, "
+                "not_satisfied, weak_evidence"]
+            return review("product_defect") if len(reviews) == 1 else review()
+        return None
+
+    ctx = synthetic_context(workspace, worker)
+    late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
+    assert len(reviews) == 2 and reviews[1].startswith("Format-only retry")
+    assert "The Harness could not read your answer: SC-1 AC-1: Verdict 'product_defect' is not allowed" in reviews[1]
+    assert not (workspace[2] / packets.QA_SELF_CHECK).exists()  # gone with the batch
+    # the reviewer's copy of each image carries its step (owner 2026-11-30: r4 epoch 4 reviewer g2 mixed up images)
+    assert ("qa-0-initial-SC-1-T1-S1-screenshot.png", "SC-1-T1-S1 | screenshot at the end of the step") in labels
+
+
+def test_label_image_prints_the_step_in_a_bar_above_the_image(tmp_path):
+    image_module = pytest.importorskip("PIL.Image")
+
+    def near(pixel, expected):
+        return all(abs(a - b) <= 8 for a, b in zip(pixel, expected))
+
+    for name, image_format in (("shot.png", "PNG"), ("frame.jpeg", "JPEG")):
+        path = tmp_path / name
+        image_module.new("RGB", (800, 450), (255, 255, 255)).save(path, format=image_format)
+        assert qa.label_image(path, "SC-4-T1-S7 | frame 1 of 8 during the step")
+        with image_module.open(path) as image:
+            pixels = image.convert("RGB")
+            assert image.format == image_format and image.width == 800 and image.height > 450
+            assert near(pixels.getpixel((799, 1)), (24, 24, 24))  # the bar sits above the page
+            assert near(pixels.getpixel((400, image.height - 2)), (255, 255, 255))  # the page itself is untouched
+    bad = tmp_path / "bad.png"
+    bad.write_bytes(b"evidence")
+    assert not qa.label_image(bad, "SC-1-T1-S1 | screenshot") and bad.read_bytes() == b"evidence"
+
+
+def test_reviewer_self_check_reads_the_table_from_standard_input(tmp_path, monkeypatch, capsys):
+    """A QA reviewer's sandbox is read-only: it pipes its table to `self_check.py reviewer-qa-g<n> --review -`."""
+
+    import io
+    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+
+    local = tmp_path / packets.QA_LOCAL
+    local.mkdir(parents=True)
+    (local / packets.review_check_name("reviewer-qa-g2")).write_text(json.dumps(
+        {"pairs": [["SC-1", "AC-1"]], "steps": {"SC-1": {"SC-1-T1-S1": "passed"}}, "exemptions": []}))
+    monkeypatch.chdir(tmp_path)
+    for table, code, said in [(review(), 0, "OK: the Harness gates pass for reviewer-qa-g2\n"),
+                              (review("product_defect"), 1, "Verdict 'product_defect' is not allowed")]:
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(table.encode("utf-8"))))
+        assert selfcheck.main(["reviewer-qa-g2", "--review", "-"]) == code
+        assert said in capsys.readouterr().out
+    assert selfcheck.main(["reviewer-qa-g2"]) == 2  # the table is required
 
 
 def test_an_unreadable_answer_gets_one_free_format_retry(workspace):

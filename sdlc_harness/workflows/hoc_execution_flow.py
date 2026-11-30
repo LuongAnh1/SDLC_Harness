@@ -37,6 +37,7 @@ from .hoc_e2e import SelectedTestRunner, e2e_command, run_selected_tests
 from .hoc_execution_report import execution_metrics, is_finding_repair_round
 from . import hoc_qa, hoc_resources
 from .hoc_qa_runtime import OUTPUT as QA_OUTPUT, check_sources as check_qa_sources, run_evidence as run_qa_evidence
+from .hoc_qa_runtime import staged_qa_files
 
 _FIX_BUDGET = 2
 _G15_RETURNS = 2  # G15 blocks one turn may get back before it stops the run (owner 2026-11-29)
@@ -893,9 +894,12 @@ class _Execution:
         reply = self._call(actor, role, root, kind, task, read_only=read_only)
         try:
             return reply, parse(reply.completion.content)
-        except ValueError:
+        except ValueError as exc:
+            # The retry names what was unreadable (r4 epoch 4: two QA reviewers, told nothing, repeated the same
+            # verdict and stopped the run), like the QA writers' own retry in `_qa_turn`.
             reply = self._call(
-                actor, role, root, kind, "Format-only retry. Do not change any file.\n\n" + task,
+                actor, role, root, kind,
+                f"Format-only retry. Do not change any file.\nThe Harness could not read your answer: {exc}\n\n" + task,
                 read_only=read_only, format_only=True,
             )
         return reply, parse(reply.completion.content)
@@ -2369,12 +2373,15 @@ class _Execution:
             for test in item["tests"]:
                 for entry in [test, *test["steps"]]:
                     frames = []
-                    for ref in entry.get("frames", ()):
+                    for number, ref in enumerate(entry.get("frames", ()), 1):
                         source = (self.ctx.store.repo_root / ref).resolve()
                         if not source.is_relative_to((self.dir / "qa").resolve()) or not source.is_file():
                             raise _Stopped("Missing QA evidence frame")
                         dest = self._qa_local(f"{folder}/{source.parent.name}-{source.name}")
                         dest.write_bytes(source.read_bytes())
+                        # every image carries its step (owner 2026-11-30): the copy is labeled, the evidence is not
+                        hoc_qa.label_image(dest, f"{entry['id']} | frame {number} of {len(entry['frames'])} "
+                                                 "during the step")
                         frames.append(dest.relative_to(self.h).as_posix())
                     if frames:
                         entry["frames"] = frames
@@ -2384,6 +2391,9 @@ class _Execution:
                             raise _Stopped("Missing QA evidence attachment")
                         dest = self._qa_local(f"{folder}/{source.parent.name}-{source.name}")
                         dest.write_bytes(source.read_bytes())
+                        if kind == "screenshot":
+                            hoc_qa.label_image(dest, f"{entry['id']} | " + (
+                                "screenshot at the end of the step" if entry is not test else "failure screenshot"))
                         entry["attachments"][kind] = dest.relative_to(self.h).as_posix()
         return view
 
@@ -2410,15 +2420,17 @@ class _Execution:
                 if evidence["scenarios"][sc]["choice"]["status"] == "not_observable"
                 and set(all_packets[sc]["required"][ac]) <= set(evidence["scenarios"][sc]["choice"]["exempt"])
             }
+            role, steps = f"reviewer-qa-g{number}" if number else "reviewer-qa", hoc_qa.review_steps(evidence, group)
+            # what the reviewer's self-check reads its table against: exactly what the parse below uses
+            self._qa_snapshot(qa_packets.review_check_name(role),
+                              {"pairs": sorted(pairs), "steps": steps, "exemptions": sorted(exemptions)})
             packet = qa_packets.review_packet(group, reading, facts,
                                               [evidence["scenarios"][sc]["choice"]["spec"] for sc in group
-                                               if evidence["scenarios"][sc]["choice"]["spec"]], tests)
+                                               if evidence["scenarios"][sc]["choice"]["spec"]], tests, role=role)
             head = git._clean_head(self.h)
             _, verdicts = self._formatted(
-                self.actors["integration"], f"reviewer-qa-g{number}" if number else "reviewer-qa", self.h,
-                "qa_review", packet,
-                lambda answer: qa_packets.parse_qa_review(answer, pairs, hoc_qa.review_steps(evidence, group), exemptions),
-                read_only=True,
+                self.actors["integration"], role, self.h, "qa_review", packet,
+                lambda answer: qa_packets.parse_qa_review(answer, pairs, steps, exemptions), read_only=True,
             )
             if git._clean_head(self.h) != head:
                 raise _Stopped("The read-only QA reviewer changed H")
@@ -2441,6 +2453,7 @@ class _Execution:
             )
         self._qa_clean_after_batch()
         choices, product, reviews = {}, [], {}
+        asked = {index for index, turn in enumerate(turns) if turn["product_fixes"]}  # groups that asked for fixes
         for turn in turns:
             choices.update(turn["results"])
             product.extend(turn["product_fixes"])
@@ -2449,9 +2462,12 @@ class _Execution:
             observed, evidence = self._qa_evidence(step, all_packets, choices)
             feedback, trigger = {}, observed["version"]
             if evidence["issues"] or product:
+                # Only groups with an issue or a Product fixes row repair; the fixes are routed after the round and the
+                # next evidence run covers every SC (owner 2026-11-30: r4 epoch 4 would have rerun four green groups).
                 affected = {row["sc"] for row in evidence["issues"] if row.get("sc")}
                 affected.update(sc for sc, row in choices.items() if row["status"] == "product_defect")
-                if product or any(not row.get("sc") for row in evidence["issues"]):
+                affected.update(sc for index in (asked if product else ()) for sc in groups[index])
+                if any(not row.get("sc") for row in evidence["issues"]):
                     affected.update(all_packets)
                 for index in sorted({index_of[sc] for sc in affected}):
                     group = groups[index]
@@ -2463,10 +2479,12 @@ class _Execution:
                 # Review every group not yet satisfied at once, then repair all of them in one round (r4 SQ:
                 # reviewing and repairing one group at a time cost about 30 minutes per group and round).
                 pending = [index for index in range(len(groups)) if index not in reviews]
-                rows = self._run_jobs(
-                    [(self._qa_review, (step, groups[index], all_packets, evidence, index + 1)) for index in pending],
-                    len(pending) if width > 1 else 1,
-                )
+                with staged_qa_files(self.h, tool_only=True):  # the reviewers' self-check (owner 2026-11-30)
+                    rows = self._run_jobs(
+                        [(self._qa_review, (step, groups[index], all_packets, evidence, index + 1))
+                         for index in pending],
+                        len(pending) if width > 1 else 1,
+                    )
                 for index, row in zip(pending, rows):
                     bad = [verdict for verdict in row["verdicts"] if verdict["verdict"] != "satisfied"]
                     if bad:

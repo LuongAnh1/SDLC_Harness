@@ -140,16 +140,18 @@ def readonly_role(root, admin):
 
 
 @contextmanager
-def staged_qa_files(root):
-    """The Harness's QA fixture, config and self-check tool inside H for the session (never committed)."""
+def staged_qa_files(root, *, tool_only=False):
+    """The Harness's QA fixture, config and self-check tool inside H for the session (never committed); `tool_only`
+    stages just the self-check, for a QA review batch (owner 2026-11-30)."""
 
     local = root / QA_LOCAL
     fixture = Path(__file__).with_name("hoc_qa_fixture.ts.txt").read_text(encoding="utf-8")
     from .hoc_qa_selfcheck import launcher  # imports this module
 
     tool = launcher(Path(__file__).resolve().parents[2], sys.executable)
-    staged = {local / "harness.ts": fixture, root / QA_CONFIG: _CONFIG, root / QA_SELF_CHECK: tool,
-              root / QA_BROWSER_SLOT: _BROWSER_SLOT}
+    staged = {root / QA_SELF_CHECK: tool} if tool_only else {
+        local / "harness.ts": fixture, root / QA_CONFIG: _CONFIG, root / QA_SELF_CHECK: tool,
+        root / QA_BROWSER_SLOT: _BROWSER_SLOT}
     written = []
     try:
         if local.resolve() != local:
@@ -181,8 +183,10 @@ def isolated_env(env):
 @contextmanager
 def qa_session(root, *, store, run_id, verification_policy):
     argv = seed_argv(verification_policy, run_id=run_id) if verification_policy is not None else None
+    # fresh_database: QA sessions and evidence runs see migrations, the seed and their own journeys only (2026-11-30)
     with integration_e2e_session(root, store=store, run_id=run_id, verification_policy=verification_policy,
-                                 artifact_prefix="hoc_qa") as env, readonly_role(root, env["DATABASE_URL"]) as readonly, \
+                                 artifact_prefix="hoc_qa", fresh_database=True) as env, \
+            readonly_role(root, env["DATABASE_URL"]) as readonly, \
             staged_qa_files(root), control_server(root, env["DATABASE_URL"], env=env, argv=argv) as control:
         yield {**isolated_env(env), "SDLC_E2E_CONFIG": QA_CONFIG, "DATABASE_URL": readonly,
                "SDLC_QA_DATABASE_URL": readonly, **control}

@@ -68,6 +68,36 @@ def test_session_prepares_boots_the_repository_servers_and_cleans_up(session):
     assert e2e.e2e_command().endswith("playwright test <spec files> --config " + e2e.AGENT_CONFIG)
 
 
+def test_a_fresh_database_session_recreates_the_run_database_before_migrations(session, monkeypatch):
+    """Owner 2026-11-30 (r4 epoch 4): QA sessions and evidence runs start from migrations and the seed alone; S4's
+    sessions keep the database as it is."""
+
+    from sdlc_harness.workflows import hoc_qa_copies
+
+    store, root, seen, _ = session
+    recreated = []
+    monkeypatch.setattr(hoc_qa_copies, "recreate_database",
+                        lambda where, admin: recreated.append((where, admin, list(seen["stages"]))))
+    with e2e.integration_e2e_session(root, store=store, run_id=RUN, verification_policy=POLICY, fresh_database=True):
+        pass
+    assert len(recreated) == 1 and recreated[0][0] == root and recreated[0][1].startswith("postgresql://")
+    assert recreated[0][2] == [("database_ready",)]  # the server is up, nothing migrated yet
+    assert seen["stages"] == [("database_ready",), ("database_ready", "migrate_and_seed", "frontend_build")]
+
+
+def test_recreate_database_drops_and_creates_the_run_database_from_the_maintenance_database(tmp_path, monkeypatch):
+    from sdlc_harness.workflows import hoc_qa_copies
+
+    calls = []
+    monkeypatch.setattr(hoc_qa_copies, "_run_bounded",
+                        lambda argv, **kwargs: calls.append((argv, kwargs["env"]["DATABASE_URL"]))
+                        or SimpleNamespace(returncode=0, stderr=""))
+    hoc_qa_copies.recreate_database(tmp_path, "postgresql://postgres:postgres@127.0.0.1:50233/sdlc_app")
+    (argv, url), = calls
+    assert argv[-3:] == ["fresh", "postgres", "sdlc_app"] and url.endswith(":50233/postgres")
+    assert 'if (action === "fresh") await client.query("CREATE DATABASE " + copy);' in argv[2]
+
+
 @pytest.mark.parametrize(("prepared", "boots", "message"), [
     ("failed", True, "Preparing the database and web build failed"),
     ("passed", False, "The services did not start"),

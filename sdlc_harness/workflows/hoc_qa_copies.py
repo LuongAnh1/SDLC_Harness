@@ -43,6 +43,7 @@ const client = new Client({ connectionString: process.env.DATABASE_URL, connecti
       await client.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()", [template]);
       await client.query("CREATE DATABASE " + copy + " TEMPLATE " + template);
     }
+    if (action === "fresh") await client.query("CREATE DATABASE " + copy);
   } finally {
     await client.end();
   }
@@ -107,6 +108,14 @@ def _database(root: Path, admin: str, action: str, template: str, copy: str) -> 
         raise _failure(f"Could not {action} database {copy}: {(result.stderr or '')[-400:]}")
 
 
+def recreate_database(root: Path, admin: str) -> None:
+    """Drop the database `admin` names and create it again, empty, for migrations and the seed to fill (owner
+    2026-11-30: every QA batch and evidence run starts from them alone; in r4 epoch 4 reviewer g1 read earlier epochs'
+    published `qa-draft-only-tag-*` rows as draft-only tags)."""
+
+    _database(root, admin, "fresh", "postgres", urlsplit(admin).path.lstrip("/"))
+
+
 class Copies(dict):
     """{name: copy} of one session; `add(name)` starts one more inside it, which the session also stops and drops
     (owner 2026-11-30: copies grow while groups wait and RAM frees up). One caller adds at a time."""
@@ -129,18 +138,22 @@ def app_copies(root: Path, roles: list[str], *, store, run_id: str, verification
     spec: ParallelServicesSpec | None = parallel_services_spec(verification_policy.project_profile_id)
     if spec is None:
         raise _failure(f"Profile {verification_policy.project_profile_id} has no parallel services recipe")
-    prepared = VerificationRunner().run_harness_stages(
-        target_path=root, run_id=run_id, verification_policy=verification_policy, stage_ids=_PREPARATION,
-    )
-    if prepared.status != "passed":
-        raise _failure(f"Preparing the run database failed: {prepared.reason}")
     e2e = next(item for item in resolve_verification_stage_specs(verification_policy, run_id=run_id)
                if item.stage_id == "browser_e2e")
     scoped = {**dict(e2e.fixed_env), **_run_scoped_env(run_id)}
+    admin = scoped["DATABASE_URL"]
+    runner = VerificationRunner()
+    for stages in (_PREPARATION[:1], _PREPARATION[1:]):  # the database server up, then migrations and seed
+        prepared = runner.run_harness_stages(
+            target_path=root, run_id=run_id, verification_policy=verification_policy, stage_ids=stages,
+        )
+        if prepared.status != "passed":
+            raise _failure(f"Preparing the run database failed: {prepared.reason}")
+        if stages == _PREPARATION[:1]:
+            recreate_database(root, admin)  # the copies start from migrations and seed alone (owner 2026-11-30)
     browsers = sandbox_browsers(store.runtime_root)
     if browsers is not None:
         scoped["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers)
-    admin = scoped["DATABASE_URL"]
     template = urlsplit(admin).path.lstrip("/")
     used: set[int] = set()
     with ExitStack() as stack:
