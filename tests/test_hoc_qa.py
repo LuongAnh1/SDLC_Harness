@@ -201,20 +201,20 @@ def test_parallel_sq_runs_groups_at_once_and_commits_each_group_alone(workspace)
         assert sorted(changed) == sorted(f"tests/qa/sc-{sc[3:]}.qa.ts" for sc in group)
 
 
-def _two_groups(workspace, worker, **extra):
-    """Four SCs in two QA groups that run in parallel, with a passing evidence report for every SC."""
+def _two_groups(workspace, worker, *, scs=4, **extra):
+    """`scs` SCs (four: two QA groups) that run in parallel, with a passing evidence report for every SC."""
 
-    scs = ["SC-1", "SC-2", "SC-3", "SC-4"]
+    count, scs = scs, [f"SC-{n}" for n in range(1, scs + 1)]
     requirement = {
         "uc_clauses": [{"id": f"UC-{n}", "scenario": sc, "kind": "main_step", "quote": f"Step {n}"}
                        for n, sc in enumerate(scs, 1)],
         "acceptance_criteria": [{"id": f"AC-{n}", "covers": [f"UC-{n}"], "text": f"Outcome {n}", "web": "page",
-                                 "api": "200"} for n in range(1, 5)],
+                                 "api": "200"} for n in range(1, count + 1)],
     }
-    design = {"units": [{"id": f"U-{n}", "kind": "endpoint", "files": [f"src/u{n}.ts"]} for n in range(1, 5)],
+    design = {"units": [{"id": f"U-{n}", "kind": "endpoint", "files": [f"src/u{n}.ts"]} for n in range(1, count + 1)],
               "scenario_paths": [{"scenario": sc, "units": [f"U-{n}"], "acs": [f"AC-{n}"]} for n, sc in enumerate(scs, 1)],
               "endpoint_branches": [{"endpoint": f"GET /x{n}", "scenarios": [sc]} for n, sc in enumerate(scs, 1)]}
-    markdown = "\n\n".join(f"### U-{n} Endpoint\n- Kind: endpoint" for n in range(1, 5))
+    markdown = "\n\n".join(f"### U-{n} Endpoint\n- Kind: endpoint" for n in range(1, count + 1))
     markdown += "\n\n## Scenario paths\n" + "\n".join(f"| {sc} | U-{n} | AC-{n} |" for n, sc in enumerate(scs, 1))
 
     def runner(root, **_):
@@ -224,9 +224,10 @@ def _two_groups(workspace, worker, **extra):
                   "tests": [json.loads(json.dumps(spec["tests"][0]).replace("AC-1", f"AC-{sc[3:]}"))]} for sc in scs]
         return {**body, "suites": [{"specs": specs}]}, 0
 
-    ctx = replace(late.make_context(workspace, override=worker), qa_enabled=True, qa_parallel=2,
+    ctx = replace(late.make_context(workspace, override=worker), qa_enabled=True,
                   requirement_trace=requirement, design_trace=design, design_markdown=markdown,
-                  qa_source_checker=lambda _, files: {file: [] for file in files}, qa_runner=runner, **extra)
+                  qa_source_checker=lambda _, files: {file: [] for file in files}, qa_runner=runner,
+                  **{"qa_parallel": 2, **extra})
     return ctx, qa.build_scenarios(requirement, design, markdown)[1]
 
 
@@ -307,9 +308,182 @@ def test_parallel_qa_groups_each_get_their_own_app_copy_env(workspace):
 
     ctx, _ = _two_groups(workspace, worker, qa_group_session=copies)
     late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
-    assert opened == [["qa-g1", "qa-g2"]]  # one batch, one copy per group
+    assert opened == [["qa-c1", "qa-c2"]]  # one batch, one copy per slot
     qa_envs = {role: env for role, env in ctx.worker.envs if base_role(role) == "qa"}
-    assert {role: env["SDLC_QA_COPY"] for role, env in qa_envs.items()} == {"qa-g1": "qa-g1", "qa-g2": "qa-g2"}
+    assert sorted(env["SDLC_QA_COPY"] for env in qa_envs.values()) == ["qa-c1", "qa-c2"]
+
+
+@pytest.mark.parametrize("free, slots", [(3700, 2), (2000, 1)])
+def test_free_ram_sets_the_slots_and_a_waiting_group_takes_over_a_finished_groups_copy(workspace, free, slots):
+    """Owner 2026-11-30: slots = min(groups, SDLC_HOC_QA_PARALLEL, (free RAM - reserve) / RAM per group), copies are
+    built only for the slots, and a group that waits for a slot takes over the copy of the group that finished."""
+
+    import threading
+    import time
+
+    opened, running, peak = [], set(), [0]
+    lock, third = threading.Lock(), threading.Event()
+
+    @contextmanager
+    def copies(root, roles):
+        opened.append(list(roles))
+        yield {role: {"SDLC_QA_COPY": role} for role in roles}
+
+    def worker(role, root, packet, read_only):
+        kind = base_role(role)
+        if kind == "reviewer-qa":
+            facts = json.loads((root / packets.QA_LOCAL / f"review-scenarios-{role.rsplit('-', 1)[1]}.json").read_bytes())
+            return REVIEW + "".join(f"| {sc} | AC-{sc[3:]} | satisfied | {sc}-T1-S1 | |\n" for sc in facts)
+        if kind != "qa":
+            return None
+        with lock:
+            running.add(role)
+            peak[0] = max(peak[0], len(running))
+        if role == "qa-g3":
+            third.set()
+        if role == "qa-g1" and slots > 1:
+            assert third.wait(10)  # g1 holds its copy until g3 runs, so g3 must take over g2's
+        time.sleep(0.05)
+        with lock:
+            running.discard(role)
+        return _journeys(root, f"sc-packets-{role}.json", RESULT)
+
+    ctx, groups = _two_groups(workspace, worker, scs=7, qa_parallel=3, qa_group_session=copies, qa_group_mb=1000,
+                              ram_reserve_percent=15, ram_floor_percent=4, memory_total=lambda: 10000,
+                              memory_probe=lambda: free, memory_interval=0.05)
+    assert len(groups) == 3
+    late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
+    rows = early.events(ctx)
+    decided = [row for row in rows if row["type"] == "QaSlots"]
+    assert [(row["groups"], row["free_mb"], row["reserve_mb"], row["slots"]) for row in decided] == [(3, free, 1500, slots)]
+    assert peak[0] == slots
+    envs = {role: env for role, env in ctx.worker.envs if base_role(role) == "qa"}
+    if slots == 1:  # one slot still gets a copy (copies are made only while the main DB has no connection)
+        assert opened == [["qa-c1"]] and {env["SDLC_QA_COPY"] for env in envs.values()} == {"qa-c1"}
+    else:
+        assert opened == [["qa-c1", "qa-c2"]]
+        assert envs["qa-g1"]["SDLC_QA_COPY"] != envs["qa-g2"]["SDLC_QA_COPY"] == envs["qa-g3"]["SDLC_QA_COPY"]
+    assert [row["status"] for row in rows if row["type"] == "QaTurnChecked"] == ["accepted"] * 3
+
+
+def test_copies_grow_one_at_a_time_while_groups_wait_and_ram_frees_up(workspace):
+    """Owner 2026-11-30: a batch starts with what free RAM holds (here 1 slot); while groups wait, each time free RAM
+    has held one more group above the reserve for 6 samples (30 s) one more copy starts, up to the cap."""
+
+    import threading
+    from sdlc_harness.workflows.hoc_qa_copies import Copies
+
+    memory, built, together = {"free": 2600}, [], threading.Barrier(3, timeout=20)
+
+    @contextmanager
+    def copies(root, names):
+        envs = Copies(lambda name: built.append(name) or {"SDLC_QA_COPY": name})
+        for name in names:
+            envs.add(name)
+        yield envs
+
+    def worker(role, root, packet, read_only):
+        kind = base_role(role)
+        if kind == "reviewer-qa":
+            facts = json.loads((root / packets.QA_LOCAL / f"review-scenarios-{role.rsplit('-', 1)[1]}.json").read_bytes())
+            return REVIEW + "".join(f"| {sc} | AC-{sc[3:]} | satisfied | {sc}-T1-S1 | |\n" for sc in facts)
+        if kind != "qa":
+            return None
+        memory["free"] = 9000  # RAM frees up once the first group runs
+        together.wait()  # the three groups can only meet if two copies were added
+        return _journeys(root, f"sc-packets-{role}.json", RESULT)
+
+    ctx, groups = _two_groups(workspace, worker, scs=7, qa_parallel=3, qa_group_session=copies, qa_group_mb=1000,
+                              ram_reserve_percent=15, ram_floor_percent=4, memory_total=lambda: 10000,
+                              memory_probe=lambda: memory["free"], memory_interval=0.05)
+    late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
+    rows = early.events(ctx)
+    assert [(row["reason"], row.get("copy"), row["slots"]) for row in rows if row["type"] == "QaSlots"] == [
+        ("start", None, 1), ("grow", "qa-c2", 2), ("grow", "qa-c3", 3)]
+    assert built == ["qa-c1", "qa-c2", "qa-c3"]
+    envs = {role: env for role, env in ctx.worker.envs if base_role(role) == "qa"}
+    assert sorted(env["SDLC_QA_COPY"] for env in envs.values()) == ["qa-c1", "qa-c2", "qa-c3"]
+
+
+def _paused_once(memory, recovered):
+    """A QA worker whose qa-g1 turn drives free RAM under the floor, waits for the guard to pause it, then sets
+    free RAM to `recovered` (None: it never comes back)."""
+
+    import time
+
+    calls = {}
+
+    def worker(role, root, packet, read_only):
+        kind = base_role(role)
+        if kind == "reviewer-qa":
+            facts = json.loads((root / packets.QA_LOCAL / f"review-scenarios-{role.rsplit('-', 1)[1]}.json").read_bytes())
+            return REVIEW + "".join(f"| {sc} | AC-{sc[3:]} | satisfied | {sc}-T1-S1 | |\n" for sc in facts)
+        if kind != "qa":
+            return None
+        calls[role] = calls.get(role, 0) + 1
+        if role == "qa-g1" and calls[role] == 1:
+            cancel, _ = worker.ctx.worker.machine[role]
+            memory["free"] = 100  # below the 400 MB floor
+            deadline = time.monotonic() + 10
+            while not cancel.is_set() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert cancel.is_set(), "the guard did not pause the only running group"
+            if recovered is not None:
+                memory["free"] = recovered
+            raise HarnessError("hoc_turn_paused", "paused")
+        return _journeys(root, f"sc-packets-{role}.json", RESULT)
+
+    return worker
+
+
+def test_the_only_running_group_is_paused_too_and_resumes_once_ram_is_steady(workspace):
+    """Owner 2026-11-30: a sequential batch is watched too; the only running group is paused under the floor and
+    resumes in its session once free RAM held the resume level (here the reserve) for 3 samples."""
+
+    memory = {"free": 9000}
+    worker = _paused_once(memory, 9000)
+    ctx, _ = _two_groups(workspace, worker, qa_parallel=1, ram_reserve_percent=15, ram_floor_percent=4,
+                         memory_total=lambda: 10000, memory_probe=lambda: memory["free"], memory_interval=0.05)
+    worker.ctx = ctx
+    late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
+    rows = early.events(ctx)
+    paused = [row for row in rows if row["type"] == "QaPaused"]
+    assert [(row["role"], row["resume_mb"]) for row in paused] == [("qa-g1", 1500)] and paused[0]["waited_seconds"] > 0
+    notes = [note for role, note in ctx.worker.continuations if role == "qa-g1" and note]
+    assert notes and notes[-1].startswith("The Harness paused your previous turn")
+    assert [row["status"] for row in rows if row["type"] == "QaTurnChecked"] == ["accepted", "accepted"]
+
+
+def test_a_paused_turn_stops_the_run_when_free_ram_never_comes_back(workspace, monkeypatch):
+    """Owner 2026-11-30: a paused turn waits at most `_MEMORY_WAIT_SAMPLES` samples (30 min), then the run stops for
+    the owner (resume-execution once RAM is free) instead of running on a machine without memory."""
+
+    monkeypatch.setattr(flow, "_MEMORY_WAIT_SAMPLES", 10)
+    memory = {"free": 9000}
+    worker = _paused_once(memory, None)
+    ctx, _ = _two_groups(workspace, worker, qa_parallel=1, ram_reserve_percent=15, ram_floor_percent=4,
+                         memory_total=lambda: 10000, memory_probe=lambda: memory["free"], memory_interval=0.05)
+    worker.ctx = ctx
+    late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done")
+    result = flow.run_hoc_execution(ctx)
+    assert result.status == "stopped" and "qa-g1 was paused for memory" in result.reason
+    assert [row["waited_seconds"] for row in early.events(ctx) if row["type"] == "QaPaused"] == [None]
+
+
+def test_memory_guard_grants_one_claim_per_window_of_steady_samples():
+    from sdlc_harness.workflows import hoc_resources
+
+    values = iter([5000] * 6 + [100, 5000, 5000])
+    guard = hoc_resources.MemoryGuard(reserve_mb=1000, floor_mb=200, probe=lambda: next(values))
+    for _ in range(3):
+        guard.sample()
+    assert guard.claim(4000, 3) and not guard.claim(4000, 3)  # one claim per window
+    for _ in range(3):
+        guard.sample()
+    assert not guard.claim(6000, 3) and guard.claim(4000, 3)
+    for _ in range(3):
+        guard.sample()
+    assert not guard.claim(4000, 3)  # the window holds a sample under the level
 
 
 def test_app_copy_ports_skip_used_ones_and_stay_per_run():
@@ -331,10 +505,16 @@ def test_qa_group_session_gives_each_copy_its_own_read_only_role(tmp_path, monke
 
     @contextmanager
     def app_copies(root, roles, **_):
-        yield {role: {"env": {"POSTGRES_PASSWORD": "secret", "PLAYWRIGHT_BROWSERS_PATH": "b"},
-                      "admin_url": f"postgresql://admin:secret@127.0.0.1:5444/run_{role.replace('-', '_')}",
-                      "api_url": f"http://127.0.0.1:{41000 + n}", "web_url": f"http://127.0.0.1:{42000 + n}"}
-               for n, role in enumerate(roles)}
+        def build(role):
+            n = len(copies)
+            return {"env": {"POSTGRES_PASSWORD": "secret", "PLAYWRIGHT_BROWSERS_PATH": "b"},
+                    "admin_url": f"postgresql://admin:secret@127.0.0.1:5444/run_{role.replace('-', '_')}",
+                    "api_url": f"http://127.0.0.1:{41000 + n}", "web_url": f"http://127.0.0.1:{42000 + n}"}
+
+        copies = copies_module.Copies(build)
+        for role in roles:
+            copies.add(role)
+        yield copies
 
     def command(argv, **kwargs):
         calls.append((argv[-3], kwargs["env"]["DATABASE_URL"].rsplit("/", 1)[1]))
@@ -351,7 +531,10 @@ def test_qa_group_session_gives_each_copy_its_own_read_only_role(tmp_path, monke
         assert all(env["DATABASE_URL"].startswith("postgresql://sdlc_qa_") and env["POSTGRES_PASSWORD"] == ""
                    for env in envs.values())
         assert envs["qa-g1"]["DATABASE_URL"].endswith("/run_qa_g1") and envs["qa-g2"]["DATABASE_URL"].endswith("/run_qa_g2")
-    assert calls == [("create", "run_qa_g1"), ("create", "run_qa_g2"), ("drop", "run_qa_g2"), ("drop", "run_qa_g1")]
+        added = envs.add("qa-g3")  # a copy added later gets its read-only role and control server too
+        assert added["DATABASE_URL"].endswith("/run_qa_g3") and added["SDLC_QA_API_URL"] == "http://127.0.0.1:41002"
+    assert calls == [("create", "run_qa_g1"), ("create", "run_qa_g2"), ("create", "run_qa_g3"),
+                     ("drop", "run_qa_g3"), ("drop", "run_qa_g2"), ("drop", "run_qa_g1")]
     assert not (tmp_path / packets.QA_CONFIG).exists()
 
 

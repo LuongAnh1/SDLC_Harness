@@ -167,21 +167,26 @@ def qa_session(root, *, store, run_id, verification_policy):
 
 @contextmanager
 def qa_group_session(root, roles, *, store, run_id, verification_policy):
-    """One app copy per parallel QA role (owner 2026-11-29): its own database copy, API and web build, so a group's
-    writes and the counts it checks never meet another group's. Yields {role: env}."""
+    """One app copy per parallel QA slot (owner 2026-11-29): its own database copy, API and web build, so a group's
+    writes and the counts it checks never meet another group's. Yields Copies {name: env}; `add(name)` starts one
+    more copy with its read-only role and control server (2026-11-30)."""
 
-    from .hoc_qa_copies import app_copies  # imports this module
+    from .hoc_qa_copies import Copies, app_copies  # imports this module
 
     argv = seed_argv(verification_policy, run_id=run_id) if verification_policy is not None else None
     with app_copies(root, roles, store=store, run_id=run_id, verification_policy=verification_policy) as copies, \
             staged_qa_files(root), ExitStack() as roles_stack:
-        envs = {}
-        for role, copy in copies.items():
+        def env_for(name):
+            copy = copies[name] if name in copies else copies.add(name)
             readonly = roles_stack.enter_context(readonly_role(root, copy["admin_url"]))
             control = roles_stack.enter_context(control_server(root, copy["admin_url"], env=copy["env"], argv=argv))
-            envs[role] = {**isolated_env(copy["env"]), "SDLC_E2E_CONFIG": QA_CONFIG, "DATABASE_URL": readonly,
-                          "SDLC_QA_DATABASE_URL": readonly, "SDLC_QA_API_URL": copy["api_url"],
-                          "SDLC_QA_WEB_URL": copy["web_url"], **control}
+            return {**isolated_env(copy["env"]), "SDLC_E2E_CONFIG": QA_CONFIG, "DATABASE_URL": readonly,
+                    "SDLC_QA_DATABASE_URL": readonly, "SDLC_QA_API_URL": copy["api_url"],
+                    "SDLC_QA_WEB_URL": copy["web_url"], **control}
+
+        envs = Copies(env_for)
+        for name in list(copies):
+            envs.add(name)
         yield envs
 
 

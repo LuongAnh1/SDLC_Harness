@@ -107,9 +107,24 @@ def _database(root: Path, admin: str, action: str, template: str, copy: str) -> 
         raise _failure(f"Could not {action} database {copy}: {(result.stderr or '')[-400:]}")
 
 
+class Copies(dict):
+    """{name: copy} of one session; `add(name)` starts one more inside it, which the session also stops and drops
+    (owner 2026-11-30: copies grow while groups wait and RAM frees up). One caller adds at a time."""
+
+    def __init__(self, build):
+        super().__init__()
+        self._build = build
+
+    def add(self, name):
+        self[name] = self._build(name)
+        return self[name]
+
+
 @contextmanager
 def app_copies(root: Path, roles: list[str], *, store, run_id: str, verification_policy):
-    """Yield {role: {"env", "admin_url", "api_url", "web_url"}} while one app copy per role runs."""
+    """Yield Copies {role: {"env", "admin_url", "api_url", "web_url"}} while one app copy per role runs; `add` starts
+    another. A copy is made from the run's database, which must have no other connection then (the copy SQL ends
+    them), so no service may run on the main database during the session."""
 
     spec: ParallelServicesSpec | None = parallel_services_spec(verification_policy.project_profile_id)
     if spec is None:
@@ -127,15 +142,15 @@ def app_copies(root: Path, roles: list[str], *, store, run_id: str, verification
         scoped["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers)
     admin = scoped["DATABASE_URL"]
     template = urlsplit(admin).path.lstrip("/")
-    ports = iter(pick_ports(run_id, 2 * len(roles)))
+    used: set[int] = set()
     with ExitStack() as stack:
-        copies = {}
-        for role in roles:
+        def build(role):
             name = f"{template}_{role.replace('-', '_')}"
             _database(root, admin, "copy", template, name)
             stack.callback(_database, root, admin, "drop", template, name)
             copy_admin = urlunsplit(urlsplit(admin)._replace(path=f"/{name}"))
-            api_port, web_port = next(ports), next(ports)
+            api_port, web_port = pick_ports(run_id, 2, free=lambda port: port not in used and _port_free(port))
+            used.update((api_port, web_port))
             api_url, web_url = f"http://127.0.0.1:{api_port}", f"http://127.0.0.1:{web_port}"
             out_dir = root / "test-results" / f"hoc-qa-web-{role}"
             stack.callback(shutil.rmtree, out_dir, True)
@@ -159,8 +174,12 @@ def app_copies(root: Path, roles: list[str], *, store, run_id: str, verification
                                            env={**os.environ, **scoped, **extra})
                 stack.callback(_stop, process)
                 _wait_up(url, process, log)
-            copies[role] = {"env": {**scoped, "SDLC_QA_COPY": name}, "admin_url": copy_admin,
-                            "api_url": api_url, "web_url": web_url}
+            return {"env": {**scoped, "SDLC_QA_COPY": name}, "admin_url": copy_admin, "api_url": api_url,
+                    "web_url": web_url}
+
+        copies = Copies(build)
+        for role in roles:
+            copies.add(role)
         yield copies
 
 

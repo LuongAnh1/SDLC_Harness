@@ -3,6 +3,7 @@ machine; r4's 5-slot SQ ran with ~2.5 GB of 15.7 GB RAM free). Standard library 
 
 from __future__ import annotations
 
+from collections import deque
 import ctypes
 import os
 import threading
@@ -84,7 +85,8 @@ class MemoryGuard:
 
     soft: free RAM is below the reserve (start nothing new, hold back new browser runs);
     hard: free RAM stayed below the floor for `hold` samples in a row; `on_hard` runs (from the sampler thread) at
-    most once per `cooldown` seconds, so one pause can free memory before the next is considered.
+    most once per `cooldown` seconds, so one pause can free memory before the next is considered;
+    steady: `claim` grants one load increase (a paused turn resuming, one more app copy) per run of samples at a level.
     """
 
     def __init__(self, *, reserve_mb: int, floor_mb: int, interval: float = 5.0, hold: int = 3, cooldown: float = 60.0,
@@ -97,6 +99,9 @@ class MemoryGuard:
         self.samples = self.soft_samples = self.hard_calls = 0
         self._below = 0
         self._last_hard: float | None = None
+        self._history: deque[tuple[int, int]] = deque(maxlen=64)  # (sample number, free MB)
+        self._claimed = 0  # the last sample a claim used
+        self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -109,7 +114,9 @@ class MemoryGuard:
         if value is None:
             return
         self.free_mb = value
-        self.samples += 1
+        with self._lock:
+            self.samples += 1
+            self._history.append((self.samples, value))
         self.min_free_mb = value if self.min_free_mb is None else min(self.min_free_mb, value)
         self.soft_samples += int(self.soft)
         self._below = self._below + 1 if value < self.floor_mb else 0
@@ -123,11 +130,35 @@ class MemoryGuard:
         while not self._stop.wait(self.interval):
             self.sample()
 
-    def wait_until_ok(self, alone, *, limit: float = 1800.0, sleep=time.sleep) -> float:
-        """Wait while the reserve is broken and another turn still runs (one turn always may run); seconds waited."""
+    def claim(self, level: int, samples: int) -> bool:
+        """True when the last `samples` samples were all at least `level` MB and no earlier claim used any of them;
+        so one paused turn resumes, or one app copy is added, per window (owner 2026-11-30: wait for stable RAM)."""
+
+        with self._lock:
+            recent = list(self._history)[-samples:]
+            if len(recent) < samples or recent[0][0] <= self._claimed or any(value < level for _, value in recent):
+                return False
+            self._claimed = recent[-1][0]
+            return True
+
+    def wait_steady(self, level, *, limit: float, sleep=time.sleep) -> float | None:
+        """Wait for a claim at `level()` MB over `hold` samples (the sampler thread measures); the seconds waited, or
+        None when `limit` seconds passed first."""
 
         waited = 0.0
-        while self.soft and not alone() and waited < limit:
+        while not self.claim(level(), self.hold):
+            if waited >= limit:
+                return None
+            sleep(self.interval)
+            waited += self.interval
+        return waited
+
+    def wait_until_ok(self, alone, *, limit: float = 1800.0, sleep=time.sleep, held=lambda: False) -> float:
+        """Wait while the reserve is broken and another turn still runs (one turn always may run), and while
+        `held()` (a paused turn still waits for memory); the seconds waited."""
+
+        waited = 0.0
+        while (held() or (self.soft and not alone())) and waited < limit:
             sleep(self.interval)
             waited += self.interval
             self.sample()

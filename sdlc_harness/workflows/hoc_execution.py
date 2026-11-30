@@ -62,6 +62,7 @@ class HocExecutionWorkflow:
             "ram_reserve_percent": self.settings.hoc_ram_reserve_percent,
             "ram_floor_percent": self.settings.hoc_ram_floor_percent,
             "qa_copies": self.settings.hoc_qa_copies,
+            "qa_group_mb": self.settings.hoc_qa_group_mb,
         }
         if config["worker"] == "opencode":
             raise HarnessError("hoc_worker_unavailable", "The H-OC execution worker opencode is unavailable.", run_id=run_id)
@@ -439,6 +440,7 @@ class HocExecutionWorkflow:
             qa_parallel=int(config.get("qa_parallel", self.settings.hoc_qa_parallel)),
             ram_reserve_percent=int(config.get("ram_reserve_percent", self.settings.hoc_ram_reserve_percent)),
             ram_floor_percent=int(config.get("ram_floor_percent", self.settings.hoc_ram_floor_percent)),
+            qa_group_mb=int(config.get("qa_group_mb", self.settings.hoc_qa_group_mb)),
             requirement_trace=requirement, design_trace=design,
             qa_session=partial(qa_session, store=self.store, run_id=run_id, verification_policy=policy),
             qa_group_session=partial(qa_group_session, store=self.store, run_id=run_id, verification_policy=policy)
