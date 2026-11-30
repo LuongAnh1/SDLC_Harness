@@ -27,18 +27,22 @@ if (!api?.url) throw new Error("The pinned Playwright config must name the API h
 process.env.SDLC_QA_API_URL ||= new URL(api.url).origin;
 const web = process.env.SDLC_QA_WEB_URL;
 const use = (base) => ({ ...base, ...(web ? { baseURL: web } : {}), trace: "on" });
+// A journey walks several UI, API and DB steps (SC-15 reseeds twice), longer than the repo's e2e specs it would
+// otherwise inherit the timeout of (r4 epoch 4: 30 s cut a journey); a journey may still call test.setTimeout.
+const timeout = 120_000;
 
 export default {
-  ...base, testDir: "../../../tests/qa", testMatch: "**/*.qa.ts",
+  ...base, testDir: "../../../tests/qa", testMatch: "**/*.qa.ts", timeout,
   projects: base.projects?.map(project => ({
     ...project, testDir: "../../../tests/qa", testMatch: "**/*.qa.ts",
-    retries: 0, use: use(project.use),
+    retries: 0, timeout, use: use(project.use),
   })),
   outputDir: "../../../test-results/hoc-qa", webServer: undefined,
   reporter: "line", retries: 0, workers: 1, forbidOnly: true,
   use: use(base.use),
 };
 """
+EVIDENCE_TIMEOUT = 1800  # seconds for every committed journey in one run (15 journeys up to 120 s each in r4)
 _ROLE_SQL = """
 const { Client } = require("pg");
 const [action, role, password] = process.argv.slice(1);
@@ -197,7 +201,7 @@ def run_evidence(root, *, store, run_id, verification_policy):
         argv = [_npx(_failure), "playwright", "test", "--config", QA_CONFIG, "--reporter=json",
                 "--retries=0", "--pass-with-no-tests"]
         try:
-            result = _run_bounded(argv, cwd=str(root), timeout=900,
+            result = _run_bounded(argv, cwd=str(root), timeout=EVIDENCE_TIMEOUT,
                                   env={**os.environ, **env, "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report)})
             return json.loads(report.read_text(encoding="utf-8")), result.returncode
         except (OSError, ValueError) as exc:

@@ -404,8 +404,14 @@ def test_programs_that_reach_what_the_harness_owns_are_blocked(command, rule):
     assert codex.forbidden_command(command) == rule
 
 
+R4_RIGHT_BLOCKS = {  # commands r4's agents ran that G15 blocked, rightly, at run time
+    ("qa-g5", "curl.exe -i http://127.0.0.1:48524/health"): "network",  # epoch 4, 2026-11-30 (SQ plan section 16)
+}
+
+
 def test_g15_replays_every_logged_r4_command_without_a_block():
-    """The 973 commands r4's agents ran on 2026-11-28/29 (incl. the three that stopped runs) are all allowed."""
+    """The commands r4's agents ran (973 on 2026-11-28/29, incl. the three that stopped runs, and every later one) are
+    all allowed, except the ones G15 rightly blocked at run time."""
 
     root = Path(__file__).resolve().parents[1] / ".runtime" / "conduit-uc4-hoc-r4"
     logs = sorted(root.rglob("codex_*_commands.jsonl")) if root.is_dir() else []
@@ -418,7 +424,10 @@ def test_g15_replays_every_logged_r4_command_without_a_block():
         for line in log.read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
             if row["event"] == "item.started":
-                assert codex.forbidden_command(row["command"], e2e_config=config, qa=qa) is None, (role, row["command"])
+                rule = codex.forbidden_command(row["command"], e2e_config=config, qa=qa)
+                known = next((value for (who, text), value in R4_RIGHT_BLOCKS.items()
+                              if who == role and text in row["command"]), None)
+                assert rule == known, (role, row["command"])
 
 
 CONFIG = "docs/sdlc-local/playwright.harness.config.ts"
@@ -496,7 +505,9 @@ def test_turn_env_reaches_the_codex_process_and_allows_its_config(worker, monkey
     fake_turn(monkeypatch, [started(), {"type": "item.started", "item": run}, completed()])
     with pytest.raises(HarnessError, match="browser tests"):
         transport.turn(role="integration", root=root, task="Again", timeout=10)
-    assert envs[-1] is None
+    # rtk needs CLAUDE_CONFIG_DIR inside the elevated sandbox (2026-11-30); an existing value is kept
+    assert "X" not in envs[-1] and envs[-1]["CLAUDE_CONFIG_DIR"] == os.environ.get(
+        "CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))
 
 
 def test_commands_are_logged_and_a_forbidden_start_stops_the_turn(worker, monkeypatch):
