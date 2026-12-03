@@ -28,8 +28,9 @@ import subprocess
 import sys
 
 from ..agents.developer import hoc_qa_packets as packets
+from ..agents.developer import hoc_ux_packets as ux_packets
 from ..verification.runner import _run_bounded
-from . import hoc_qa
+from . import hoc_qa, hoc_ux
 from .hoc_e2e import _npx
 from .hoc_qa_runtime import _failure, check_sources
 
@@ -140,6 +141,26 @@ def check_review(root: Path, role: str, text: str) -> list[str]:
     return []
 
 
+def _check_ux(root: Path, mode: str, text: str) -> list[str]:
+    data = json.loads((root / ux_packets.UX_CHECK).read_text(encoding="utf-8"))
+    try:
+        if mode == "ux_fixes":
+            rows = ux_packets.parse_ux_fixes(text, ax_ids=data["ax_ids"], ux_ids=data["ux_ids"])
+            changed = hoc_ux.working_changes(root, data["round_base"]) if "round_base" in data else _changed(root)
+            issues = ux_packets.check_ux_files(changed, rows, web_package=data["web_package"])
+            return [f"{issue['code']} {issue['file']}: {issue['detail']}" for issue in issues]
+        review = {"pages": data["pages"], "steps_by_page": data["steps"]}
+        if mode == "ux_review":
+            ux_packets.parse_ux_review(text, **review)
+        else:
+            ux_packets.parse_ux_recheck(text, findings=[{"id": ident} for ident in data["ux_ids"]],
+                                      rows=data["rows"], test_files=data["test_files"],
+                                      next_ux_number=data.get("next_ux_number"), **review)
+    except ValueError as exc:
+        return str(exc).splitlines()
+    return []
+
+
 def _run_outcome(item: dict) -> bool:
     """An issue that only says the journey did not pass (failed test, missing passing step). A step without its
     evidence (QA6) is never one (owner 2026-11-30: r4 epoch 4 qa-g5 asserted U-24's 400 in an api step that made no
@@ -151,16 +172,30 @@ def _run_outcome(item: dict) -> bool:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="self_check.py", description="Run the Harness's SQ gates on your group.")
-    parser.add_argument("role", help="your QA role, e.g. qa-g1 or reviewer-qa-g1")
+    parser = argparse.ArgumentParser(prog="self_check.py", description="Run the Harness's SQ or SU gates.")
+    parser.add_argument("role", help="your QA or UX role, e.g. qa-g1 or reviewer-ux")
     parser.add_argument("--answer", type=Path, help="your draft answer (the ## QA result table and DONE)")
     parser.add_argument("--no-run", action="store_true", help="static checks only, do not run the journeys")
     parser.add_argument("--review", help="a QA reviewer's table: a file, or - to read it from standard input")
+    ux_modes = parser.add_mutually_exclusive_group()
+    ux_modes.add_argument("--ux-review", help="initial UX review table, or - for standard input")
+    ux_modes.add_argument("--ux-recheck", help="UX recheck table, or - for standard input")
+    ux_modes.add_argument("--ux-fixes", type=Path, help="the UX fixes draft answer file")
     args = parser.parse_args(argv)
     root = Path.cwd()
     notes: list[str] = []
+    ux_mode = next((mode for mode in ("ux_review", "ux_recheck", "ux_fixes") if getattr(args, mode) is not None), None)
     try:
-        if _REVIEWER.fullmatch(args.role):
+        if ux_mode or args.role in {"ux", "reviewer-ux"}:
+            role = "ux" if ux_mode == "ux_fixes" else "reviewer-ux"
+            if not ux_mode or args.role != role:
+                print("use reviewer-ux --ux-review -, reviewer-ux --ux-recheck -, or ux --ux-fixes <answer file>")
+                return 2
+            source = getattr(args, ux_mode)
+            text = (sys.stdin.buffer.read().decode("utf-8", errors="replace") if source == "-"
+                    else Path(source).read_text(encoding="utf-8"))
+            issues = _check_ux(root, ux_mode, text)
+        elif _REVIEWER.fullmatch(args.role):
             if not args.review:
                 print("pass your table with --review - (standard input) or --review <file>")
                 return 2
@@ -172,7 +207,7 @@ def main(argv: list[str]) -> int:
             issues = check(root, args.role, answer=args.answer, run=not args.no_run, notes=notes)
     except Exception as exc:  # the tool must always tell the agent something readable
         print(f"self-check could not run: {type(exc).__name__}: {exc}")
-        return 2
+        return 1 if ux_mode else 2
     for note in notes:
         print(f"note: {note}")
     if issues:
@@ -180,5 +215,5 @@ def main(argv: list[str]) -> int:
         print("\n".join(f"- {line}" for line in issues))
         return 1
     print("OK: the Harness gates pass for " + args.role
-          + ("" if args.answer or args.review else " (answer table not checked)"))
+          + ("" if args.answer or args.review or ux_mode else " (answer table not checked)"))
     return 0

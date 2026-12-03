@@ -20,7 +20,7 @@ def is_finding_repair_round(event: Mapping[str, object]) -> bool:
     )
 
 
-def execution_metrics(events: Sequence[dict[str, object]]) -> dict[str, object]:
+def execution_metrics(events: Sequence[dict[str, object]], *, ux_epoch: int | None = None) -> dict[str, object]:
     """Summarize stage, turn, commit and repair evidence without reading the worktrees."""
 
     starts, stages, turns, commits = {}, {}, [], {}
@@ -34,6 +34,9 @@ def execution_metrics(events: Sequence[dict[str, object]]) -> dict[str, object]:
     finding_repairs = 0
     qa_counts, qa_verdicts = Counter(), Counter()
     qa_epoch = max((row.get("qa_epoch", 0) for row in events), default=0)
+    ux_turns, ux_tokens, ux_counts = Counter(), Counter(), Counter()
+    if ux_epoch is None:
+        ux_epoch = max((row.get("ux_epoch", 0) for row in events), default=0)
     for event in events:
         kind, agent = event["type"], event["agent_id"]
         sha = event.get("sha")
@@ -51,6 +54,20 @@ def execution_metrics(events: Sequence[dict[str, object]]) -> dict[str, object]:
             elif kind == "QaResources" and event.get("min_free_mb") is not None:
                 low = qa_counts.get("min_free_mb")
                 qa_counts["min_free_mb"] = event["min_free_mb"] if low is None else min(low, event["min_free_mb"])
+        if event.get("stage") == "SU" and event.get("ux_epoch") != ux_epoch:
+            continue
+        if event.get("ux_epoch") == ux_epoch:
+            role = event.get("role")
+            if kind == "TurnMeasured" and role in {"ux", "reviewer-ux"}:
+                ux_turns[role] += 1
+                ux_tokens[role] += (event.get("usage") or {}).get("total_tokens", 0) or 0
+            elif kind in {"UxRoundStarted", "UxRepairStarted"}:
+                ux_counts[kind] += 1
+                ux_counts["repairs"] += event["cost"]
+                if kind == "UxRoundStarted" and event["cost"]:
+                    ux_counts["repair_rounds"] += 1
+            elif kind == "UxTurnChecked" and event["status"] == "rejected":
+                ux_counts["turn_fixes"] += 1
         if kind == "StageStarted":
             starts[event["stage"]] = event
         elif kind == "StageFinished":
@@ -128,6 +145,12 @@ def execution_metrics(events: Sequence[dict[str, object]]) -> dict[str, object]:
         "finding_dispositions": disposition_counts, "finding_tests": tests,
         "flaky_reruns": {**flaky_reruns, "total": sum(flaky_reruns.values())},
         "finding_repair_rounds": finding_repairs,
+        **({"ux": {"epoch": ux_epoch, "stage_seconds": stages["SU"]["duration_seconds"],
+                   "turns": {role: ux_turns[role] for role in ("ux", "reviewer-ux")},
+                   "tokens": {role: ux_tokens[role] for role in ("ux", "reviewer-ux")},
+                   "rounds": ux_counts["UxRoundStarted"], "repairs": ux_counts["repairs"],
+                   "repair_rounds": ux_counts["repair_rounds"], "verification_repairs": ux_counts["UxRepairStarted"],
+                   "turn_fixes": ux_counts["turn_fixes"]}} if "SU" in stages else {}),
         **({"qa": {"epoch": qa_epoch, "stage_seconds": stages["SQ"]["duration_seconds"],
                    "turns": {role: qa_counts[role] for role in ("qa", "reviewer-qa")},
                    "evidence_runs": qa_counts["QaEvidenceRun"], "flaky_reruns": qa_counts["QaFlakyRerun"],

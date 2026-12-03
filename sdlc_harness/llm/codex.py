@@ -40,6 +40,27 @@ class CodexTurn:
     outside: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class CodexMcp:
+    node: Path
+    args: tuple[str, ...]
+    log_path: Path
+
+
+def _mcp_flags(mcp: CodexMcp) -> list[str]:
+    prefix = "mcp_servers.chrome-devtools."
+    env = ", ".join(f"{key}={json.dumps(os.environ[key], ensure_ascii=False)}"
+                    for key in ("SystemRoot", "PROGRAMFILES") if key in os.environ)
+    args = [*mcp.args, f"--logFile={mcp.log_path.as_posix()}"]
+    return [
+        "-c", prefix + "command=" + json.dumps(mcp.node.as_posix(), ensure_ascii=False),
+        "-c", prefix + "args=" + json.dumps(args, ensure_ascii=False),
+        "-c", prefix + "startup_timeout_sec=30",
+        "-c", prefix + 'default_tools_approval_mode="approve"',
+        "-c", prefix + "env={" + env + "}",
+    ]
+
+
 def _find_codex() -> str | None:
     executable = shutil.which("codex")
     if executable:
@@ -136,6 +157,7 @@ class CodexWorker:
         self, *, role: str, root: Path, task: str, timeout: int, read_only: bool = False,
         env: dict[str, str] | None = None, continuation: str | None = None,
         cancel: threading.Event | None = None, command_gate: Callable[[str], str | None] | None = None,
+        mcp: CodexMcp | None = None,
     ) -> CodexTurn:
         """One turn; `env` adds keys to the Codex process environment (its shells inherit them). `continuation`
         replaces `task` when the role's saved thread is resumed (the thread already holds the task). Setting
@@ -159,7 +181,7 @@ class CodexWorker:
             with WorkspaceFileLock(lock, run_id=self.run_id):
                 answer.parent.mkdir(parents=True, exist_ok=True)
                 result = self._turn(executable, session_name, root, mode, answer, task, timeout, model=model, effort=effort,
-                                    env=env, continuation=continuation, cancel=cancel, command_gate=command_gate)
+                                    env=env, continuation=continuation, cancel=cancel, command_gate=command_gate, mcp=mcp)
         except HarnessError as exc:
             if exc.error_code in {"llm_transport_failed", "hoc_forbidden_command", "hoc_turn_paused",
                                   "hoc_memory_short"}:  # the flow decides what follows
@@ -218,6 +240,7 @@ class CodexWorker:
         self, executable: str, session_name: str, root: Path, mode: str, answer: Path, task: str, timeout: int, *,
         model: str, effort: str, env: dict[str, str] | None = None, continuation: str | None = None,
         cancel: threading.Event | None = None, command_gate: Callable[[str], str | None] | None = None,
+        mcp: CodexMcp | None = None,
     ) -> CodexTurn:
         expected, previous = self._saved(session_name, root, mode, model=model, effort=effort)
         if expected and continuation:
@@ -227,6 +250,8 @@ class CodexWorker:
             argv += ["resume", expected]
         argv += ["-m", model, "-c", f"model_reasoning_effort={effort}", "-c", 'windows.sandbox="elevated"']
         argv += ["-c", f'sandbox_mode="{mode}"'] if expected else ["-s", mode, "-C", str(root)]
+        if mcp is not None:
+            argv += _mcp_flags(mcp)
         argv += ["--ignore-user-config", "--json", "-o", str(answer), "-"]
 
         thread = None
@@ -234,6 +259,8 @@ class CodexWorker:
         failed = None
         touched: dict[str, None] = {}
         commands_path = answer.with_name(answer.name.replace("_answer.txt", "_commands.jsonl"))
+        mcp_path = answer.with_name(answer.name.replace("_answer.txt", "_mcp.jsonl"))
+        ux_role = session_name in {"codex_ux_session_v1.json", "codex_reviewer_ux_session_v1.json"}
 
         def audit(kind: str, item: dict) -> None:
             """Log every shell command of the turn; a G15 command kills the turn as soon as it starts."""
@@ -246,7 +273,8 @@ class CodexWorker:
             with commands_path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(row, ensure_ascii=False) + "\n")
             rule = forbidden_command(command, e2e_config=(env or {}).get("SDLC_E2E_CONFIG"),
-                                     qa=re.fullmatch(r"codex_qa(_g[1-9][0-9]*)?_session_v1\.json", session_name) is not None)
+                                     qa=re.fullmatch(r"codex_qa(_g[1-9][0-9]*)?_session_v1\.json", session_name) is not None,
+                                     ux=ux_role)
             if rule:
                 raise HarnessError(
                     "hoc_forbidden_command", f"G15 forbidden command ({rule}): {command[:300]} [{G15_GUIDANCE[rule]}]",
@@ -288,12 +316,22 @@ class CodexWorker:
                 item = event.get("item")
                 if isinstance(item, dict) and item.get("type") == "command_execution":
                     audit(kind, item)
+                if isinstance(item, dict) and item.get("type") == "mcp_tool_call":
+                    server, tool = item.get("server"), item.get("tool")
+                    if server != "chrome-devtools" or tool == "evaluate_script":
+                        raise HarnessError("hoc_forbidden_command", f"G15 forbidden MCP tool {server}/{tool}",
+                                           run_id=self.run_id)
             elif kind == "item.completed":
                 item = event.get("item")
                 if not isinstance(item, dict):
                     raise self._error("Invalid Codex completed item.")
                 if item.get("type") == "command_execution":
                     audit(kind, item)
+                if item.get("type") == "mcp_tool_call":
+                    row = {key: item.get(key) for key in ("server", "tool", "status", "error")}
+                    row["arguments"] = json.dumps(item.get("arguments"), ensure_ascii=False)[:2000]
+                    with mcp_path.open("a", encoding="utf-8") as handle:
+                        handle.write(json.dumps(row, ensure_ascii=False) + "\n")
                 if item.get("type") == "file_change":
                     changes = item.get("changes")
                     if not isinstance(changes, list):
@@ -306,7 +344,9 @@ class CodexWorker:
 
         # rtk (the owner's ~/.codex rule) cannot find its config directory inside the elevated sandbox even with HOME
         # set, and fails each command it wraps; with CLAUDE_CONFIG_DIR it runs (probe 2026-11-30, SQ plan section 16).
-        process_env = {"CLAUDE_CONFIG_DIR": str(Path.home() / ".claude"), **os.environ, **(env or {})}
+        # modern-web-guidance (an owner skill's CLI) sends each search query to Google unless DISABLE_TELEMETRY=1.
+        process_env = {"CLAUDE_CONFIG_DIR": str(Path.home() / ".claude"), **os.environ, "DISABLE_TELEMETRY": "1",
+                       **(env or {})}
         code = _run_turn(argv, root=root, task=task, timeout=timeout, on_line=on_line,
                          stderr_path=answer.with_name(answer.name.replace("_answer.txt", "_stderr.txt")),
                          env=process_env, **({"cancel": cancel} if cancel else {}))

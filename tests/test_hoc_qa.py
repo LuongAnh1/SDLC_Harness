@@ -126,6 +126,47 @@ def test_evidence_checks_layer_step_ids_and_attachments(tmp_path, omit, wrong, c
         assert (tmp_path / step["attachments"]["screenshot"]).read_bytes() == b"evidence"
 
 
+@pytest.mark.parametrize("problem", [None, "missing", "ux-error"])
+def test_ux_evidence_copies_measurements_and_reports_capture_errors(tmp_path, problem):
+    planned, _ = qa.build_scenarios(REQ, DESIGN, MARKDOWN)
+    choices = packets.parse_qa_answer(answer(), ["SC-1"], {"U-1", "U-2"})["results"]
+    data, code = report(tmp_path)
+    attachments = data["suites"][0]["specs"][0]["tests"][0]["results"][0]["attachments"]
+    url = "http://localhost/#/editor/draft"
+    next(raw for raw in attachments if raw["name"] == "qa-1-url")["body"] = base64.b64encode(url.encode()).decode()
+    output = tmp_path / runtime.OUTPUT
+    output.mkdir(parents=True)
+    phone = output / "phone.png"
+    phone.write_bytes(b"phone screenshot")
+    expected = {"axe": ("application/json", b'{"violations": []}'), "screenshot-phone": ("image/png", phone.read_bytes()),
+                "aria-phone": ("text/plain", b"phone ARIA"), "axe-phone": ("application/json", b'{"violations": []}')}
+    if problem == "missing":
+        del expected["aria-phone"]
+    for kind, (mime, body) in expected.items():
+        content = {"path": str(phone)} if kind == "screenshot-phone" else {"body": base64.b64encode(body).decode()}
+        attachments.append({"name": f"qa-1-{kind}", "contentType": mime, **content})
+    if problem == "ux-error":
+        attachments.append({"name": "qa-1-ux-error", "contentType": "application/json",
+                            "body": base64.b64encode(b'"phone viewport failed"').decode()})
+
+    proof = qa.build_evidence(data, exit_code=code, head="abc", packets=planned, choices=choices, root=tmp_path,
+                              output=output, directory=tmp_path / "attachments", ux=True,
+                              relative=lambda p: p.relative_to(tmp_path).as_posix())
+    web, api, db = proof["scenarios"]["SC-1"]["tests"][0]["steps"]
+    assert set(web["attachments"]) == {"screenshot", "aria", "url", *expected}
+    for kind, (_, body) in expected.items():
+        assert (tmp_path / web["attachments"][kind]).read_bytes() == body
+    assert web["url"] == url and web["axe"] == {"desktop": [], "phone": []}
+    assert "axe" not in api and "axe" not in db
+    if problem:
+        issue, = proof["issues"]
+        assert proof["status"] == "failed" and issue["code"] == "UX0"
+        assert web["id"] in issue["detail"]
+        assert ("aria-phone" if problem == "missing" else "phone viewport failed") in issue["detail"]
+    else:
+        assert proof["status"] == "passed" and proof["issues"] == []
+
+
 def test_a_web_step_cites_one_ac(tmp_path):
     requirement = {**REQ, "acceptance_criteria": [*REQ["acceptance_criteria"],
                                                   {"id": "AC-2", "covers": ["UC-1"], "text": "t", "web": "w"}]}
@@ -1253,6 +1294,63 @@ def test_reviewer_self_check_reads_the_table_from_standard_input(tmp_path, monke
         assert selfcheck.main(["reviewer-qa-g2", "--review", "-"]) == code
         assert said in capsys.readouterr().out
     assert selfcheck.main(["reviewer-qa-g2"]) == 2  # the table is required
+
+
+@pytest.mark.parametrize("mode", ["--ux-review", "--ux-recheck"])
+def test_ux_self_check_reviewer_reads_staged_facts_and_stdin(tmp_path, monkeypatch, capsys, mode):
+    import io
+    from sdlc_harness.agents.developer.hoc_ux_packets import UX_CHECK
+    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+
+    check = tmp_path / UX_CHECK
+    check.parent.mkdir(parents=True)
+    test_file = "apps/web/src/pages/ArticlePage.test.tsx"
+    check.write_text(json.dumps({"pages": ["editor"], "steps": {"editor": ["SC-1-T1-S1"]},
+                                 "ux_ids": ["UX-1"], "rows": [{"id": "UX-1", "status": "fixed"}],
+                                 "test_files": [test_file]}), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    if mode == "--ux-review":
+        good = ("## UX findings\n| UX-n | Page | Step | Shot | Problem | Proposal |\n"
+                "| --- | --- | --- | --- | --- | --- |\n"
+                "| UX-1 | editor | SC-1-T1-S1 | phone | Label clips | Wrap the label |\n\n"
+                "## Outside web\n| Page | Problem |\n| --- | --- |\n")
+        bad, detail = good.replace("SC-1-T1-S1", "SC-2-T1-S1"), "not a visit"
+    else:
+        bad = "## UX recheck\n| UX-n | Verdict | Evidence |\n| --- | --- | --- |\n| UX-1 | resolved | |\n"
+        good = bad + f"\n## Test changes\n| File | Verdict | Evidence |\n| --- | --- | --- |\n| {test_file} | kept | |\n"
+        detail = "Test changes heading"
+    for body, code, expected in ((good, 0, "OK: the Harness gates pass for reviewer-ux"), (bad, 1, detail)):
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(body.encode())))
+        assert selfcheck.main(["reviewer-ux", mode, "-"]) == code
+        assert expected in capsys.readouterr().out
+
+
+def test_ux_self_check_fixes_reads_draft_and_runs_scope_gate_on_changed_files(tmp_path, monkeypatch, capsys):
+    from sdlc_harness.agents.developer.hoc_ux_packets import UX_CHECK
+    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+
+    check = tmp_path / UX_CHECK
+    check.parent.mkdir(parents=True)
+    path = "apps/web/src/pages/ArticlePage.test.tsx"
+    check.write_text(json.dumps({"ax_ids": [], "ux_ids": ["UX-1"], "web_package": "apps/web"}), encoding="utf-8")
+    draft = check.with_name("answer-ux.md")
+    draft.write_text(f"## UX fixes\n| ID | Status | Files | Evidence |\n| --- | --- | --- | --- |\n"
+                     f"| UX-1 | fixed | {path} | |\n", encoding="utf-8")
+    changed, seen = [path], []
+
+    def git_status(root):
+        seen.append(root)
+        return changed
+
+    monkeypatch.setattr(selfcheck, "_changed", git_status)
+    monkeypatch.chdir(tmp_path)
+    args = ["ux", "--ux-fixes", str(draft)]
+    assert selfcheck.main(args) == 0 and "OK: the Harness gates pass for ux" in capsys.readouterr().out
+    changed.append("apps/api/src/file.ts")
+    assert selfcheck.main(args) == 1
+    output = capsys.readouterr().out
+    assert "UX1 apps/api/src/file.ts" in output and "UX3 apps/api/src/file.ts" in output
+    assert seen == [tmp_path, tmp_path]
 
 
 def test_an_unreadable_answer_gets_one_free_format_retry(workspace):

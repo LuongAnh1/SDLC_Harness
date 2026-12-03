@@ -5,6 +5,10 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import replace
 import json
+from pathlib import Path
+import re
+from types import SimpleNamespace
+from urllib.parse import unquote
 
 import pytest
 
@@ -23,6 +27,7 @@ from sdlc_harness.workspaces.manager import WORKSPACE_ARTIFACT
 from tests import test_agent_worktrees as git_fixture
 from tests import test_hoc_execution_flow as early
 from tests import test_hoc_execution_flow_late as late
+from tests import test_hoc_execution_su as su
 from tests import test_hoc_qa as sq
 from tests._support import populate_typescript_target
 
@@ -120,6 +125,7 @@ def run(workspace, monkeypatch):
         fakes["contexts"].append(context)
         return flow.run_hoc_execution(replace(
             context, pipeline_runner=pipeline, qa_runner=fakes.get("qa_runner", context.qa_runner),
+            worker=SimpleNamespace(turn=fakes["ux_turn"]) if "ux_turn" in fakes else context.worker,
             qa_source_checker=lambda _, files: {file: [] for file in files},
         ))
 
@@ -160,7 +166,7 @@ def test_plan_approval_exposes_each_stage_and_pins_inputs_and_config(run):
     assert execution["plan_checkpoint"] == checkpoint
     assert execution["config"] == {
         "worker": "codex", "model": "pinned-model", "effort": "high", "mode": "a", "pause_after_base": True,
-        "reviewer_model": "pinned-review-model", "reviewer_effort": "medium", "qa_enabled": False, "qa_parallel": 3,
+        "reviewer_model": "pinned-review-model", "reviewer_effort": "medium", "qa_enabled": False, "ux_enabled": False, "qa_parallel": 3,
         "turn_timeout": 3000, "ram_reserve_percent": 15, "ram_floor_percent": 4, "qa_copies": True,
         "qa_ram_mode": "risky",
     }
@@ -578,6 +584,163 @@ def test_rerun_qa_review_reviews_the_same_evidence_again_without_a_repair_round(
     with pytest.raises(HarnessError) as error:
         execute("rerun-qa-review", reason="after the checkpoint")
     assert error.value.error_code == "qa_review_rerun_unavailable"
+
+
+def test_rerun_ux_on_approved_legacy_run_and_archive_previous_epochs(run, monkeypatch):
+    execute, store, _, h, baseline, _, fakes = run
+    state = store.read_state(RUN)
+    for name, value in (("requirement_trace", sq.REQ), ("design_trace", su.DESIGN)):
+        store._write_json(store.repo_root / state["approved_artifacts"][name], value)
+    (store.repo_root / state["approved_artifacts"]["design_markdown"]).write_text(sq.MARKDOWN, encoding="utf-8")
+    facts = store.repo_root / state["latest_artifacts"]["plan_repo_facts"]
+    store._write_json(facts, {**json.loads(facts.read_bytes()), "package_dirs": [su.WEB]})
+    default_turn = fakes["turn"]
+
+    def worker(role, root, packet, read_only):
+        role = sq.base_role(role)
+        if role == "qa":
+            early.WRITE(root, sq.SPEC, "journey\n")
+            return sq.answer()
+        if role == "reviewer-qa":
+            return sq.review()
+        return default_turn(role, root, packet, read_only)
+
+    @contextmanager
+    def session(root, *, store, run_id, verification_policy, web_package):
+        assert root == h and run_id == RUN and web_package == su.WEB
+        yield {"web_url": "http://localhost:5179", "mcp": lambda role, log_path: role, "guidance": Path("mwg.mjs")}
+
+    calls = []
+
+    def ux_turn(*, role, root, task, read_only=False, mcp=None, **kwargs):
+        if role not in {"ux", "reviewer-ux"}:
+            return fakes["worker"].turn(role=role, root=root, task=task, read_only=read_only, **kwargs)
+        calls.append((role, mcp))
+        if role == "ux":
+            early.WRITE(root, su.FILE, f"modified UI {len(calls)}\n")
+            return early.answer(role, su.answers.fixes(("UX-1", "fixed", su.FILE, "new UI")))
+        if "## Recheck: round " in task:
+            assert mcp is None
+            return early.answer(role, su.answers.recheck(("UX-1", "resolved", "")))
+        return early.answer(role, su.answers.review(su.answers.FINDING, outside=[("editor", "API message")]))
+
+    fakes.update(turn=worker, ux_turn=ux_turn, qa_runner=lambda root, extra_env=None, **_:
+                 su.browser_report(root) if extra_env else sq.report(root))
+    monkeypatch.setattr(wiring, "ux_session", session)
+    monkeypatch.setattr(su.hoc_ux, "axe_script", lambda root: root / "axe.js")
+
+    with pytest.raises(HarnessError, match="passing SQ"):
+        execute("rerun-ux", reason="Before SQ")
+    pinned = {"SDLC_HOC_QA_ENABLED": "on", "SDLC_HOC_UX_ENABLED": "on"}
+    assert execute("approve-checkpoint", pinned)["status"] == BASE
+    state = store.read_state(RUN)
+    assert state["hoc_execution"]["config"].pop("ux_enabled") is True
+    assert fakes["contexts"][-1].ux_enabled is True
+    store.write_state(state)  # Simulate a run pinned before the UX option existed.
+    execute("approve-checkpoint", pinned)
+    execute("continue-run", pinned)
+    execute("continue-run", pinned)
+    final = execute("continue-run", pinned)
+    assert final["status"] == FINAL and "rerun_ux" in final["allowed_next_actions"]
+    assert not fakes["contexts"][-1].ux_enabled and not calls
+    assert execute("approve-checkpoint")["status"] == "hoc_execution_approved"
+    state = store.read_state(RUN)
+    state["allowed_next_actions"].remove("rerun_ux")
+    store.write_state(state)
+    assert "rerun_ux" in execute("get-status")["allowed_next_actions"]
+    sq_head = GIT(h, "rev-parse", "HEAD")
+    with pytest.raises(HarnessError, match="at or above SQ"):
+        execute("rerun-ux", reason="Too far", from_commit=baseline)
+
+    names = ("codex_ux_session_v1.json", "codex_reviewer-ux_fake_mcp.log", "hoc_ux_services_fake.log")
+    rerun = execute("rerun-ux", reason="First SU on a legacy pin")
+    assert rerun["status"] == FINAL and len(calls) == 3
+    assert calls == [("reviewer-ux", "reviewer-ux"), ("ux", "ux"), ("reviewer-ux", None)]
+    state = store.read_state(RUN)
+    assert state["hoc_execution"]["ux_rerun"] and fakes["contexts"][-1].ux_enabled
+    assert "hoc_execution_review" not in state["approved_artifacts"]
+    proof_path = store.repo_root / state["latest_artifacts"]["hoc_ux_evidence"]
+    proof = json.loads(proof_path.read_bytes())
+    assert proof["ux_epoch"] == 1 and proof["sq_head"] == sq_head
+    tip = GIT(h, "rev-parse", "HEAD")
+    assert tip == proof["head"] and tip != sq_head and GIT(h, "log", "-1", "--format=%s") == "H-OC ux-1-round-1"
+    html_ref = rerun["pending_checkpoint"]["ux_evidence_ref"]
+    assert "API message" in (store.repo_root / html_ref).read_text(encoding="utf-8")
+
+    execute("approve-checkpoint")
+    for name in names:
+        store.artifact_path(RUN, name).write_text("old UX artifact", encoding="utf-8")
+    assert execute("rerun-ux", reason="Keep previous UX changes")["status"] == FINAL
+    retained = GIT(h, "rev-parse", "HEAD")
+    assert GIT(h, "rev-parse", "HEAD^") == tip
+    recovery = store.read_state(RUN)["recoveries"][-1]
+    assert recovery["ux_epoch"] == 2 and recovery["h_from"] == recovery["from_commit"] == tip
+    audit = store.repo_root / recovery["audit_dir"]
+    for name in (*names, "ux_evidence_v1.json", "ux_evidence_v1.md", "ux_evidence_v1.html"):
+        assert (audit / name).is_file()
+    assert (audit / "ux" / "ux-1-before" / "evidence.json").is_file()
+    archived_html = (audit / "ux_evidence_v1.html").read_text(encoding="utf-8")
+    sources = re.findall(r'<img src="([^"]+)"', archived_html)
+    assert len(sources) == 4 and all((audit / unquote(src)).is_file() for src in sources)
+
+    append = wiring.append_resumed
+
+    def append_then_interrupt(*args, **kwargs):
+        append(*args, **kwargs)
+        raise RuntimeError("owner process interrupted after journaling")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(wiring, "append_resumed", append_then_interrupt)
+        with pytest.raises(RuntimeError, match="owner process interrupted"):
+            execute("rerun-ux", reason="Start at SQ again", from_commit=sq_head[:10])
+    assert store.read_state(RUN)["hoc_ux_rerun"]["epoch"] == 3
+    rewind = execute("rerun-ux", reason="Start at SQ again", from_commit=sq_head[:10])
+    journal = store.run_dir(RUN) / "hoc_execution" / "agent_events.jsonl"
+    resumes = [json.loads(line) for line in journal.read_bytes().splitlines() if b"ExecutionResumed" in line]
+    assert [row["ux_epoch"] for row in resumes if "ux_epoch" in row] == [1, 2, 3]
+    assert rewind["status"] == FINAL and GIT(h, "rev-parse", "HEAD^") == sq_head
+    state = store.read_state(RUN)
+    recovery = state["recoveries"][-1]
+    assert recovery["ux_epoch"] == 3 and recovery["from_commit"] == sq_head and recovery["h_from"] == retained
+    assert (store.repo_root / recovery["audit_dir"] / "h_ux_commits.bundle").is_file()
+
+    state["hoc_execution"]["config"]["ux_enabled"] = True
+    store.write_state(state)
+    assert execute("rerun-qa", reason="Run a fresh SQ and SU")["status"] == FINAL
+    state = store.read_state(RUN)
+    qa_audit = store.repo_root / state["recoveries"][-1]["audit_dir"]
+    assert (qa_audit / "ux_evidence_v1.html").is_file() and (qa_audit / "h_ux_commits.bundle").is_file()
+    evidence = json.loads(proof_path.read_bytes())
+    assert evidence["ux_epoch"] == 4 and evidence["sq_head"] == GIT(h, "rev-parse", "HEAD^")
+    assert fakes["contexts"][-1].ux_enabled and "ux_rerun" not in state["hoc_execution"]
+
+    early.WRITE(h, "src/owner.ts", "owner change\n")
+    GIT(h, "add", "--", "src/owner.ts")
+    GIT(h, "commit", "-m", "Owner commit")
+    with pytest.raises(HarnessError, match="non-SU commit"):
+        execute("rerun-ux", reason="Must preserve owner changes", from_commit=evidence["sq_head"])
+    assert GIT(h, "log", "-1", "--format=%s") == "Owner commit"
+
+    store.artifact_path(RUN, "hoc_ux_last.log").write_text("dev services", encoding="utf-8")
+    assert execute("restart-execution", reason="Approve a fresh Plan")["status"] == PLAN
+    state = store.read_state(RUN)
+    restart = store.repo_root / state["recoveries"][-1]["audit_dir"]
+    assert (restart / "hoc_execution" / "ux_evidence_v1.html").is_file()
+    assert (restart / "hoc_ux_last.log").is_file()
+    assert "hoc_execution" not in state and not any(key.startswith("hoc_ux_") for key in state["latest_artifacts"])
+
+
+def test_rerun_ux_cli_config_and_action_metadata(tmp_path):
+    command = build_parser().parse_args(["rerun-ux", "--run-id", RUN, "--reason", "again", "--from-commit", "1a1d36a"])
+    assert (command.run_id, command.reason, command.from_commit) == (RUN, "again", "1a1d36a")
+    budget = build_parser().parse_args(["adjust-budget", "--run-id", RUN, "--budget-id", "hoc_ux_repairs",
+                                        "--limit", "3", "--reason", "one more round"])
+    assert budget.budget_id == "hoc_ux_repairs"
+    assert load_settings(root=tmp_path).hoc_ux_enabled is False
+    assert load_settings(root=tmp_path, overrides={"SDLC_HOC_UX_ENABLED": "on"}).hoc_ux_enabled is True
+    action = public_dashboard_schema(load_settings(root=tmp_path))["actions"]["rerun_ux"]
+    assert action["confirmation"] == "confirm"
+    assert action["required_arguments"] == ["reason"] and action["optional_arguments"] == ["from_commit"]
 
 
 def test_rerun_qa_cli_and_default(tmp_path):

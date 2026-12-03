@@ -406,6 +406,9 @@ def test_programs_that_reach_what_the_harness_owns_are_blocked(command, rule):
 
 R4_RIGHT_BLOCKS = {  # commands r4's agents ran that G15 blocked, rightly, at run time
     ("qa-g5", "curl.exe -i http://127.0.0.1:48524/health"): "network",  # epoch 4, 2026-11-30 (SQ plan section 16)
+    ("qa-g3", "exec(__import__('base64')"): "inline script",  # epoch 5 (step8-sq-epoch5.md)
+    ("reviewer-qa-g2", "import subprocess; t='| SC | AC"): "inline script",  # epoch 5, before the here-string example
+    ("ux", "npx.cmd -y modern-web-guidance@latest"): "package install",  # SU epoch 3, before the pinned CLI (12-01)
 }
 
 
@@ -508,6 +511,7 @@ def test_turn_env_reaches_the_codex_process_and_allows_its_config(worker, monkey
     # rtk needs CLAUDE_CONFIG_DIR inside the elevated sandbox (2026-11-30); an existing value is kept
     assert "X" not in envs[-1] and envs[-1]["CLAUDE_CONFIG_DIR"] == os.environ.get(
         "CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))
+    assert envs[-1]["DISABLE_TELEMETRY"] == "1"  # modern-web-guidance would send search queries to Google
 
 
 def test_commands_are_logged_and_a_forbidden_start_stops_the_turn(worker, monkeypatch):
@@ -532,6 +536,131 @@ def test_commands_are_logged_and_a_forbidden_start_stops_the_turn(worker, monkey
     assert "G15 forbidden command (container)" in str(error.value)
     (new,) = set(transport.store.run_dir(RUN).glob("artifacts/codex_agent-1_*_commands.jsonl")) - set(logs)
     assert [json.loads(line)["event"] for line in new.read_text(encoding="utf-8").splitlines()] == ["item.started"]
+
+
+@pytest.mark.parametrize("role", ["ux", "reviewer-ux"])
+def test_mcp_flags_on_new_and_resumed_turns_and_completed_call_log(worker, monkeypatch, role):
+    transport, root = worker
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    monkeypatch.setenv("PROGRAMFILES", r"C:\Program Files")
+    node = root / "Node JS" / "node.exe"
+    entry = (root / "qa tools" / "mcp.js").as_posix()
+    args = (entry, "--browserUrl=http://127.0.0.1:42123", "--category-experimental-third-party",
+            "--no-usage-statistics", "--no-performance-crux", "--javascriptEvaluation=false",
+            "--allowedUrlPattern=http://127.0.0.1:4173/*", "--allowedUrlPattern=http://127.0.0.1:3001/*")
+    read_only = role == "reviewer-ux"
+    item = {"type": "mcp_tool_call", "server": "chrome-devtools", "tool": "take_snapshot",
+            "arguments": {"query": "á" * 2200}, "status": "failed", "error": {"message": "page closed"}}
+    for resume in (False, True):
+        log = transport.store.artifact_path(RUN, f"codex_{role}_{int(resume)}_mcp.log")
+        calls = fake_turn(monkeypatch, [started(), {"type": "item.started", "item": item},
+                                       {"type": "item.completed", "item": item},
+                                       completed(input_tokens=110 if resume else 100)])
+        transport.turn(role=role, root=root, task="Inspect", timeout=10, read_only=read_only,
+                       mcp=codex.CodexMcp(node, args, log))
+        argv, _, _, _, answer = calls[0]
+        assert ("resume" in argv) is resume and "--ignore-user-config" in argv
+        prefix = "mcp_servers.chrome-devtools."
+        overrides = dict(value.removeprefix(prefix).split("=", 1) for value in argv if value.startswith(prefix))
+        assert overrides == {
+            "command": json.dumps(node.as_posix(), ensure_ascii=False),
+            "args": json.dumps([*args, f"--logFile={log.as_posix()}"], ensure_ascii=False),
+            "startup_timeout_sec": "30", "default_tools_approval_mode": '"approve"',
+            "env": r'{SystemRoot="C:\\Windows", PROGRAMFILES="C:\\Program Files"}',
+        }
+        audit = answer.with_name(answer.name.replace("_answer.txt", "_mcp.jsonl"))
+        row, = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+        assert row == {"server": "chrome-devtools", "tool": "take_snapshot", "status": "failed", "error": item["error"],
+                       "arguments": json.dumps(item["arguments"], ensure_ascii=False)[:2000]}
+
+
+@pytest.mark.parametrize(("server", "tool"), [("other", "take_snapshot"), ("chrome-devtools", "evaluate_script")])
+def test_g15_mcp_start_kills_the_turn_and_keeps_the_thread(worker, monkeypatch, server, tool):
+    transport, root = worker
+    item = {"type": "mcp_tool_call", "server": server, "tool": tool}
+    events = [started(), {"type": "item.started", "item": item}, {"type": "item.completed", "item": item}, completed()]
+    killed = []
+
+    class Process:
+        def __init__(self, argv, *, stdout, **kwargs):
+            stdout.write("\n".join(json.dumps(event) for event in events).encode() + b"\n")
+            stdout.flush()
+
+        def poll(self):
+            return None
+
+        def wait(self, *, timeout):
+            assert self in killed
+
+    monkeypatch.setattr(codex.subprocess, "Popen", Process)
+    monkeypatch.setattr(codex, "_kill_process_tree", killed.append)
+    with pytest.raises(HarnessError) as error:
+        transport.turn(role="ux", root=root, task="Inspect", timeout=10)
+    assert error.value.error_code == "hoc_forbidden_command"
+    assert str(error.value) == f"G15 forbidden MCP tool {server}/{tool}"
+    assert len(killed) == 1 and session(transport, "ux")["thread_id"] == THREAD
+    assert not list(transport.store.run_dir(RUN).glob("artifacts/codex_ux_*_mcp.jsonl"))
+
+
+@pytest.mark.parametrize(("role", "read_only"), [("ux", False), ("reviewer-ux", True)])
+def test_su_roles_cannot_run_browser_specs_with_another_config(worker, monkeypatch, role, read_only):
+    transport, root = worker
+    command = "npx playwright test tests/e2e/ui.spec.ts --config playwright.config.ts"
+    event = {"type": "item.started", "item": {"type": "command_execution", "command": command}}
+    call = fake_turn(monkeypatch, [started(), event, completed()])
+    with pytest.raises(HarnessError, match="G15 forbidden command .*browser tests"):
+        transport.turn(role=role, root=root, task="Inspect", timeout=10, read_only=read_only,
+                       env={"SDLC_E2E_CONFIG": CONFIG})
+    argv = call[0][0]
+    assert argv[argv.index("-s") + 1] == ("read-only" if read_only else "workspace-write")
+
+
+@pytest.mark.parametrize("command", ["rtk npm run typecheck", "rtk proxy npm run test:unit"])
+def test_g15_allows_the_su_unit_gate_commands(command):
+    assert codex.forbidden_command(command, ux=True) is None
+
+
+@pytest.mark.parametrize("command", ["chrome.exe --headless", "npm run test:browser", "npx vitest run --browser",
+                                     "npm --prefix apps/web run test:e2e", "npm run test:unit -- --browser",
+                                     # owner 2026-12-01: only journeys / tests/e2e specs with the Harness configs
+                                     "npx playwright test tests/e2e/a.spec.ts",
+                                     f"npx playwright test tests/e2e/a.spec.ts --config {QA_CONFIG}",
+                                     f"npx playwright test tests/qa/sc-1.qa.ts --config {CONFIG}",
+                                     f"npx playwright test tests/qa/helper.ts --config {QA_CONFIG}",
+                                     f"npx playwright test tests/qa/sc-1.qa.ts --config {QA_CONFIG} --ui",
+                                     f"npx playwright show-report --config {QA_CONFIG}"])
+def test_g15_blocks_other_browser_launches_in_su(command):
+    assert codex.forbidden_command(command, e2e_config=CONFIG, ux=True) == "browser tests"
+
+
+@pytest.mark.parametrize("command", [
+    f"npx.cmd playwright test tests/qa/sc-1.qa.ts tests/qa/sc-10.qa.ts --config {QA_CONFIG}",
+    f"rtk proxy npx.cmd playwright test tests/qa/sc-6.qa.ts --config={QA_CONFIG} --reporter=line -g \"drafts\"",
+    f"npx.cmd playwright test tests/e2e/editor-drafts-ui.spec.ts --config {CONFIG}",
+    f"npx.cmd playwright test tests/e2e/conduit.spec.ts:55 --config {CONFIG} --workers=1",
+])
+def test_g15_lets_ux_rerun_the_journeys_and_browser_specs_it_adapts(command):
+    # owner 2026-12-01: ux adapts the web parts of journeys and tests/e2e specs and must run them itself
+    assert codex.forbidden_command(command, e2e_config=CONFIG, ux=True) is None
+    assert codex.forbidden_command(command, ux=True) == (None if "tests/qa/" in command else "browser tests")
+
+
+_GUIDANCE_CLI = '"D:/x y/qa-tools/node_modules/modern-web-guidance/skills/modern-web-guidance/modern-web.mjs"'
+
+
+@pytest.mark.parametrize(("command", "rule"), [
+    (f'node {_GUIDANCE_CLI} search "form validation error" --skill-version 2026_11_09-5bcc021b', None),
+    (f'rtk node {_GUIDANCE_CLI} retrieve "accessible-error-announcement"', None),
+    (f"node {_GUIDANCE_CLI} list", None),
+    (f"node {_GUIDANCE_CLI} install --skills", "package install"),
+    (f"node {_GUIDANCE_CLI} update", "package install"),
+    (f"node {_GUIDANCE_CLI} set-allow-origin-trials", "package install"),
+    ('npx.cmd -y modern-web-guidance@latest search "dialog"', "package install"),
+    ('npx modern-web-guidance@latest search "dialog"', "package install"),
+    ("npx @scope/tool@1.2.0 run", "package install"),
+])
+def test_g15_lets_su_roles_read_the_pinned_guidance_cli_only(command, rule):
+    assert codex.forbidden_command(SHELL + json.dumps(command), ux=True) == rule
 
 
 def test_find_codex_uses_path_then_the_windows_install_location(monkeypatch, tmp_path):

@@ -97,6 +97,7 @@ class ApplicationService:
             "restart-execution",
             "resume-execution",
             "rerun-qa",
+            "rerun-ux",
             "rerun-qa-review",
             "revalidate-requirement",
             "clarify-more",
@@ -126,6 +127,11 @@ class ApplicationService:
             run_id = self._required_text(command, "run_id")
             state = store.read_state(run_id)
             response = self._execute_unlocked(command, settings=settings)
+            if (state.get("status") in {"hoc_executing", "blocked", "waiting_hoc_execution_review", "hoc_execution_approved"}
+                    and HocExecutionWorkflow(settings).can_rerun_ux(state)):
+                actions = response.get("allowed_next_actions", [])
+                if "rerun_ux" not in actions:
+                    response["allowed_next_actions"] = [*actions, "rerun_ux"]
             return self._project_run_response(state=state, response=response)
         return self._execute_unlocked(command, settings=settings)
 
@@ -344,6 +350,11 @@ class ApplicationService:
             return HocExecutionWorkflow(settings).rerun_qa_review(
                 run_id=self._required_text(command, "run_id"),
                 reason=self._required_text(command, "reason"),
+            )
+        if name == "rerun-ux":
+            return HocExecutionWorkflow(settings).rerun_ux(
+                run_id=self._required_text(command, "run_id"), reason=self._required_text(command, "reason"),
+                from_commit=self._optional_text(command, "from_commit"),
             )
         if name == "rerun-qa":
             return HocExecutionWorkflow(settings).rerun_qa(

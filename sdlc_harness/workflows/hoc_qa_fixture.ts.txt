@@ -104,6 +104,59 @@ export async function reseed(): Promise<void> {
   if (!response.ok || !body.ok) throw new Error("The Harness seed run failed: " + (body.tail ?? String(response.status)));
 }
 
+type AxeViolation = {
+  id: string; impact: string | null; help: string; helpUrl: string;
+  nodes: { target: (string | string[])[]; html: string; failureSummary?: string }[];
+};
+
+async function settleViewport(page: Page) {
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+}
+
+async function axeRun(page: Page) {
+  if (!(await page.evaluate(() => "axe" in window))) {
+    const path = process.env.SDLC_QA_AXE_PATH;
+    if (!path) throw new Error("SDLC_QA_AXE_PATH is missing");
+    await page.addScriptTag({ path });
+  }
+  return page.evaluate(async tags => {
+    const result: { violations: AxeViolation[] } = await (window as any).axe.run(document, {
+      runOnly: { type: "tag", values: tags }, resultTypes: ["violations"],
+    });
+    return { violations: result.violations.map(({ id, impact, help, helpUrl, nodes }) => ({
+      id, impact, help, helpUrl,
+      nodes: nodes.map(({ target, html, failureSummary }) => ({
+        target, html: html.slice(0, 300), failureSummary: (failureSummary ?? "").slice(0, 300),
+      })),
+    })) };
+  }, ["wcag2a", "wcag2aa", "wcag21aa", "best-practice"]);
+}
+
+async function uxShots(page: Page, info: TestInfo, number: number) {
+  const prefix = "qa-" + number + "-";
+  const attach = (kind: string, value: unknown) =>
+    info.attach(prefix + kind, { body: JSON.stringify(value), contentType: "application/json" });
+  try {
+    const desktop = page.viewportSize();
+    await attach("axe", await axeRun(page));
+    if (!desktop) throw new Error("Phone capture needs a restorable viewport");
+    try {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await settleViewport(page);
+      const path = info.outputPath(prefix + "phone.png");
+      await page.screenshot({ path, fullPage: true });
+      await info.attach(prefix + "screenshot-phone", { path, contentType: "image/png" });
+      await info.attach(prefix + "aria-phone", { body: await page.locator("body").ariaSnapshot(), contentType: "text/plain" });
+      await attach("axe-phone", await axeRun(page));
+    } finally {
+      await page.setViewportSize(desktop);
+      await settleViewport(page);
+    }
+  } catch (error) {
+    await attach("ux-error", String(error));
+  }
+}
+
 export async function qaStep<T>(refs: string[], layer: Layer, title: string, fn: () => T | Promise<T>): Promise<T> {
   const info = test.info();
   const journey = journeys.get(info);
@@ -122,6 +175,7 @@ export async function qaStep<T>(refs: string[], layer: Layer, title: string, fn:
         await attach("screenshot", await journey.page.screenshot({ fullPage: true }), "image/png");
         await attach("aria", await journey.page.locator("body").ariaSnapshot(), "text/plain");
         await attach("url", journey.page.url(), "text/plain");
+        if (process.env.SDLC_QA_UX === "1") await uxShots(journey.page, info, number);
       }
       // Every response of the step in call order: a step often creates, then reads back (r4 SQ 2026-11-29).
       if (layer === "api" && step.responses.length)

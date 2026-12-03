@@ -219,7 +219,7 @@ def qa_group_session(root, roles, *, store, run_id, verification_policy, browser
         yield envs
 
 
-def run_evidence(root, *, store, run_id, verification_policy):
+def run_evidence(root, *, store, run_id, verification_policy, extra_env=None):
     """Run committed QA journeys with the pinned production-preview services."""
     with qa_session(root, store=store, run_id=run_id, verification_policy=verification_policy) as env:
         report = root / QA_LOCAL / f"report-{uuid4().hex}.json"
@@ -227,7 +227,8 @@ def run_evidence(root, *, store, run_id, verification_policy):
                 "--retries=0", "--pass-with-no-tests"]
         try:
             result = _run_bounded(argv, cwd=str(root), timeout=EVIDENCE_TIMEOUT,
-                                  env={**os.environ, **env, "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report)})
+                                  env={**os.environ, **env, **(extra_env or {}),
+                                       "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report)})
             return json.loads(report.read_text(encoding="utf-8")), result.returncode
         except (OSError, ValueError) as exc:
             raise _failure(f"Could not read the Playwright QA report: {exc}") from exc

@@ -92,6 +92,13 @@ ACTION_SPECS: dict[str, dict[str, Any]] = {
         "overrides": set(),
         "confirmation": "confirm",
     },
+    "rerun_ux": {
+        "command": "rerun-ux",
+        "required": {"reason"},
+        "optional": {"from_commit"},
+        "overrides": set(),
+        "confirmation": "confirm",
+    },
     "rerun_qa_review": {
         "command": "rerun-qa-review",
         "required": {"reason"},

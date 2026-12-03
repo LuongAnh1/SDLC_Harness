@@ -119,6 +119,7 @@ class Settings:
     hoc_execution_mode: str = "b"
     hoc_base_review_pause: bool = True
     hoc_qa_enabled: bool = True
+    hoc_ux_enabled: bool = False
     hoc_qa_parallel: int = 3
     hoc_turn_timeout: int = 2700
     hoc_ram_reserve_percent: int = 15
@@ -516,6 +517,9 @@ def load_settings(
         ),
         hoc_qa_enabled=bool(normalize_config_value(
             config_field_index()["SDLC_HOC_QA_ENABLED"], merged["SDLC_HOC_QA_ENABLED"],
+        )),
+        hoc_ux_enabled=bool(normalize_config_value(
+            config_field_index()["SDLC_HOC_UX_ENABLED"], merged["SDLC_HOC_UX_ENABLED"],
         )),
         hoc_qa_parallel=_int_value(merged.get("SDLC_HOC_QA_PARALLEL"), default=3, minimum=1, maximum=8),
         hoc_turn_timeout=_int_value(merged.get("SDLC_HOC_TURN_TIMEOUT"), default=2700, minimum=300, maximum=7200),

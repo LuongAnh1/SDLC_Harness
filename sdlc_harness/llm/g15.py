@@ -53,6 +53,7 @@ _INLINE_CODE = re.compile(
 _DOTNET_NETWORK = re.compile(r"(^|\[|\b)(System\.)?Net\.(WebClient|Sockets|Http|WebRequest)|System\.Net\.")
 _SCRIPT_DB = re.compile(r"seed|migrat", re.IGNORECASE)
 _QA_SPEC = re.compile(r"tests/qa/sc-[1-9][0-9]*\.qa\.ts")
+_E2E_SPEC = re.compile(r"tests/e2e/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*\.spec\.ts(:[0-9]+)?")
 
 _CONTAINER = {"docker", "docker-compose", "podman", "nerdctl"}
 _DB_CLIENT = {"psql", "pg_dump", "pg_dumpall", "pg_restore", "pg_ctl", "createdb", "dropdb"}
@@ -80,17 +81,19 @@ _EXTENSIONS = re.compile(r"\.(exe|cmd|bat|com|ps1|sh)$", re.IGNORECASE)
 class _Context:
     e2e_config: str | None
     qa: bool
+    ux: bool
 
 
-def forbidden_command(command: str, *, e2e_config: str | None = None, qa: bool = False) -> str | None:
+def forbidden_command(command: str, *, e2e_config: str | None = None, qa: bool = False, ux: bool = False) -> str | None:
     """The G15 rule a Codex shell command breaks, or None.
 
     `e2e_config` is the Harness-staged Playwright config of a turn whose services the Harness runs: browser tests
     naming only that config are allowed. A QA turn (`qa`) may run only `npx playwright test <its specs> --config
-    <QA config>`.
+    <QA config>`. SU roles (`ux`) use the browser through MCP and may run only `playwright test` on journeys with the
+    QA config or on tests/e2e specs with the turn's e2e config (owner 2026-12-01).
     """
 
-    return _code(_unwrap(command), _Context(e2e_config, qa), 0)
+    return _code(_unwrap(command), _Context(e2e_config, qa, ux), 0)
 
 
 # The Codex log line ---------------------------------------------------------------------------------------------
@@ -334,6 +337,9 @@ def _first_operand(args: list[str], value_options: frozenset[str] = frozenset())
 
 def _program(prog: str, args: list[str], ctx: _Context, depth: int) -> str | None:
     lowered = [arg.lower() for arg in args]
+    if ctx.ux and (prog in {"chrome", "chrome-headless-shell", "chromium", "google-chrome", "msedge", "firefox"}
+                   or (prog == "vitest" and any(arg.startswith("--browser") for arg in lowered))):
+        return "browser tests"
     if prog in _SHELLS:
         for i, arg in enumerate(lowered):
             if arg in ("-encodedcommand", "-enc", "-ec", "-e", "-file", "-f"):
@@ -357,6 +363,8 @@ def _program(prog: str, args: list[str], ctx: _Context, depth: int) -> str | Non
             if lowered[i] in ("-y", "--yes", "-p", "--package") or lowered[i].startswith("--package="):
                 return "package install"
             i += 1
+        if i < len(args) and re.search(r".@", args[i]):
+            return "package install"  # `npx name@version` asks the registry for that version
         return _program(_name(args[i]), args[i + 1:], ctx, depth) if i < len(args) else None
     if prog in ("npm", "pnpm", "yarn"):
         return _package_manager(prog, args, lowered, ctx, depth)
@@ -367,6 +375,10 @@ def _program(prog: str, args: list[str], ctx: _Context, depth: int) -> str | Non
         return "database change" if script and _SCRIPT_DB.search(_name(script)) else None
     if prog == "playwright":
         return _playwright(args, ctx)
+    if prog == "modern-web-guidance":
+        # Its CLI also installs, updates and opts in skills; agents only read guides (owner 2026-12-01).
+        _, sub = _first_operand(lowered, frozenset({"--skill-version"}))
+        return None if sub in (None, "search", "list", "retrieve") else "package install"
     if prog == "vite":
         return None if lowered[:1] == ["build"] else "server"
     if prog == "prisma":
@@ -394,6 +406,9 @@ def _program(prog: str, args: list[str], ctx: _Context, depth: int) -> str | Non
 
 
 def _package_manager(prog, args, lowered, ctx, depth):
+    if ctx.ux and any(arg.startswith("--browser") or re.search(r"(^|[:_-])(e2e|playwright|browser)($|[:_-])", arg)
+                      for arg in lowered):
+        return "browser tests"
     sub, rest = (lowered[0], args[1:]) if args else ("", [])
     if sub in _INSTALL_SUBCOMMANDS:
         return "package install"
@@ -454,15 +469,20 @@ def _playwright(args: list[str], ctx: _Context) -> str | None:
         return "browser tests"  # show-report and codegen serve pages, install downloads
     if any(arg.split("=", 1)[0] in _PLAYWRIGHT_SERVES for arg in args):
         return "browser tests"
+    if ctx.ux:
+        # SU: ux reruns the journeys and browser specs its UI change touches (owner 2026-12-01), nothing else
+        ok = _run_ok(args[1:], QA_CONFIG, _QA_SPEC) or bool(
+            ctx.e2e_config and _run_ok(args[1:], ctx.e2e_config, _E2E_SPEC))
+        return None if ok else "browser tests"
     if ctx.qa:
-        return None if ctx.e2e_config == QA_CONFIG and _qa_run_ok(args[1:]) else "browser tests"
+        return None if ctx.e2e_config == QA_CONFIG and _run_ok(args[1:], QA_CONFIG, _QA_SPEC) else "browser tests"
     if ctx.e2e_config and _uses_only_config(" ".join(args), ctx.e2e_config):
         return None
     return "browser tests"
 
 
-def _qa_run_ok(args: list[str]) -> bool:
-    """`<journey specs> --config <QA config>` plus only the harmless flags above."""
+def _run_ok(args: list[str], wanted: str, spec_pattern: re.Pattern[str]) -> bool:
+    """`<specs matching spec_pattern> --config <wanted>` plus only the harmless flags above."""
 
     specs, config, i = [], [], 0
     while i < len(args):
@@ -485,7 +505,7 @@ def _qa_run_ok(args: list[str]) -> bool:
         else:
             specs.append(arg)
         i += 1
-    return config == [QA_CONFIG] and bool(specs) and all(_QA_SPEC.fullmatch(spec) for spec in specs)
+    return config == [wanted] and bool(specs) and all(spec_pattern.fullmatch(spec) for spec in specs)
 
 
 def _git(args: list[str]) -> str | None:

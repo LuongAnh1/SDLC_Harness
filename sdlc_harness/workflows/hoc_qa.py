@@ -56,6 +56,8 @@ _ATTACHMENTS = {
     "api": {"response": ("application/json", ".json")},
     "data": {"rows": ("application/json", ".json")},
 }
+_UX_ATTACHMENTS = {"axe": ("application/json", ".json"), "screenshot-phone": ("image/png", ".png"),
+                   "aria-phone": ("text/plain", ".txt"), "axe-phone": ("application/json", ".json")}
 _DIAGNOSTICS = {"trace": ("application/zip", ".zip"), "screenshot": ("image/png", ".png"),
                 "error-context": ("text/markdown", ".md")}
 
@@ -218,7 +220,8 @@ def _save_attachment(raw, *, kind, formats, root, output, directory, stem, relat
     return relative(destination)
 
 
-def build_evidence(report, *, exit_code, head, packets, choices, root: Path, output: Path, directory: Path, relative):
+def build_evidence(report, *, exit_code, head, packets, choices, root: Path, output: Path, directory: Path,
+                   relative, ux: bool = False):
     """Read explicit qaStep titles and associate their ordinal evidence names with reporter attachments."""
     root, output = root.resolve(), output.resolve()
     if not output.is_relative_to(root):
@@ -273,12 +276,15 @@ def build_evidence(report, *, exit_code, head, packets, choices, root: Path, out
                     issue("QA6", sc, f"Duplicate attachment {name}")
                 attachments[name] = raw
 
-            def copy(raw, kind, formats, stem):
+            def copy(raw, kind, formats, stem, *, ux_step=None):
                 try:
                     return _save_attachment(raw, kind=kind, formats=formats, root=root, output=output,
                                             directory=directory, stem=stem, relative=relative)
                 except (OSError, ValueError) as exc:
-                    issue("QA6", sc, str(exc))
+                    if ux_step:
+                        issue("UX0", sc, f"{ux_step} could not save {kind}: {exc}")
+                    else:
+                        issue("QA6", sc, str(exc))
                     return None
 
             for name, raw in attachments.items():
@@ -303,17 +309,46 @@ def build_evidence(report, *, exit_code, head, packets, choices, root: Path, out
                     continue
                 step_id = f"{test_id}-S{number}"
                 captured = {}
-                for kind in _ATTACHMENTS[layer]:
+                measure_ux = ux and layer == "web"
+                formats = _ATTACHMENTS[layer] | _UX_ATTACHMENTS if measure_ux else _ATTACHMENTS[layer]
+                for kind in formats:
                     name = f"qa-{number}-{kind}"
+                    ux_kind = kind in _UX_ATTACHMENTS
                     if name not in attachments:
-                        issue("QA6", sc, f"{step_id} lacks {kind}")
+                        issue("UX0" if ux_kind else "QA6", sc, f"{step_id} lacks {kind}")
                     else:
-                        ref = copy(attachments[name], kind, _ATTACHMENTS[layer], f"{step_id}-{kind}")
+                        ref = copy(attachments[name], kind, formats, f"{step_id}-{kind}",
+                                   ux_step=step_id if ux_kind else None)
                         if ref:
                             captured[kind] = ref
+                measured = {}
+                if measure_ux:
+                    error = attachments.get(f"qa-{number}-ux-error")
+                    if error is not None:
+                        try:
+                            detail = json.loads(base64.b64decode(error["body"], validate=True))
+                        except (KeyError, TypeError, ValueError):
+                            detail = "unreadable error attachment"
+                        issue("UX0", sc, f"{step_id} ux-error: {detail}")
+                    # Keep the small measurements available to dossier builders without resolving artifact refs.
+                    measured["axe"] = {}
+                    for kind, size in (("url", None), ("axe", "desktop"), ("axe-phone", "phone")):
+                        if kind not in captured:
+                            continue
+                        try:
+                            contents = (directory / f"{step_id}-{kind}{formats[kind][1]}").read_text(encoding="utf-8")
+                            if size is None:
+                                measured["url"] = contents.strip()
+                            else:
+                                violations = json.loads(contents)["violations"]
+                                if not isinstance(violations, list):
+                                    raise ValueError("expected a list of violations")
+                                measured["axe"][size] = violations
+                        except (OSError, KeyError, TypeError, ValueError) as exc:
+                            issue("UX0", sc, f"{step_id} could not read {kind}: {exc}")
                 entry["steps"].append({"id": step_id, "refs": refs, "layer": layer, "title": label,
                                        "status": "failed" if step.get("error") else "passed", "attachments": captured,
-                                       "reporter_title": step["title"],
+                                       "reporter_title": step["title"], **measured,
                                        **({"error": step["error"]} if step.get("error") else {})})
             trace = directory / f"{test_id}-trace.zip"
             if "trace" in entry["attachments"] and trace.is_file():

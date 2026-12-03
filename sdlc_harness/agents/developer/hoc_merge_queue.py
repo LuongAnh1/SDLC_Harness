@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -241,7 +242,8 @@ def _preview_index(root: Path):
     source = _git(root, "rev-parse", "--path-format=absolute", "--git-path", "index").stdout
     with TemporaryDirectory(prefix="hoc-index-") as temp:
         index = Path(temp) / "index"
-        index.write_bytes(Path(os.fsdecode(source.rstrip(b"\r\n"))).read_bytes())
+        # copy2 keeps the index mtime, so Git still re-reads racily clean entries (same-second, same-size edits).
+        shutil.copy2(Path(os.fsdecode(source.rstrip(b"\r\n"))), index)
         env = {**os.environ, "GIT_INDEX_FILE": str(index)}
         _git(root, "add", "--all", env=env)
         yield env

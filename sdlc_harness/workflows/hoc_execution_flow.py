@@ -14,17 +14,20 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 from queue import Empty, Queue
+from shlex import join as shell_join
 from threading import Condition, Event, Lock, Thread, get_ident
 from typing import Protocol
+from uuid import uuid4
 
 from ..agents.developer import hoc_agent_state as states
 from ..agents.developer import hoc_merge_queue as git
 from ..agents.developer import hoc_packets as packets
 from ..agents.developer import hoc_qa_packets as qa_packets
+from ..agents.developer import hoc_ux_packets as ux_packets
 from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..events import emit_current
-from ..llm.codex import CodexTurn
+from ..llm.codex import CodexMcp, CodexTurn
 from ..profiles import VerificationStagePolicy, get_project_profile
 from ..repo_context.plan_facts import package_of
 from ..repo_context.providers import relative_import_closure
@@ -33,9 +36,10 @@ from ..storage.runtime import RuntimeStore
 from ..verification.registry import resolve_verification_preparation_specs, resolve_verification_stage_specs
 from ..verification.runner import HARNESS_LANE_STAGES, MAX_OUTPUT_CHARS, VerificationRunner
 from ..workspaces.agent_worktrees import AgentWorktrees
-from .hoc_e2e import SelectedTestRunner, e2e_command, run_selected_tests
+from .hoc_e2e import AGENT_CONFIG, SelectedTestRunner, e2e_command, fresh_run_database, run_selected_tests
 from .hoc_execution_report import execution_metrics, is_finding_repair_round
-from . import hoc_qa, hoc_resources
+from .hoc_ux_report import evidence_html
+from . import hoc_qa, hoc_resources, hoc_ux
 from .hoc_qa_runtime import OUTPUT as QA_OUTPUT, check_sources as check_qa_sources, run_evidence as run_qa_evidence
 from .hoc_qa_runtime import staged_qa_files
 
@@ -61,18 +65,28 @@ _FLOW_EVENTS = {
     "QaTurnStarted", "QaTurnChecked", "QaEvidenceRun", "QaRepairStarted", "QaReview", "QaFlakyRerun",
     "QaResources", "QaMemoryWait", "QaPaused", "QaSlots", "QaCalibration", "QaBrowserQueue", "TurnAlert",
     "QaReviewRerun",
+    "UxEvidenceRun", "UxDossier", "UxReview", "UxRoundStarted", "UxRepairStarted", "UxFixAnswer",
+    "UxTurnChecked", "UxCommit", "UxRecheck", "UxCompleted", "UxFlakyRerun",
 }
 _INTEGRATION_ROUNDS = 2
 _BUDGET_EXHAUSTED = "Integration repair budget exhausted"
 _QA_BUDGET_EXHAUSTED = "QA repair budget exhausted"
+_UX_BUDGET_EXHAUSTED = "UX repair budget exhausted"
 _INTEGRATION_BUDGET = "integration_repairs"
 _QA_BUDGET = "qa_repairs"
+_UX_BUDGET = "ux_repairs"
+_BUDGET_PREFIXES = {_INTEGRATION_BUDGET: _BUDGET_EXHAUSTED, _QA_BUDGET: _QA_BUDGET_EXHAUSTED,
+                    _UX_BUDGET: _UX_BUDGET_EXHAUSTED}
+_BUDGET_EPOCHS = {_QA_BUDGET: "qa_epoch", _UX_BUDGET: "ux_epoch"}
+# SU spends rounds on UI fixes and on the tests ux adapts to them (owner 2026-12-01); the others keep two
+_DEFAULT_LIMITS = {_UX_BUDGET: 3}
+_UX_TURN_TIMEOUT = 3600  # ux fixes the UI, adapts journeys and browser specs and runs them in one turn (owner 2026-12-01)
 _FAILURE_TEXT = 12_000  # characters of failing-test detail a repair packet carries
 
 
 class _Worker(Protocol):
     def turn(self, *, role: str, root: Path, task: str, timeout: int, read_only: bool = False,
-             env: dict[str, str] | None = None) -> CodexTurn: ...
+             env: dict[str, str] | None = None, mcp: CodexMcp | None = None) -> CodexTurn: ...
 
 
 @dataclass(frozen=True)
@@ -96,6 +110,9 @@ class HocExecutionContext:
     integration_facts: str = ""
     plan_report: str = ""
     pipeline_runner: VerificationRunner | None = None
+    # Recreates the run database before each full pipeline (owner 2026-12-01); None uses hoc_e2e.fresh_run_database
+    # with the real pipeline and nothing with a stand-in `pipeline_runner`.
+    database_reset: Callable[[Path], None] | None = None
     selected_test_runner: SelectedTestRunner = run_selected_tests
     approval_commit: str | None = None
     # Opens the run's services for one integration turn and yields the turn's extra environment (hoc_e2e.py).
@@ -123,6 +140,9 @@ class HocExecutionContext:
     qa_ram_mode: str = "safe"
     qa_source_checker: Callable[[Path, list[str]], dict[str, list[dict[str, str]]]] = check_qa_sources
     qa_runner: Callable[..., tuple[dict, int]] = run_qa_evidence
+    ux_enabled: bool = False
+    ux_session: Callable[[Path], AbstractContextManager[dict]] | None = None
+    ux_web_package: str | None = None
 
 
 @dataclass(frozen=True)
@@ -184,23 +204,25 @@ def extend_integration_budget(
     directory = store.run_dir(run_id) / "hoc_execution"
     record_path, events_path = directory / "flow_v1.json", directory / "agent_events.jsonl"
     record = json.loads(record_path.read_text(encoding="utf-8"))
-    prefix = _QA_BUDGET_EXHAUSTED if budget == _QA_BUDGET else _BUDGET_EXHAUSTED
+    prefix = _BUDGET_PREFIXES[budget]
     if not str((record.get("stopped") or {}).get("reason", "")).startswith(prefix):
-        label = "QA" if budget == _QA_BUDGET else "integration"
+        label = prefix.split()[0].lower() if budget == _INTEGRATION_BUDGET else prefix.split()[0]
         raise HarnessError("budget_not_exhausted", f"The H-OC run did not stop on its {label} repair budget.",
                            run_id=run_id)
     events = [json.loads(line) for line in events_path.read_bytes().splitlines() if line.strip()]
-    epoch = record.get("qa_epoch", 0)
+    epoch_key = _BUDGET_EPOCHS.get(budget)
+    epoch = record.get(epoch_key, 0)
     current = next((int(event["limit"]) for event in reversed(events)
                     if event["type"] == "BudgetExtended" and event.get("budget") == budget
-                    and (budget != _QA_BUDGET or event.get("qa_epoch", 0) == epoch)), _INTEGRATION_ROUNDS)
+                    and (epoch_key is None or event.get(epoch_key, 0) == epoch)),
+                   _DEFAULT_LIMITS.get(budget, _INTEGRATION_ROUNDS))
     if limit <= current:
         raise HarnessError("budget_limit_invalid", f"The new limit must exceed the current {current} rounds.",
                            run_id=run_id)
     event = {"type": "BudgetExtended", "agent_id": "integration", "version": len(events) + 1,
              "budget": budget, "limit": limit, "previous": current, "reason": reason, "at": _now()}
-    if budget == _QA_BUDGET:
-        event["qa_epoch"] = epoch
+    if epoch_key is not None:
+        event[epoch_key] = epoch
     with events_path.open("ab") as log:
         log.write((json.dumps(event, ensure_ascii=True) + "\n").encode())
         log.flush()
@@ -222,7 +244,7 @@ def resume_after_stop(store: RuntimeStore, run_id: str, *, reason: str) -> dict[
     stopped = record.get("stopped") or {}
     if not stopped:
         raise HarnessError("execution_not_stopped", "The H-OC run is not stopped.", run_id=run_id)
-    if str(stopped.get("reason", "")).startswith((_BUDGET_EXHAUSTED, _QA_BUDGET_EXHAUSTED)):
+    if str(stopped.get("reason", "")).startswith(tuple(_BUDGET_PREFIXES.values())):
         raise HarnessError("execution_resume_budget", "A spent repair budget is resumed with adjust-budget.",
                            run_id=run_id)
     event = append_resumed(events_path, reason=reason, stopped_reason=stopped.get("reason"))
@@ -290,13 +312,25 @@ def last_review(events, epoch, *, run_id) -> tuple[str, int, str]:
     return step, min(row["version"] for row in reviews if row["step"] == step), str(evidence[-1]["head"])
 
 
-def append_resumed(events_path: Path, *, reason: str, stopped_reason: object) -> dict[str, object]:
+def append_resumed(events_path: Path, *, reason: str, stopped_reason: object,
+                   ux_epoch: int | None = None) -> dict[str, object]:
     """One ExecutionResumed journal row: an AgentStopped before it no longer stops a replay, and own-gate fix chains
     count again from here (owner resumes follow a fixed Harness defect or a new QA epoch)."""
 
-    events = [json.loads(line) for line in events_path.read_bytes().splitlines() if line.strip()]
+    with events_path.open("r+b") as log:
+        data = log.read()
+        end = data.rfind(b"\n") + 1
+        if end != len(data):
+            log.truncate(end)
+    events = [json.loads(line) for line in data[:end].splitlines() if line.strip()]
+    if ux_epoch is not None:
+        for row in reversed(events):
+            if row["type"] == "ExecutionResumed" and row.get("ux_epoch") == ux_epoch and row["reason"] == reason:
+                return row
     event = {"type": "ExecutionResumed", "agent_id": "integration", "version": len(events) + 1,
              "reason": reason, "stopped_reason": stopped_reason, "at": _now()}
+    if ux_epoch is not None:
+        event["ux_epoch"] = ux_epoch
     with events_path.open("ab") as log:
         log.write((json.dumps(event, ensure_ascii=True) + "\n").encode())
         log.flush()
@@ -329,6 +363,7 @@ class _Execution:
         self.main = get_ident()
         self.requests = Queue()
         self.stop = Event()
+        self._in_su = False
         self.stop_lock = Lock()
         self.stopped_by = None
         self.transport_error: HarnessError | None = None
@@ -444,10 +479,11 @@ class _Execution:
         return self._budget_limit(_INTEGRATION_BUDGET)
 
     def _budget_limit(self, budget):
+        epoch_key = _BUDGET_EPOCHS.get(budget)
         return next((int(row["limit"]) for row in reversed(self.events)
                      if row["type"] == "BudgetExtended" and row.get("budget") == budget
-                     and (budget != _QA_BUDGET or row.get("qa_epoch", 0) == self.record.get("qa_epoch", 0))),
-                    _INTEGRATION_ROUNDS)
+                     and (epoch_key is None or row.get(epoch_key, 0) == self.record.get(epoch_key, 0))),
+                    _DEFAULT_LIMITS.get(budget, _INTEGRATION_ROUNDS))
 
     def _repair_round(self, stage: str) -> int:
         rounds = [row["round"] for row in self.events
@@ -538,6 +574,8 @@ class _Execution:
         return claims
 
     def _append(self, actor: _Actor, event_type: str, **fields: object) -> dict[str, object]:
+        if self._in_su:
+            fields.setdefault("ux_epoch", self._stage_epoch("SU"))
         event = {"type": event_type, "agent_id": actor.id, "version": len(self.events) + 1, **fields}
         with self.events_path.open("ab") as log:
             log.write((json.dumps(event, ensure_ascii=True) + "\n").encode())
@@ -601,6 +639,9 @@ class _Execution:
             ("execution_metrics", self.metrics_path),
             ("qa_evidence", self.dir / "qa_evidence_v1.json"),
             ("qa_evidence_markdown", self.dir / "qa_evidence_v1.md"),
+            ("ux_evidence", self.dir / "ux_evidence_v1.json"),
+            ("ux_evidence_markdown", self.dir / "ux_evidence_v1.md"),
+            ("ux_evidence_html", self.dir / "ux_evidence_v1.html"),
         ):
             if path.is_file():
                 artifacts[key] = self.ctx.store.relative(path)
@@ -706,6 +747,16 @@ class _Execution:
                 self._stage_finish("SQ")
                 if not self.stop.is_set():
                     self._save(qa_done=True)
+            if self.ctx.ux_enabled and self.ctx.mode == "b" and not self.stop.is_set() and not self.record.get("ux_done"):
+                self._in_su = True
+                self._save(ux_epoch=self._stage_epoch("SU"))
+                self._stage_start("SU")
+                self._guard(integration, self._ux)
+                self._stage_finish("SU")
+                if self.stop.is_set():
+                    return self._result("stopped")
+                self._save(ux_done=True)
+                self._in_su = False
             if not self.stop.is_set():
                 self._stage_start("S6")
                 self._guard(integration, self._checkpoint)
@@ -714,13 +765,23 @@ class _Execution:
         return self._result("execution_review_pending")
 
     def _stage_epoch(self, stage):
+        if stage == "SU":
+            return self.record.get("ux_epoch", 0)
         return self.record.get("qa_epoch", 0) if stage in {"SQ", "S6"} else 0
 
+    def _stage_epochs(self, stage: str) -> dict[str, int]:
+        if stage == "SU":
+            return {"ux_epoch": self._stage_epoch(stage)}
+        epochs = {"qa_epoch": self._stage_epoch(stage)}
+        if stage == "S6" and self._stage_epoch("SU"):
+            epochs["ux_epoch"] = self._stage_epoch("SU")
+        return epochs
+
     def _stage_start(self, stage: str) -> None:
-        epoch = self._stage_epoch(stage)
-        if not any(row["type"] == "StageStarted" and row["stage"] == stage and row.get("qa_epoch", 0) == epoch
-                   for row in self.events):
-            self._append(self.actors["base"], "StageStarted", stage=stage, started_at=_now(), qa_epoch=epoch,
+        epochs = self._stage_epochs(stage)
+        if not any(row["type"] == "StageStarted" and row["stage"] == stage
+                   and all(row.get(key, 0) == epoch for key, epoch in epochs.items()) for row in self.events):
+            self._append(self.actors["base"], "StageStarted", stage=stage, started_at=_now(), **epochs,
                          agents=[actor.id for actor in self.actors.values() if actor.number is not None] if stage == "S3" else [])
 
     def _stage_finish(self, stage: str, *, end: str | None = None) -> None:
@@ -728,10 +789,10 @@ class _Execution:
             return
         extended = self._last_resume()
         since = extended["version"] if extended else 0  # a stage stopped before an owner extension finishes again
-        epoch = self._stage_epoch(stage)
+        epochs = self._stage_epochs(stage)
         if not any(row["type"] == "StageFinished" and row["stage"] == stage and row["version"] > since
-                   and row.get("qa_epoch", 0) == epoch for row in self.events):
-            self._append(self.actors["base"], "StageFinished", stage=stage, ended_at=end or _now(), qa_epoch=epoch,
+                   and all(row.get(key, 0) == epoch for key, epoch in epochs.items()) for row in self.events):
+            self._append(self.actors["base"], "StageFinished", stage=stage, ended_at=end or _now(), **epochs,
                          status="stopped" if self.stop.is_set() else "done")
 
     def _db_package(self) -> tuple[list[str], str | None]:
@@ -773,10 +834,11 @@ class _Execution:
     def _call(
         self, actor: _Actor, role: str, root: Path, kind: str, task: str, *,
         read_only: bool = False, format_only: bool = False, blocked: int = 0, continuation: str | None = None,
-        held: int = 0,
+        held: int = 0, mcp: CodexMcp | None = None, env: dict[str, str] | None = None,
     ) -> CodexTurn:
         """One worker turn. `continuation` is what a resumed Codex thread gets instead of `task` (the thread already
-        holds the task; owner 2026-11-29: "continue" is enough), `task` stays complete for a fresh session.
+        holds the task; owner 2026-11-29: "continue" is enough), `task` stays complete for a fresh session. `env` is
+        the environment of a session the caller already opened (SU's ux turn runs tests on its services).
 
         During a parallel QA batch the memory guard may pause the turn or hold back one of its browser runs; the
         turn then waits for memory and continues in its session (`held` counts those, `_MEMORY_RETURNS` at most)."""
@@ -792,30 +854,36 @@ class _Execution:
         guard = self._memory if _qa_writer(role) else None
         cancel = Event() if guard else None
         machine = {"cancel": cancel} if guard else {}
+        if mcp is not None:
+            machine["mcp"] = mcp
         try:
             if guard:
                 with self._qa_live_lock:
                     self._qa_starts += 1
                     self._qa_live[role] = (self._qa_starts, cancel)
             measured = next((row for row in reversed(self.events)
-                             if row["type"] == "TurnMeasured" and row["role"] == role), None)
+                             if row["type"] == "TurnMeasured" and row["role"] == role
+                             and (not self._in_su or row.get("ux_epoch") == self._stage_epoch("SU"))), None)
             if measured and measured.get("transport_failed"):
                 continuation = continuation or (
                     f"Continue where you stopped: your previous turn was cut off ({measured.get('error')}). Your "
                     "work so far is in the worktree. Finish the same task and end your answer exactly as it asks.")
                 if not task.startswith(_INTERRUPT):
                     task = _INTERRUPT + "\n\n" + task
-            if _qa_writer(role):
+            timeout = max(self.ctx.timeout, _UX_TURN_TIMEOUT) if role == "ux" else self.ctx.timeout
+            if env is not None:
+                session = lambda _root: nullcontext(env)  # noqa: E731 - the caller's open session
+            elif _qa_writer(role):
                 shared = (self._qa_envs or {}).get(role) or self._qa_env
                 session = (lambda _root: nullcontext(shared)) if shared is not None else self.ctx.qa_session
             else:
                 session = self.ctx.e2e_session if self._runs_specs(role, kind) else None
             if session:
-                with session(root) as env:
-                    reply = self.ctx.worker.turn(role=role, root=root, task=task, timeout=self.ctx.timeout,
-                                                 read_only=read_only, env=env, continuation=continuation, **machine)
+                with session(root) as turn_env:
+                    reply = self.ctx.worker.turn(role=role, root=root, task=task, timeout=timeout,
+                                                 read_only=read_only, env=turn_env, continuation=continuation, **machine)
             else:
-                reply = self.ctx.worker.turn(role=role, root=root, task=task, timeout=self.ctx.timeout,
+                reply = self.ctx.worker.turn(role=role, root=root, task=task, timeout=timeout,
                                              read_only=read_only, continuation=continuation, **machine)
             if reply.outside:
                 raise _Stopped("G13 outside worktree: " + ", ".join(reply.outside))
@@ -859,11 +927,13 @@ class _Execution:
                     "again now. Continue where you stopped (your work so far is in the worktree) and end your answer "
                     "exactly as the task asks.")
             return self._call(actor, role, root, kind, note + "\n\n" + task, read_only=read_only,
-                              format_only=format_only, blocked=blocked, continuation=note, held=held + 1)
-        note = (f"G15: the Harness stopped one of your commands as it started.\n{returned}\nDo not run it again. "
+                              format_only=format_only, blocked=blocked, continuation=note, held=held + 1, mcp=mcp,
+                              env=env)
+        action = "MCP tools" if returned.startswith("G15 forbidden MCP tool ") else "commands"
+        note = (f"G15: the Harness stopped one of your {action} as it started.\n{returned}\nDo not run it again. "
                 "Continue the same task without it and end your answer exactly as the task asks.")
         return self._call(actor, role, root, kind, note + "\n\n" + task, read_only=read_only,
-                          format_only=format_only, blocked=blocked + 1, continuation=note, held=held)
+                          format_only=format_only, blocked=blocked + 1, continuation=note, held=held, mcp=mcp, env=env)
 
     def _pause_youngest(self) -> None:
         """Hard memory limit: pause the QA turn that started last, also when it is the only one (owner 2026-11-30:
@@ -950,8 +1020,11 @@ class _Execution:
             reason = f"the group ran {took:.1f} min against a peer median of {peers[len(peers) // 2]:.1f} min"
         self._append(actor, "TurnAlert", role=role, minutes=round(took, 1), reason=reason, qa_epoch=epoch)
 
-    def _formatted(self, actor, role, root, kind, task, parse, *, read_only=False):
-        reply = self._call(actor, role, root, kind, task, read_only=read_only)
+    def _formatted(self, actor, role, root, kind, task, parse, *, read_only=False, mcp=None, env=None):
+        options = {"mcp": mcp} if mcp is not None else {}
+        if env is not None:
+            options["env"] = env
+        reply = self._call(actor, role, root, kind, task, read_only=read_only, **options)
         try:
             return reply, parse(reply.completion.content)
         except ValueError as exc:
@@ -960,7 +1033,7 @@ class _Execution:
             reply = self._call(
                 actor, role, root, kind,
                 f"Format-only retry. Do not change any file.\nThe Harness could not read your answer: {exc}\n\n" + task,
-                read_only=read_only, format_only=True,
+                read_only=read_only, format_only=True, **options,
             )
         return reply, parse(reply.completion.content)
 
@@ -1571,7 +1644,7 @@ class _Execution:
             return existing
         head = git._clean_head(self.h)
         if self.record.get("integration_done"):
-            self._audit_finding_locks(head, self._red_findings().values())
+            self._audit_finding_locks(self.record["ux_base_head"] if self._in_su else head, self._red_findings().values())
         if attempt == 2:
             first = next(row for row in self._actor_events(actor, "PipelineFinished") if row["step"] == step)
             if head != first["head"]:
@@ -1579,6 +1652,12 @@ class _Execution:
         policy = self.ctx.verification_policy
         stage_ids = tuple(stage for stage in policy.stage_ids if stage not in HARNESS_LANE_STAGES)
         start = _now()
+        # Every pipeline sees migrations and the seed only (owner 2026-12-01: r4 SU epoch 5, red journeys stopped
+        # before their clean-up and their published rows pushed a seeded article off an e2e spec's first page).
+        if self.ctx.database_reset is not None:
+            self.ctx.database_reset(self.h)
+        elif self.ctx.pipeline_runner is None:
+            fresh_run_database(self.h, run_id=self.ctx.run_id, verification_policy=policy)
         runner = self.ctx.pipeline_runner or VerificationRunner()
         result = runner.run_harness_stages(target_path=self.h, run_id=self.ctx.run_id,
                                            verification_policy=policy, stage_ids=stage_ids)
@@ -1996,7 +2075,7 @@ class _Execution:
         return all(line.startswith("H-OC qa-") and line.endswith(" journeys") for line in subjects.splitlines())
 
     def _qa_commit(self, files, message):
-        """Commit exactly these journey files on H (main thread only, so parallel groups never mix commits)."""
+        """Commit exactly the given paths on H (main thread only, so parallel QA groups never mix commits)."""
 
         if not files:
             return None
@@ -2454,6 +2533,8 @@ class _Execution:
     def _qa_view(self, evidence, group, tag=""):
         view = json.loads(json.dumps({sc: evidence["scenarios"][sc] for sc in group if sc in evidence["scenarios"]}))
         folder = f"view{tag}"
+        # SQ evidence lives under qa/, SU's under ux/ (reviewer-qa judges ux-adapted journeys, owner 2026-12-01)
+        roots = ((self.dir / "qa").resolve(), (self.dir / "ux").resolve())
         stale = self.h / qa_packets.QA_LOCAL / folder
         if stale.is_dir() and not stale.is_symlink():
             for old in stale.iterdir():
@@ -2464,7 +2545,7 @@ class _Execution:
                     frames = []
                     for number, ref in enumerate(entry.get("frames", ()), 1):
                         source = (self.ctx.store.repo_root / ref).resolve()
-                        if not source.is_relative_to((self.dir / "qa").resolve()) or not source.is_file():
+                        if not any(source.is_relative_to(root) for root in roots) or not source.is_file():
                             raise _Stopped("Missing QA evidence frame")
                         dest = self._qa_local(f"{folder}/{source.parent.name}-{source.name}")
                         dest.write_bytes(source.read_bytes())
@@ -2476,7 +2557,7 @@ class _Execution:
                         entry["frames"] = frames
                     for kind, ref in entry["attachments"].items():
                         source = (self.ctx.store.repo_root / ref).resolve()
-                        if not source.is_relative_to((self.dir / "qa").resolve()) or not source.is_file():
+                        if not any(source.is_relative_to(root) for root in roots) or not source.is_file():
                             raise _Stopped("Missing QA evidence attachment")
                         dest = self._qa_local(f"{folder}/{source.parent.name}-{source.name}")
                         dest.write_bytes(source.read_bytes())
@@ -2516,8 +2597,9 @@ class _Execution:
             head = git._clean_head(self.h)
             # the same session reviews the group again after a repair: say so (owner 2026-11-30, r4 epoch 5)
             earlier = [row for row in self._qa_events("QaReview") if row["group"] == group and row["step"] != step]
-            again = None if not earlier else {"step": step, "head": head, "problems": [
-                row for row in earlier[-1]["verdicts"] if row["verdict"] != "satisfied"]}
+            # in SU the session last reviewed this group in SQ (owner 2026-12-01): always a new header
+            again = None if not earlier and not self._in_su else {"step": step, "head": head, "problems": [
+                row for row in (earlier[-1]["verdicts"] if earlier else []) if row["verdict"] != "satisfied"]}
             packet = qa_packets.review_packet(group, reading, facts,
                                               [evidence["scenarios"][sc]["choice"]["spec"] for sc in group
                                                if evidence["scenarios"][sc]["choice"]["spec"]], tests, role=role,
@@ -2622,6 +2704,400 @@ class _Execution:
                 trigger = pipeline["version"]
                 feedback = {index: {"pipeline": self._pipeline_fix(pipeline)} for index in range(len(groups))}
 
+    def _ux_events(self, kind):
+        return [row for row in self._actor_events(self.actors["integration"], kind)
+                if row.get("ux_epoch") == self._stage_epoch("SU")]
+
+    def _ux_step(self, kind, step):
+        return next((row for row in self._ux_events(kind) if row["step"] == step), None)
+
+    def _ux_event(self, kind, **fields):
+        return self._append(self.actors["integration"], kind, **fields)
+
+    def _ux_reserve(self, kind, step, *, cost, **fields):
+        previous = self._ux_step(kind, step)
+        if previous:
+            return previous
+        used = sum(row["cost"] for event in ("UxRoundStarted", "UxRepairStarted") for row in self._ux_events(event))
+        if used + cost > self._budget_limit(_UX_BUDGET):
+            raise _Stopped(f"{_UX_BUDGET_EXHAUSTED} at {step}")
+        return self._ux_event(kind, step=step, cost=cost, **fields)
+
+    def _ux_read(self, event):
+        return json.loads((self.ctx.store.repo_root / event["ref"]).read_text(encoding="utf-8"))
+
+    def _ux_evidence(self, step, packets_by_sc, head, *, tag):
+        # SQ's flaky rule (owner 2026-12-01): SU never edits tests/qa, so a red journey whose spec is unchanged since the
+        # passed SQ evidence runs once more on the same H; a product race must not stop SU or reach the web-only agent.
+        first, evidence = self._ux_evidence_attempt(step, packets_by_sc, head, tag=tag)
+        specs = evidence["failed_specs"]
+        if first["status"] == "passed" or not specs or any(not issue.get("sc") for issue in evidence["issues"]) or any(
+            git._git(self.h, "diff", "--quiet", "--no-ext-diff", self.record["ux_base_head"], head, "--",
+                     f":(literal){file}", check=False).returncode != 0 for file in specs
+        ):
+            return first, evidence
+        second, rerun = self._ux_evidence_attempt(step + "-flaky", packets_by_sc, head, tag=tag)
+        if not self._ux_step("UxFlakyRerun", step):
+            self._ux_event("UxFlakyRerun", step=step, specs=specs, first_ref=first["ref"], rerun_ref=second["ref"],
+                           status=second["status"])
+        return second, rerun
+
+    def _ux_evidence_attempt(self, step, packets_by_sc, head, *, tag):
+        previous = self._ux_step("UxEvidenceRun", step)
+        if previous:
+            return previous, self._ux_read(previous)
+        if git._clean_head(self.h) != head:
+            raise _Stopped(f"H moved before SU evidence {step}")
+        ctx = self.ctx
+        directory = self.dir / "ux" / step
+        try:
+            raw, code = ctx.qa_runner(self.h, store=ctx.store, run_id=ctx.run_id,
+                                      verification_policy=ctx.verification_policy, extra_env={
+                                          "SDLC_QA_UX": "1", "SDLC_QA_AXE_PATH": str(hoc_ux.axe_script(ctx.store.runtime_root)),
+                                      })
+            evidence = hoc_qa.build_evidence(
+                raw, exit_code=code, head=head, packets=packets_by_sc,
+                choices={sc: packet["choice"] for sc, packet in packets_by_sc.items()},
+                root=self.h, output=self.h / QA_OUTPUT, directory=directory, relative=ctx.store.relative, ux=True,
+            )
+        except (HarnessError, ValueError, KeyError, TypeError) as exc:
+            raise _Stopped(f"SU evidence {step} is inconclusive: {exc}") from exc
+        if git._clean_head(self.h) != head:
+            raise _Stopped(f"H changed during SU evidence {step}")
+        hoc_ux.label_shots(evidence, ctx.store.repo_root, tag)
+        path = directory / "evidence.json"
+        ctx.store._write_json(path, evidence)
+        return self._ux_event("UxEvidenceRun", step=step, head=head, status=evidence["status"], tag=tag,
+                              ref=ctx.store.relative(path)), evidence
+
+    def _ux_view_path(self, step, document):
+        ref = f"{qa_packets.QA_LOCAL}/ux/{step}/{document}"
+        git._git(self.h, "check-ignore", "-q", "--", ref)
+
+    def _ux_dossier(self, step, evidence, scope, ac_web):
+        previous = self._ux_step("UxDossier", step)
+        if previous:
+            return previous["view"], self._ux_read(previous)
+        ax, notes = hoc_ux.axe_items(evidence)
+        dossier = hoc_ux.dossier(evidence, ax, notes, scope, ac_web)
+        self._ux_view_path(step, "dossier.md")
+        view = hoc_ux.ux_view(dossier, source_root=self.ctx.store.repo_root, h=self.h, name=step)
+        path = self.dir / "ux" / step / "dossier.json"
+        self.ctx.store._write_json(path, dossier)
+        self._ux_event("UxDossier", step=step, view=view, ref=self.ctx.store.relative(path))
+        return view, dossier
+
+    def _ux_check(self, facts):
+        self._qa_snapshot("ux-check.json", facts)
+
+    def _ux_mcp(self, session, role):
+        log = self.ctx.store.artifact_path(self.ctx.run_id, f"codex_{role}_{uuid4().hex}_mcp.log")
+        return session["mcp"](role, log)
+
+    def _ux_review(self, step, view, dossier, head):
+        previous = self._ux_step("UxReview", step)
+        if previous:
+            return previous
+        facts = {"pages": list(dossier["pages"]), "steps": {
+            page: [visit["step"] for visit in item["visits"]] for page, item in dossier["pages"].items()}}
+        self._ux_check(facts)
+        role = "reviewer-ux"
+        with staged_qa_files(self.h, tool_only=True), self.ctx.ux_session(self.h) as session:
+            packet = ux_packets.review_packet(view, web_url=session["web_url"], ax=dossier["ax"],
+                                              guidance=session["guidance"])
+            reply, (findings, outside) = self._formatted(
+                self.actors["integration"], role, self.h, "ux_review", packet,
+                lambda answer: ux_packets.parse_ux_review(answer, pages=facts["pages"], steps_by_page=facts["steps"]),
+                read_only=True, mcp=self._ux_mcp(session, role),
+            )
+        if git._clean_head(self.h) != head:
+            raise _Stopped("The read-only UX reviewer changed H")
+        return self._ux_event("UxReview", step=step, findings=findings, outside_web=outside, session_id=reply.session_id)
+
+    def _ux_tree(self):
+        with git._preview_index(self.h) as env:
+            return git._git(self.h, "write-tree", env=env).stdout.strip().decode("ascii")
+
+    def _ux_commit(self, step, checked):
+        previous = self._ux_step("UxCommit", step)
+        if previous:
+            return previous
+        head = git._head_without_merge(self.h)
+        files = checked["files"]
+        message = f"H-OC {step}"
+        if head == checked["base"]:
+            if self._ux_tree() != checked["tree"]:
+                raise _Stopped(f"H no longer matches the checked files for {step}")
+            if files:
+                head = self._qa_commit([f":(literal){file}" for file in files], message)
+                if not head:
+                    raise _Stopped(f"No commit was created for the checked files at {step}")
+        if files:
+            # The checked snapshot is durable even if the process died between git commit and its journal row.
+            parent, tree, subject = git._git(self.h, "show", "-s", "--format=%P%n%T%n%s", head).stdout.decode().splitlines()
+            if (parent, tree, subject) != (checked["base"], checked["tree"], message):
+                raise _Stopped(f"H has an unexpected commit for {step}")
+        if git._clean_head(self.h) != head or (not files and head != checked["base"]):
+            raise _Stopped(f"H changed while recording the SU commit for {step}")
+        return self._ux_event("UxCommit", step=step, head=head, sha=head if files else None,
+                              rows=checked["rows"], files=files)
+
+    def _ux_fix(self, step, head, round_base, view, ax, findings, ac_web, web_package, feedback):
+        committed = self._ux_step("UxCommit", step)
+        if committed:
+            return committed
+        since = next((row["version"] for row in reversed(self.events) if row["type"] == "ExecutionResumed"), 0)
+        failures = 0
+        attempt = 0
+        while True:
+            turn = f"{step}-turn-{attempt + 1}"
+            checked = self._ux_step("UxTurnChecked", turn)
+            if checked is None:
+                if git._head_without_merge(self.h) != head:
+                    raise _Stopped(f"H moved before the UX turn {turn}")
+                try:
+                    checked = self._ux_check_turn(turn, head, round_base, view, ax, findings, ac_web, web_package, feedback)
+                except ValueError as exc:
+                    self._ux_event("UxTurnChecked", step=turn, status="invalid", reason=str(exc))
+                    raise _Stopped(f"Invalid UX fixes after the format retry: {exc}") from exc
+            if checked["status"] == "accepted":
+                return self._ux_commit(step, checked)
+            if checked["status"] == "invalid" and checked["version"] > since:
+                raise _Stopped(f"Invalid UX fixes after the format retry: {checked['reason']}")
+            failures += checked["version"] > since
+            feedback = checked.get("issues", checked.get("reason"))
+            if failures > _FIX_BUDGET:
+                raise _Stopped(f"UX turn fix budget exhausted at {step}: {feedback}")
+            attempt += 1
+
+    def _ux_check_turn(self, turn, head, round_base, view, ax, findings, ac_web, web_package, feedback):
+        answer = self._ux_step("UxFixAnswer", turn)
+        if answer is None:
+            ids = {"ax_ids": [row["id"] for row in ax], "ux_ids": [row["id"] for row in findings]}
+            facts = {**ids, "web_package": web_package}
+            if round_base != head:
+                facts["round_base"] = round_base
+            self._ux_check(facts)
+            # the whole QA fixture and config: ux runs the journeys it adapts (owner 2026-12-01)
+            with staged_qa_files(self.h), self.ctx.ux_session(self.h) as session:
+                packet = ux_packets.fix_packet(
+                    view, ax=ax, findings=findings, web_package=web_package, ac_web=ac_web, web_url=session["web_url"],
+                    checks=[shell_join(self.commands[stage]) for stage in ("typecheck", "unit")],
+                    guidance=session["guidance"],
+                    tests={"journeys": e2e_command(qa_packets.QA_CONFIG), "e2e": e2e_command(AGENT_CONFIG)},
+                )
+                if round_base != head:
+                    packet = ("List all changes since the start of this round, including changes already committed "
+                              "in it. The self-check compares against the same round base.\n\n" + packet)
+                if feedback:
+                    packet = ("# Repair feedback\nAfter your change some journeys, browser specs or checks failed, or "
+                              "the QA reviewer found a scenario no longer proven. Where only a UI detail the AC does "
+                              "not require moved, update the test (web steps only, same step list); otherwise fix "
+                              f"the UI.\n{json.dumps(feedback, ensure_ascii=False)}\n\n" + packet)
+                reply, rows = self._formatted(self.actors["integration"], "ux", self.h, "ux_fix", packet,
+                                              lambda text: ux_packets.parse_ux_fixes(text, **ids),
+                                              mcp=self._ux_mcp(session, "ux"), env=session.get("test_env"))
+            answer = self._ux_event("UxFixAnswer", step=turn, rows=rows, session_id=reply.session_id)
+        if git._head_without_merge(self.h) != head:
+            raise _Stopped(f"The UX agent moved H during {turn}")
+        files = sorted(row[3:] for row in git._paths(git._status(self.h)))
+        changes = hoc_ux.working_changes(self.h, round_base) if round_base != head else files
+        issues = ux_packets.check_ux_files(changes, answer["rows"], web_package=web_package)
+        if issues:
+            return self._ux_event("UxTurnChecked", step=turn, status="rejected", issues=issues)
+        tree = self._ux_tree()
+        gate = self._gate(self.h)
+        if git._head_without_merge(self.h) != head or self._ux_tree() != tree:
+            raise _Stopped(f"The typecheck/unit gate changed H during {turn}")
+        if not gate.ok:
+            issues = [{"stage": gate.stage, "reason": gate.summary, "log_ref": gate.log_ref}]
+            return self._ux_event("UxTurnChecked", step=turn, status="rejected", issues=issues)
+        return self._ux_event("UxTurnChecked", step=turn, status="accepted", base=head, files=files, tree=tree,
+                              gate=asdict(gate), rows=answer["rows"])
+
+    def _ux_after(self, step, before, packets_by_sc, view, ax, findings, ac_web, web_package, feedback, qa, groups):
+        head = base = before["head"]
+        attempt = 0
+        unsatisfied = set()  # QA groups whose last SU review was not satisfied: reviewed again whatever changed
+        while True:
+            turn = step if attempt == 0 else f"{step}-repair-{attempt}"
+            start = head
+            commit = self._ux_fix(turn, head, base, view, ax, findings, ac_web, web_package, feedback)
+            head = commit["head"]
+            observed, after = self._ux_evidence(turn + "-after", packets_by_sc, head, tag="after")
+            issues = [*after["issues"], *hoc_ux.journey_step_changes(before, after)]
+            pipeline = self._pipeline(turn + "-pipeline") if after["status"] == "passed" and not issues else None
+            verdicts = {}
+            if pipeline and pipeline["status"] == "passed":
+                # ux adapted journeys itself (owner 2026-12-01): an independent reviewer-qa judges again every group
+                # whose journeys this turn changed, and every group it found unproven before
+                changed = set(git._changed(self.h, start, head))
+                pending = sorted(unsatisfied | {index for index, group in enumerate(groups)
+                                                if any(qa_packets.spec_for(sc) in changed for sc in group)})
+                if pending:
+                    with staged_qa_files(self.h, tool_only=True):
+                        reviews = self._run_jobs(
+                            [(self._qa_review, (f"{turn}-qa-review", groups[index], qa, after, index + 1))
+                             for index in pending],
+                            len(pending) if self.ctx.qa_parallel > 1 else 1,
+                        )
+                    verdicts = {index: bad for index, review in zip(pending, reviews)
+                                if (bad := [row for row in review["verdicts"] if row["verdict"] != "satisfied"])}
+                    unsatisfied = set(verdicts)
+                if not verdicts:
+                    return commit, observed, after
+            attempt += 1
+            repair_step = f"{step}-repair-{attempt}"
+            repair = self._ux_step("UxRepairStarted", repair_step)
+            if repair is None:
+                if verdicts:
+                    feedback = {"qa_review": [row for rows in verdicts.values() for row in rows]}
+                elif pipeline:
+                    feedback = {"pipeline": self._pipeline_fix(pipeline)}
+                else:
+                    feedback = {
+                        "journey_issues": issues,
+                        "failed_steps": [{"step": item["id"], "error": item["error"]}
+                                         for scenario in after["scenarios"].values() for test in scenario["tests"]
+                                         for item in test["steps"] if item.get("error")],
+                    }
+                repair = self._ux_reserve("UxRepairStarted", repair_step, cost=1, scope="verification", feedback=feedback)
+            feedback = repair["feedback"]
+
+    def _ux_comparison_steps(self, before, findings, changed):
+        affected = set(hoc_ux.affected_scenarios(changed, self.ctx.design_trace, before["scenarios"]))
+        cited = {row["step"] for row in findings}
+        return [item["id"] for sc, item in hoc_ux._web_steps(before) if sc in affected or item["id"] in cited]
+
+    def _ux_recheck(self, step, number, before, after, findings, fixes, ax_before, ax_after, next_ux_number):
+        previous = self._ux_step("UxRecheck", step)
+        if previous:
+            return previous
+        base, head = before["head"], after["head"]
+        changed = git._changed(self.h, base, head)
+        steps = self._ux_comparison_steps(before, findings, changed)
+        self._ux_view_path(step, "pairs.md")
+        pairs = hoc_ux.pair_view(before, after, steps, source_root=self.ctx.store.repo_root, h=self.h, name=step)
+        pages = {}
+        for _, item in hoc_ux._web_steps(after):
+            pages.setdefault(hoc_ux.page_key(item["url"]), []).append(item["id"])
+        diffs = {file: git._git(self.h, "diff", "--no-ext-diff", base, head, "--", f":(literal){file}")
+                 .stdout.decode("utf-8", "replace") for file in sorted(changed)
+                 if re.search(r"\.(?:test|spec|qa)\.", PurePosixPath(file).name)}  # unit tests, browser specs, journeys
+        stat = git._git(self.h, "diff", "--stat", base, head).stdout.decode("utf-8", "replace")
+        self._ux_check({"pages": list(pages), "steps": pages, "ux_ids": [row["id"] for row in findings],
+                        "rows": fixes, "test_files": list(diffs), "next_ux_number": next_ux_number})
+        packet = ux_packets.recheck_packet(pairs, fixes=fixes, findings=findings, ax_before=ax_before, ax_after=ax_after,
+                                           diff_stat=stat, round_number=number, head=head, test_diffs=diffs,
+                                           next_ux_number=next_ux_number)
+        with staged_qa_files(self.h, tool_only=True):
+            reply, (verdicts, new, tests) = self._formatted(
+                self.actors["integration"], "reviewer-ux", self.h, "ux_recheck", packet,
+                lambda text: ux_packets.parse_ux_recheck(text, findings=findings, rows=fixes, pages=pages,
+                                                        steps_by_page=pages, test_files=diffs, next_ux_number=next_ux_number),
+                read_only=True,
+            )
+        if git._clean_head(self.h) != head:
+            raise _Stopped("The read-only UX recheck changed H")
+        return self._ux_event("UxRecheck", step=step, head=head, pairs=pairs, verdicts=verdicts, steps=steps,
+                              new_findings=new, test_changes=tests, session_id=reply.session_id)
+
+    def _ux_finish(self, prefix, head, ax_before, ax_after, findings, outside, comparisons):
+        if git._clean_head(self.h) != head:
+            raise _Stopped("H changed before the SU evidence could be finalized")
+        pipeline = self._actor_events(self.actors["integration"], "PipelineFinished")[-1]
+        if pipeline["head"] != head or pipeline["status"] != "passed":
+            if self._pipeline(f"{prefix}-final-pipeline")["status"] != "passed":
+                raise _Stopped("The final SU head has no passing pipeline")
+        commits = self._ux_events("UxCommit")
+        checks = self._ux_events("UxRecheck")
+        path = self.dir / "ux_evidence_v1.json"
+        result = {"schema": "ux_evidence_v1", "status": "passed", "head": head, "ux_epoch": self._stage_epoch("SU"),
+                  "sq_head": self.record["ux_base_head"], "ax_before": ax_before, "ax_after": ax_after,
+                  "findings": findings, "outside_web": outside, "commits": [row["sha"] for row in commits if row["sha"]],
+                  "comparisons": comparisons,
+                  "fixes": [{**fix, "step": row["step"]} for row in commits for fix in row["rows"]],
+                  "verdicts": [{**entry, "step": row["step"]} for row in checks for entry in row["verdicts"]],
+                  "test_changes": [{**entry, "step": row["step"]} for row in checks for entry in row["test_changes"]],
+                  "flaky_reruns": [{key: row[key] for key in ("step", "specs", "first_ref", "rerun_ref", "status")}
+                                   for row in self._ux_events("UxFlakyRerun")],
+                  "evidence": [{key: row[key] for key in ("step", "head", "tag", "status", "ref")}
+                               for row in self._ux_events("UxEvidenceRun")]}
+        self.ctx.store._write_json(path, result)
+        path.with_suffix(".md").write_text("\n".join([
+            "# SU UX evidence", "", f"SQ head `{result['sq_head']}`", f"SU head `{head}`", "",
+            f"AX findings before SU {len(ax_before)} and after SU {len(ax_after)}.",
+            f"Reviewer findings {len(findings)}. Outside-web findings {len(outside)}.",
+            *(f"Flaky journey rerun at {row['step']}: {', '.join(row['specs'])} ({row['status']} on rerun)."
+              for row in result["flaky_reruns"]), "",
+            *(f"- UX commit `{sha}`" for sha in result["commits"]), "", "[Evidence and verdicts](ux_evidence_v1.json)", "",
+        ]), encoding="utf-8")
+        path.with_suffix(".html").write_text(evidence_html(result, root=self.ctx.store.repo_root, directory=self.dir),
+                                            encoding="utf-8")
+        self._ux_event("UxCompleted", step=prefix, head=head, ref=self.ctx.store.relative(path))
+
+    def _ux(self):
+        prefix = f"ux-{self._stage_epoch('SU')}"
+        if self._ux_step("UxCompleted", prefix):
+            return
+        if not self.record.get("qa_done"):
+            raise _Stopped("SU needs passing SQ evidence")
+        sq = json.loads((self.dir / "qa_evidence_v1.json").read_text(encoding="utf-8"))
+        if sq["status"] != "passed" or sq["issues"]:
+            raise _Stopped("SU needs passing SQ evidence")
+        self._save(ux_base_head=sq["head"])
+        web_package = self.ctx.ux_web_package
+        if web_package is None or self.ctx.ux_session is None:
+            raise _Stopped("SU needs a pinned web package and UX service session")
+        packets_by_sc = sq["scenarios"]
+        qa, groups = hoc_qa.build_scenarios(self.ctx.requirement_trace, self.ctx.design_trace, self.ctx.design_markdown)
+        ac_web = {sc: {ac["id"]: ac["web"] for ac in packet["acs"] if ac.get("web")} for sc, packet in qa.items()}
+        start = self.record.get("ux_start_head", sq["head"])
+        repo_files = git._paths(git._git(self.h, "ls-tree", "-rz", "--name-only", start).stdout)
+        scope = hoc_ux.ui_scope(self.ctx.design_trace, web_package, repo_files)
+        before_run, before = self._ux_evidence(f"{prefix}-before", packets_by_sc, start, tag="before")
+        if before["status"] != "passed" or before["issues"]:
+            raise _Stopped(f"SU before evidence is inconclusive at {start}: {before['issues']}")
+        view, initial = self._ux_dossier(f"{prefix}-before", before, scope, ac_web)
+        review = self._ux_review(f"{prefix}-review", view, initial, before["head"])
+        findings = list(review["findings"])
+        all_findings = findings.copy()
+        ax_before = ax = ax_after = initial["ax"]
+        feedback = None
+        comparisons = []
+        number = 1
+        while ax or findings:
+            step = f"{prefix}-round-{number}"
+            self._ux_reserve("UxRoundStarted", step, cost=int(number > 1), round=number, head=before["head"])
+            if number > 1:
+                view, _ = self._ux_dossier(step + "-input", before, scope, ac_web)
+            commit, after_run, after = self._ux_after(
+                step, before, packets_by_sc, view, ax, findings, ac_web, web_package, feedback, qa, groups,
+            )
+            ax_after, _ = hoc_ux.axe_items(after)
+            next_ux_number = max((int(row["id"][3:]) for row in all_findings), default=0) + 1
+            check = self._ux_recheck(step + "-recheck", number, before, after, findings, commit["rows"], ax, ax_after,
+                                     next_ux_number)
+            steps = check.get("steps")
+            if steps is None:
+                steps = self._ux_comparison_steps(before, findings, git._changed(self.h, before["head"], after["head"]))
+            comparisons.append({"round": number, "steps": steps, "before_ref": before_run["ref"],
+                                "after_ref": after_run["ref"], "ax_before": ax, "ax_after": ax_after})
+            all_findings.extend(check["new_findings"])
+            remaining = [row for row in check["verdicts"] if row["verdict"] in {"not_resolved", "regressed", "rejection_refused"}]
+            weakened = [row for row in check["test_changes"] if row["verdict"] == "weakened"]
+            weakened_files = {row["file"] for row in weakened}
+            repair_ids = {row["id"] for row in commit["rows"] if weakened_files.intersection(row["files"])}
+            open_ids = {row["id"] for row in remaining} | repair_ids
+            findings = [row for row in findings if row["id"] in open_ids] + check["new_findings"]
+            carried = [row for row in ax if row["id"] in repair_ids and not any(
+                all(row[key] == item[key] for key in ("page", "rule", "selector")) for item in ax_after)]
+            ax = [*ax_after, *({**row, "id": f"AX-{index}"} for index, row in enumerate(carried, len(ax_after) + 1))]
+            feedback = {"verdicts": remaining, "test_changes": weakened}
+            before_run, before = after_run, after
+            number += 1
+        self._ux_finish(prefix, before["head"], ax_before, ax_after, all_findings, review["outside_web"], comparisons)
+
     def _checkpoint(self) -> None:
         integration = self.actors["integration"]
         pipeline = self._actor_events(integration, "PipelineFinished")[-1]
@@ -2685,17 +3161,29 @@ class _Execution:
         if self.ctx.qa_enabled:
             path = self.dir / "qa_evidence_v1.json"
             qa = json.loads(path.read_text(encoding="utf-8"))
-            if qa["head"] != tip or qa["status"] != "passed":
+            sq_head = self.record["ux_base_head"] if self.record.get("ux_done") else tip
+            if qa["head"] != sq_head or qa["status"] != "passed":
                 raise _Stopped("The final H head has no passing SQ evidence")
             report["qa"] = {
                 "head": qa["head"], "scenario_count": len(qa["scenarios"]),
                 "evidence_ref": ctx.store.relative(path),
                 "evidence_page": ctx.store.relative(self.dir / "qa_evidence_v1.md"),
             }
+        if self.record.get("ux_done"):
+            ux = json.loads((self.dir / "ux_evidence_v1.json").read_text(encoding="utf-8"))
+            page = self.dir / "ux_evidence_v1.html"
+            if (ux["head"] != tip or ux["sq_head"] != self.record["ux_base_head"] or ux["status"] != "passed"
+                    or git._clean_head(self.h) != tip or not page.is_file()):
+                raise _Stopped("The final H head has no passing SU evidence")
+            report["ux"] = {
+                **{key: ux[key] for key in ("sq_head", "findings", "verdicts", "fixes", "test_changes", "outside_web", "commits")},
+                "ax_before": len(ux["ax_before"]), "ax_after": len(ux["ax_after"]),
+                "evidence_page": ctx.store.relative(page),
+            }
         ctx.store._write_json(self.execution_report, report)
         self._write_notes(report)
         self._stage_finish("S6")
-        ctx.store._write_json(self.metrics_path, execution_metrics(self.events))
+        ctx.store._write_json(self.metrics_path, execution_metrics(self.events, ux_epoch=self._stage_epoch("SU")))
 
     def _project_report_events(self, kind, *fields):
         return [{key: row[key] for key in ("agent_id", *fields) if key in row}
@@ -2739,5 +3227,8 @@ class _Execution:
                          f"{spec['first_log_ref']} → {spec['rerun_log_ref']}")
         if report.get("qa"):
             lines += ["", "[QA theo kịch bản](qa_evidence_v1.md)"]
+        if report.get("ux"):
+            lines += ["", f"Grade the A/B comparison at the SQ head `{report['ux']['sq_head']}`, before SU commits.",
+                      "", "[SU UX evidence](ux_evidence_v1.html)"]
         lines += ["", "[Base report](base_report_v1.json)", ""]
         self.execution_notes.write_text("\n".join(lines), encoding="utf-8")
