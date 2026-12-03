@@ -439,6 +439,7 @@ CONFIG_SECTIONS: tuple[dict[str, object], ...] = (
             _field("SDLC_HOC_BASE_REVIEW_PAUSE", "Pause after H-OC base review", "boolean", True, "Dừng để owner duyệt base trước khi chạy agent."),
             _field("SDLC_HOC_QA_ENABLED", "H-OC scenario QA", "boolean", True, "Chạy QA theo kịch bản sau review S5."),
             _field("SDLC_HOC_UX_ENABLED", "H-OC UX review", "boolean", False, "Chạy SU sau SQ ở mode b."),
+            _field("SDLC_HOC_TEST_FIRST", "H-OC test first", "boolean", True, "Chạy unit test trước khi viết code ở S1 và S3."),
             _field(
                 "SDLC_HOC_QA_PARALLEL", "H-OC QA parallel groups", "integer", 3,
                 "Số nhóm SC mà stage QA chạy cùng lúc (viết journey và sửa); reviewer-qa chấm mọi nhóm cùng lúc khi > 1.",

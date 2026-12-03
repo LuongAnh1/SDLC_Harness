@@ -166,7 +166,7 @@ def _table_rows(lines: Sequence[str], header: tuple[str, ...], *, allow_empty_ce
         if len(cells) < 3 or cells[0] or cells[-1]:
             raise ValueError(f"Expected a Markdown table with columns {', '.join(header)}")
         path, *values = cells[1:-1]
-        rows.append((path.strip(" ").replace(r"\|", "|"), *(cell.strip().replace(r"\|", "|") for cell in values)))
+        rows.append((_unwrap_path_cell(path).replace(r"\|", "|"), *(cell.strip().replace(r"\|", "|") for cell in values)))
     if (len(rows) < 3 or rows[0] != header or len(rows[1]) != len(header)
             or not all(re.fullmatch(r":?-{3,}:?", cell) for cell in rows[1])):
         raise ValueError(f"Expected a non-empty Markdown table with columns {', '.join(header)}")
@@ -238,13 +238,17 @@ def reviewer_scope_packet(
     outside: Mapping[str, OutsideFile],
     reasons: Mapping[str, str],
     diff: str,
+    test_first_evidence: Mapping[str, Mapping[str, str]] | None = None,
 ) -> str:
-    """Render a read-only review request for shared or unowned changes."""
+    """Render a read-only review request for scope extensions and locked test edits."""
 
     if not outside or outside.keys() != reasons.keys():
         raise ValueError("Scope review requires reasons for exactly the outside files")
-    if any(file.kind not in {"shared", "unowned"} for file in outside.values()):
-        raise ValueError("Only shared or unowned files can be reviewed")
+    if any(file.kind not in {"shared", "unowned", "test_first_locked"} for file in outside.values()):
+        raise ValueError("Only shared or unowned files and locked test disputes can be reviewed")
+    evidence = test_first_evidence or {}
+    if evidence.keys() != {path for path, file in outside.items() if file.kind == "test_first_locked"}:
+        raise ValueError("Scope review requires test-first evidence for exactly the locked files")
     lines = [
         "# reviewer-scope", "", "Read-only review. Do not change any file.",
         "Read the approved Requirement and `design.md` in `docs/sdlc-local/`.",
@@ -254,10 +258,31 @@ def reviewer_scope_packet(
     for path, file in sorted(outside.items()):
         cells = (path, file.kind, ", ".join(file.tasks) or "none", reasons[path])
         lines.append("| " + " | ".join(cell.replace("|", r"\|").replace("\n", "<br>") for cell in cells) + " |")
+    if evidence:
+        lines += ["", "## Test-first evidence", "", "| File | Expect | T log ref | Why |", "| --- | --- | --- | --- |"]
+        for path, row in sorted(evidence.items()):
+            cells = (path, row["expect"], row["log_ref"], row["why"])
+            lines.append("| " + " | ".join(cell.replace("|", r"\|").replace("\n", "<br>") for cell in cells) + " |")
     lines += [
         "", "## Outside diff", "", "```diff", diff.rstrip("\n"), "```", "",
-        "For each file, decide whether the edit is needed for the turn's units and acceptable for the tasks "
-        "that own or use the file.",
+        ("For each shared or unowned file, decide whether the edit is needed for the turn's units and acceptable "
+         "for the tasks that own or use the file.") if evidence else
+        ("For each file, decide whether the edit is needed for the turn's units and acceptable for the tasks "
+         "that own or use the file."),
+    ]
+    if evidence:
+        lines.append(
+            "For each test_first_locked file, accept only when the edit addresses an assertion that the approved "
+            "Requirement or Design does not require, or that contradicts either. Reject any edit that drops or "
+            "weakens an AC assertion."
+        )
+    lines += [
+        # r4 2026-12-03: agent-3's U-13 made comment queries nullable and the integration task's smoke check stopped
+        # compiling; the reviewer rejected the null checks as outside the turn and the agent had to stop the run.
+        "The gate runs typecheck and unit tests on the whole repository, so this turn's contract change can break files "
+        "of tasks that have not started yet (for example the integration task, which runs after every agent's work has "
+        "merged). Accept a minimal edit that only keeps such a file compiling or its existing checks passing with this "
+        "turn's change; reject an edit that does that task's own work.",
         "Return only a `| File | Verdict | Reason |` table with one row per listed file. "
         "Use plain paths, `accept` or `reject`, and a non-empty reason for each verdict.", "",
     ]
@@ -291,27 +316,41 @@ def _feedback(events: Iterable[Mapping[str, object]]) -> list[str]:
             lines.append(f"- Fix requested for {', '.join(event['groups'])} ({event['kind']})")
         elif kind == "ScopeExtended":
             lines.append(f"- Scope extended for {', '.join(event['groups'])} · files {', '.join(event['files'])}")
-        elif kind not in {"TurnStarted", "Delivered", "AgentStopped"}:
+        elif kind not in {"TurnStarted", "Delivered", "AgentStopped", "TestFirstChecked"}:
             raise ValueError(f"Unknown H-OC event type {kind!r}")
     return lines or ["- None."]
 
 
-def reviewer_base_packet(units: Sequence[str], diff_ref: str) -> str:
+def _review_test_first(test_first_ref: str | None) -> list[str]:
+    if test_first_ref is None:
+        return []
+    return [
+        f"Read the test-first evidence in `{test_first_ref}`, including each file's Proves, Expect, red/green log refs, "
+        "Why, and accepted disputes. Check every already_holds claim and every accepted dispute against the approved "
+        "Requirement and Design. Check that each red test proves its claimed ACs. Report any error as a normal F-n finding.",
+    ]
+
+
+def reviewer_base_packet(units: Sequence[str], diff_ref: str, *, test_first_ref: str | None = None) -> str:
     return "\n".join([
         "# reviewer-base", "", "Read-only review. Do not change any file.",
         f"Read the base diff in `{diff_ref}` and the approved Requirement and Design in `docs/sdlc-local/`.",
         f"Review the base units {', '.join(units) or 'none'}. Use only their unit IDs and approved Requirement/Design IDs.",
+        *_review_test_first(test_first_ref),
         "", "Return `none` or a `## Findings` section with this table.",
         "", "| F-n | Units | Requirement/Design ID | Problem | Evidence |",
         "| --- | --- | --- | --- | --- |", "",
     ])
 
 
-def reviewer_final_packet(plan_ref: str, diff_ref: str, pipeline_ref: str) -> str:
+def reviewer_final_packet(
+    plan_ref: str, diff_ref: str, pipeline_ref: str, *, test_first_ref: str | None = None,
+) -> str:
     return "\n".join([
         "# reviewer-final", "", "Read-only review. Do not change any file.",
         "Read the approved Requirement and Design in `docs/sdlc-local/`.",
         f"Review the Plan in `{plan_ref}`, the full diff in `{diff_ref}` and the pipeline result in `{pipeline_ref}`.",
+        *_review_test_first(test_first_ref),
         "Return `none` or a `## Findings` section with this table. Cite approved unit and Requirement/Design IDs.",
         "", "| F-n | Units | Requirement/Design ID | Problem | Evidence |",
         "| --- | --- | --- | --- | --- |", "",
@@ -350,6 +389,97 @@ def _optional_turn_table(answer: str, title: str, header: tuple[str, ...], *, al
     section = lines[headings[0] + 1:]
     end = next((i for i, line in enumerate(section) if re.match(r"#{1,6} ", line.strip())), len(section))
     return _table_rows(section[:end], header, allow_empty_cells=allow_empty_cells)
+
+
+_MD_LINK = re.compile(r"^\[[^\]]*\]\(<?([^)>]+)>?\)$")
+
+
+def _unwrap_path_cell(cell: str) -> str:
+    """The first cell of every H-OC table without backticks, quotes or a Markdown link around it. Other whitespace
+    stays, so a control character is still rejected (r4 2026-12-03: agent-3 wrote `smoke.ts` in backticks in its Out of
+    scope table twice and the run stopped; the turn packets themselves list paths in backticks)."""
+
+    text = cell.strip(" ")
+    unwrapped = text.strip("`\"'")
+    link = _MD_LINK.match(unwrapped)
+    return link.group(1) if link else unwrapped
+
+
+def _plain_cell_path(cell: str) -> str:
+    """A path cell as agents write it: bare, in backticks or quotes, or as a Markdown link to the file."""
+
+    text = cell.strip().strip("`\"'").strip()
+    link = _MD_LINK.match(text)
+    return (link.group(1) if link else text).strip().strip("`").strip()
+
+
+def _test_first_rows(
+    answer: str, title: str, header: tuple[str, ...], *, allow_empty_cells=False, find_header=False,
+) -> dict[str, tuple[str, ...]]:
+    """Read one table section leniently, as QA's find_table does (owner 2026-11-29; r4 2026-12-03 agent-2 and agent-3
+    lost a correction turn each to a summary line after the table and to a path in backticks): the table ends at its
+    first non-table line and path cells lose backticks, quotes or a Markdown link. With `find_header` a missing heading
+    is not an error either: the table is found by its header row."""
+
+    parse_turn_end(answer)
+    lines = _answer_lines(answer)[:-1]
+    headings = [i for i, line in enumerate(lines) if line.strip() == title]
+    if len(headings) > 1:
+        raise ValueError(f"Expected at most one {title} section")
+    wanted = [name.casefold() for name in header]
+    if headings:
+        start = headings[0] + 1
+    else:
+        start = next((i for i, line in enumerate(lines) if find_header and line.strip().startswith("|")
+                      and [cell.strip().casefold() for cell in line.strip().strip("|").split("|")] == wanted), None)
+        if start is None:
+            return {}
+    table = []
+    for line in lines[start:]:
+        text = line.strip()
+        if not text and not table:
+            continue
+        if not text.startswith("|"):
+            break
+        cells = re.split(r"(?<!\\)\|", text)
+        if len(table) >= 2 and len(cells) >= 3:
+            cells[1] = " " + _plain_cell_path(cells[1]) + " "
+        table.append("|".join(cells))
+    return _unique_rows(_table_rows(table, header, allow_empty_cells=allow_empty_cells), "File")
+
+
+def parse_test_first(
+    answer: str, *, intent_files: Collection[str], changed_tests: Collection[str],
+) -> dict[str, dict[str, str]]:
+    """Require a declaration for exactly the union of intent and changed unit test files."""
+    rows = _test_first_rows(answer, "## Test-first", ("File", "Proves", "Expect", "Why"), allow_empty_cells=True,
+                            find_header=True)
+    if not rows or rows.keys() != set(intent_files).union(changed_tests):
+        raise ValueError("## Test-first must list exactly the unit intent files and changed unit tests")
+    result = {}
+    for path, (proves, expect, why) in rows.items():
+        if not proves or expect not in {"red", "already_holds"} or (expect == "already_holds" and not why):
+            raise ValueError(f"Invalid test-first declaration for {path!r}")
+        result[path] = {"proves": proves, "expect": expect, "why": why}
+    return result
+
+
+def parse_test_disputes(answer: str) -> dict[str, str]:
+    """Read the optional reasons for changing locked test files."""
+    return {path: values[0] for path, values in _test_first_rows(answer, "## Test disputes", ("File", "Why")).items()}
+
+
+def locked_test_lines(files: Collection[str], *, where: str) -> list[str]:
+    if not files:
+        return []
+    return [
+        "", "## Locked unit tests", "",
+        *[f"- `{path}`" for path in sorted(set(files))],
+        "Make these locked tests pass with product changes. Edit a locked test only if it asserts something the "
+        "approved Requirement or Design does not require or contradicts either. Keep that edit and list its plain "
+        f"repo path and reason in a `## Test disputes` table {where}. Reviewer-scope decides.",
+        "| File | Why |", "| --- | --- |",
+    ]
 
 
 def parse_product_fixes(answer: str, units: Collection[str] | None) -> list[dict[str, str]]:
@@ -478,7 +608,8 @@ def _fix_lines(fix: Mapping[str, object]) -> list[str]:
         if fix.get("causes"):
             for cause in fix["causes"]:
                 why = cause["cause"]
-                if why not in {"parallel", "review_rejected", "finding_test_locked", "finding_test_only_tests", "protected_path", "qa_journey_scope"}:
+                if why not in {"parallel", "review_rejected", "finding_test_locked", "finding_test_only_tests",
+                               "protected_path", "qa_journey_scope", "test_first_locked"}:
                     raise ValueError(f"Unknown scope rejection cause {why!r}")
                 lines.append(f"- `{cause['file']}` · `{why}` · {cause['detail']}")
         else:
@@ -567,11 +698,19 @@ def turn_packet(
     e2e_command: str | None = None,
     expect_red: bool = False,
     protected_paths: Collection[str] = (),
+    test_first_step: Mapping[str, object] | None = None,
+    test_first_locked: Collection[str] = (),
 ) -> str:
-    """Render a normal or fix turn. The caller supplies new Design paths and undelivered events."""
+    """Render a normal, fix, or test-first turn.
+
+    A test_first_step supplies Plan-shaped intents, existing_tests paths, and optional correction rows (file, problem).
+    """
 
     if mode not in {"a", "b"}:
         raise ValueError(f"Unknown H-OC execution mode {mode!r}")
+    test_step = test_first_step is not None
+    if test_step and test_first_locked:
+        raise ValueError("The test-first steps must be sent separately")
     selected = _tasks(plan, tasks)
     shared_worktree = tuple(tasks) in {("base",), ("integration",)}
     parents = {task.partition("#")[0] for task in tasks}
@@ -589,9 +728,12 @@ def turn_packet(
         f"# {'Fix' if fix is not None else 'Work'} turn for {role}", "",
         f"Mode {mode.upper()}.",
         "Work in the integration worktree H." if shared_worktree else "Work in your own agent worktree.",
+        "Other agents work in parallel on separate files." if mode == "b" and not shared_worktree and test_step else
         "Other agents work in parallel on separate files (shared barrels are allowed)."
         if mode == "b" and not shared_worktree else "You are the only agent working on this task.",
-        "The Harness commits your changes and runs the gate.", "",
+        "Test-first step T. Write or update only the unit test files in the write scope. "
+        "The Harness rejects changes to product code, fixtures, helpers, and any other non-test file."
+        if test_step else "The Harness commits your changes and runs the gate.", "",
         "Read the approved Requirement and `design.md` in `docs/sdlc-local/`.",
     ]
     if role != "base":
@@ -622,33 +764,63 @@ def turn_packet(
     new_files.update(clean_path(path) for task in selected for path in task["new_tests"])
     extended = set(extensions)
     scope = write_scope(plan, tasks, barrels=barrels) | extended
+    tests = {clean_path(path) for task in selected for path in task["tests"]}
+    intents = [
+        intent for intent in plan["test_intents"] if intent["task"] in parents
+        and (integration_pass is None or (intent["level"] == "ui") == (integration_pass == 2))
+    ]
+    if test_step:
+        intents = test_first_step["intents"]
+        tests = set(test_first_step["existing_tests"])
+        scope &= tests | {intent["path"] for intent in intents}
     lines += ["", "## Write scope", ""]
     lines += [
         f"- `{path}`" + (" (new)" if path in new_files else "") + (" (extended)" if path in extended else "")
         for path in sorted(scope) if not is_protected_path(path, protected_paths)
     ] or ["- None."]
     lines += ["", "## Existing tests", ""]
-    tests = {clean_path(path) for task in selected for path in task["tests"]}
     lines += [f"- `{path}`" for path in sorted(tests)] or ["- None."]
     lines += ["", "## Test intents", "", "| Proves | Level | File | What it checks |", "| --- | --- | --- | --- |"]
-    for intent in plan["test_intents"]:
-        if intent["task"] in parents:
-            if integration_pass is not None and (intent["level"] == "ui") != (integration_pass == 2):
-                continue
-            cells = (", ".join(intent["proves"]), intent["level"], f"`{intent['path']}`", intent["intent"])
-            lines.append("| " + " | ".join(cell.replace("|", r"\|").replace("\n", "<br>") for cell in cells) + " |")
+    for intent in intents:
+        cells = (", ".join(intent["proves"]), intent["level"], f"`{intent['path']}`", intent["intent"])
+        lines.append("| " + " | ".join(cell.replace("|", r"\|").replace("\n", "<br>") for cell in cells) + " |")
     lines += ["", _INTENT_RULE, "", "## Allowed commands", ""]
+    commands = (("unit", unit),) if test_step else (("typecheck", typecheck), ("unit", unit))
     lines += [f"- {stage} argv `{json.dumps(list(argv), ensure_ascii=False)}`"
-              for stage, argv in (("typecheck", typecheck), ("unit", unit))]
+              for stage, argv in commands]
     lines.append(_FORBIDDEN_RULE)
+    if test_step:
+        lines += [
+            "", "Assert only what each intent's ACs require. You may run the unit tests with the unit argv above.",
+            # r4 2026-12-03: Vite could not write its temp file in the sandbox and the base agent stopped the run with
+            # BLOCKED, although the Harness itself runs every listed file outside the sandbox.
+            "If the test runner cannot start in your sandbox (for example a permission error), do not return BLOCKED "
+            "for that: still return the table with your expectation. The Harness runs each listed file outside your "
+            "sandbox and sends you its real result when it differs.",
+            "Each file must fail now because the intent's behavior is missing (`red`); a broken setup or typo does "
+            "not count. If the current code already meets the "
+            "intent and all tests in the file pass, declare `already_holds` and explain why for the reviewer to check.",
+            "A test may import a new Design file that does not exist yet. Any other load error is rejected.",
+            "Before the last line return a `## Test-first` table listing every unit intent file and every changed unit "
+            "test file exactly once. Use plain repo paths and cite the relevant AC or IMP IDs in Proves. "
+            "Expect is exactly `red` or `already_holds`.",
+            "| File | Proves | Expect | Why |", "| --- | --- | --- | --- |",
+        ]
+        if test_first_step.get("correction"):
+            lines += ["", "## Test-first correction", "", "Fix the following issues and return a corrected table."]
+            lines += [f"- `{row['file']}` · {row['problem']}" for row in test_first_step["correction"]]
+    else:
+        lines += [
+            "", "If you need to edit outside the write scope, keep the changes and add a `## Out of scope` table "
+            "with columns `| File | Why |` before the last line. List each outside file and its reason using plain paths.",
+            "A reviewer decides before anything is committed. " + (
+                "No agent has started yet: the gate runs typecheck and unit tests on the whole repository, so you may "
+                "edit a later task's file only as far as your base change breaks it (for example a type or a test "
+                "fixture), never to do that task's own work."
+                if role == "base" else "Files owned by or already claimed by another agent are never accepted."),
+        ]
+    lines += locked_test_lines(test_first_locked, where="before the last line")
     lines += [
-        "", "If you need to edit outside the write scope, keep the changes and add a `## Out of scope` table "
-        "with columns `| File | Why |` before the last line. List each outside file and its reason using plain paths.",
-        "A reviewer decides before anything is committed. " + (
-            "No agent has started yet: the gate runs typecheck and unit tests on the whole repository, so you may "
-            "edit a later task's file only as far as your base change breaks it (for example a type or a test "
-            "fixture), never to do that task's own work."
-            if role == "base" else "Files owned by or already claimed by another agent are never accepted."),
         "If you cannot go on, return `BLOCKED: <file> <why>`. Use double quotes around a path with spaces. "
         "Otherwise end your answer with `DONE`.",
         "", "## Since your last turn", "", *_feedback(events), "",

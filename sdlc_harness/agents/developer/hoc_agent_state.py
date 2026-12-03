@@ -17,13 +17,15 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 
-_EVENT_TYPES = {"TurnStarted", "TurnChecked", "MergeFinished", "FixRequested", "ScopeExtended", "Delivered", "AgentStopped"}
+_EVENT_TYPES = {"TurnStarted", "TurnChecked", "MergeFinished", "FixRequested", "ScopeExtended", "Delivered", "AgentStopped",
+                "TestFirstChecked"}
 _CHECK_RESULTS = {"queued", "own_gate_failed", "held"}
 _NO_COMMIT_RESULTS = {"scope_rejected", "no_changes"}
 _MERGE_RESULTS = {"merged", "merge_conflict", "integration_gate_failed"}
 _REPAIR_RESULTS = {"own_gate_failed", "merge_conflict", "integration_gate_failed"}
 _FIX_KINDS = _REPAIR_RESULTS | {"scope_rejected", "reviewer", "integration"}
-_SCOPE_CAUSES = {"parallel", "review_rejected", "finding_test_locked", "finding_test_only_tests", "protected_path", "qa_journey_scope"}
+_SCOPE_CAUSES = {"parallel", "review_rejected", "finding_test_locked", "finding_test_only_tests", "protected_path",
+                 "qa_journey_scope", "test_first_locked"}
 
 
 def _agent_events(agent_id: str, events: Iterable[Mapping[str, object]]) -> list[Mapping[str, object]]:
@@ -92,7 +94,7 @@ def project_agent(
     extensions = []
     for event in history:
         kind, version = event["type"], event["version"]
-        if kind in {"TurnStarted", "TurnChecked", "FixRequested", "ScopeExtended"}:
+        if kind in {"TurnStarted", "TurnChecked", "FixRequested", "ScopeExtended", "TestFirstChecked"}:
             task_groups = tuple(event["groups"])
             if not task_groups or set(task_groups) - groups.keys():
                 raise ValueError(f"Unknown or empty H-OC groups {task_groups!r} for {agent_id}")
@@ -101,6 +103,8 @@ def project_agent(
             if event.get("fix", False):
                 for group in task_groups:
                     attempts[group] += 1
+        elif kind == "TestFirstChecked":
+            checked = version
         elif kind == "TurnChecked":
             checked = version
             result = event["result"]
@@ -147,7 +151,7 @@ def project_agent(
             delivered = cursor
         elif kind == "AgentStopped":
             stopped = True
-        if kind in {"TurnStarted", "TurnChecked"} and event.get("session_id") is not None:
+        if kind in {"TurnStarted", "TurnChecked", "TestFirstChecked"} and event.get("session_id") is not None:
             session_id = event["session_id"]
 
     # Finishes can arrive alongside checks of other commits without replacing the checked turn.

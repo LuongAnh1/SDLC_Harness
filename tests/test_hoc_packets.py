@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -13,8 +14,12 @@ from sdlc_harness.agents.developer.hoc_packets import (
     classify_outside_files,
     parse_out_of_scope,
     parse_scope_review,
+    parse_test_disputes,
+    parse_test_first,
     parse_turn_end,
     reasons_only_packet,
+    reviewer_base_packet,
+    reviewer_final_packet,
     reviewer_scope_packet,
     turn_packet,
     write_scope,
@@ -165,6 +170,59 @@ def test_r4_mode_b_packet_contains_all_groups_in_the_scheduled_turn(plan):
     assert "20261126000100_add_article_drafts/migration.sql" in packet
 
 
+@pytest.mark.parametrize(("mode", "role", "expected"), [
+    ("a", "base", "1af47c9c930b6a8129a4c10ee9bc02818faba5b9b1a8a152c67fd8d3b66dc47a"),
+    ("b", "agent-1", "7d36a799a9cc8be4982143c51867de2e34097b1393655a54547aed64ac45ffa7"),
+])
+def test_legacy_packet_bytes_match_the_pre_test_first_packet(plan, mode, role, expected):
+    tasks = ["base"] if role == "base" else plan["schedule"]["mode_b"]["agents"][0]["turns"][0]
+    packet = turn_packet(plan, tasks, mode=mode, role=role, barrels=(), new_design_files=(),
+                         typecheck=["tsc"], unit=["vitest", "run"])
+    assert sha256(packet.encode("utf-8")).hexdigest() == expected
+
+
+def test_test_first_packet_limits_scope_intents_and_commands_and_lists_corrections(plan):
+    intent = next(row for row in plan["test_intents"] if row["task"] == "G-1" and row["new"])
+    existing = plan["groups"][0]["tests"][0]
+    tasks = plan["schedule"]["mode_b"]["agents"][0]["turns"][0]
+    step = {"intents": [intent], "existing_tests": [existing]}
+    args = dict(mode="b", role="agent-1", barrels=("packages/db/src/index.ts",),
+                new_design_files=(), typecheck=["tsc"], unit=["vitest", "run"])
+    packet = turn_packet(plan, tasks, **args, test_first_step=step)
+    assert "The Harness commits your changes" not in packet
+    assert "Test-first step T" in packet and "fixtures, helpers" in packet
+    # r4 2026-12-03: a sandbox that cannot start the runner must not stop the run; the Harness runs each file itself
+    assert "do not return BLOCKED" in packet and "Expect is exactly `red` or `already_holds`" in packet
+    assert "a new Design file that does not exist yet" in packet
+    scope = packet.split("## Write scope", 1)[1].split("## Existing tests", 1)[0]
+    assert f"`{intent['path']}` (new)" in scope and f"`{existing}`" in scope
+    assert scope.count("- `") == 2
+    assert intent["intent"] in packet
+    assert "`red`" in packet and "`already_holds`" in packet
+    assert "## Test-first" in packet and "| File | Proves | Expect | Why |" in packet
+    assert 'unit argv `["vitest", "run"]`' in packet and "typecheck argv" not in packet
+    assert "## Out of scope" not in packet and "## Test-first correction" not in packet
+
+    problems = ("declared red but passes", "already_holds but fails", "cannot load: transform error", "intent file missing")
+    correction = [{"file": f"src/probe-{i}.test.ts", "problem": problem} for i, problem in enumerate(problems)]
+    corrected = turn_packet(plan, tasks, **args, test_first_step={**step, "correction": correction})
+    assert "return a corrected table" in corrected
+    for row in correction:
+        assert f"`{row['file']}` · {row['problem']}" in corrected
+
+
+def test_test_first_code_packet_keeps_locked_tests_and_routes_disputes(plan):
+    locked, = plan["base"]["tests"]
+    packet = turn_packet(plan, ["base"], mode="a", role="base", barrels=(), new_design_files=(),
+                         typecheck=["tsc"], unit=["vitest", "run"], test_first_locked=[locked])
+    assert "The Harness commits your changes" in packet
+    assert f"## Locked unit tests\n\n- `{locked}`" in packet
+    assert "Make these locked tests pass with product changes" in packet
+    assert "approved Requirement or Design" in packet and "Reviewer-scope decides" in packet
+    assert "## Test disputes" in packet and "| File | Why |" in packet
+    assert "Test-first step T" not in packet
+
+
 def test_slice_scope_limits_design_files_to_its_units(plan):
     group = plan["groups"][0]
     group["slices"] = [group["units"][:1], group["units"][1:]]
@@ -236,6 +294,7 @@ def test_reviewer_scope_packet_supplies_tasks_reasons_and_diff(plan):
     assert "| src/new.ts | unowned | none | Support a new branch. |" in packet
     assert diff in packet
     assert "needed for the turn's units and acceptable for the tasks that own or use the file." in packet
+    assert "tasks that have not started yet" in packet and "minimal edit that only keeps such a file compiling" in packet
     assert "| File | Verdict | Reason |" in packet
 
 
@@ -245,6 +304,108 @@ def test_reviewer_scope_packet_rejects_parallel_files(plan):
             plan, ["G-1"], outside={"src/other.ts": OutsideFile("parallel", ("G-2",), ("agent-2",))},
             reasons={"src/other.ts": "Need an API."}, diff="",
         )
+
+
+def test_reviewer_scope_packet_includes_exact_evidence_for_locked_tests(plan):
+    locked = "src/locked.test.ts"
+    shared = "src/shared.ts"
+    args = dict(outside={locked: OutsideFile("test_first_locked", ("G-1",)), shared: OutsideFile("shared", ("base",))},
+                reasons={locked: "AC-2 allows this", shared: "Caller uses it"}, diff="- old\n+ new")
+    evidence = {locked: {"expect": "already_holds", "log_ref": "logs/t.json", "why": "The old code covers AC-2"}}
+    packet = reviewer_scope_packet(plan, ["G-1"], **args, test_first_evidence=evidence)
+    assert f"| {locked} | test_first_locked | G-1 | AC-2 allows this |" in packet
+    assert f"| {locked} | already_holds | logs/t.json | The old code covers AC-2 |" in packet
+    assert "For each shared or unowned file" in packet
+    assert "approved Requirement or Design does not require" in packet
+    assert "Reject any edit that drops or weakens an AC assertion" in packet
+    with pytest.raises(ValueError, match="exactly the locked files"):
+        reviewer_scope_packet(plan, ["G-1"], **args)
+
+
+@pytest.mark.parametrize(("render", "args"), [
+    (reviewer_base_packet, (["U-1"], "base.diff")),
+    (reviewer_final_packet, ("plan.md", "final.diff", "pipeline.md")),
+])
+def test_reviewers_check_test_first_evidence_only_when_supplied(render, args):
+    assert "test-first evidence" not in render(*args)
+    packet = render(*args, test_first_ref="docs/sdlc-local/test-first.md")
+    assert "`docs/sdlc-local/test-first.md`" in packet
+    assert "red/green log refs" in packet and "each red test proves its claimed ACs" in packet
+    assert "Check every already_holds claim and every accepted dispute" in packet
+    assert "normal F-n finding" in packet
+
+
+_TEST_FIRST = "## Test-first\n| File | Proves | Expect | Why |\n| --- | --- | --- | --- |\n"
+_TEST_DISPUTES = "## Test disputes\n| File | Why |\n| --- | --- |\n"
+
+
+def test_parse_test_first_lists_union_of_intents_and_changes():
+    intent, changed = "src/with space.test.ts", "src/changed.test.ts"
+    answer = (_TEST_FIRST + f"| {intent} | AC-1 | red | |\n"
+              f"| {changed} | AC-2 | already_holds | Existing case covers it |\nDONE")
+    assert parse_test_first(answer, intent_files=[intent], changed_tests=[intent, changed]) == {
+        intent: {"proves": "AC-1", "expect": "red", "why": ""},
+        changed: {"proves": "AC-2", "expect": "already_holds", "why": "Existing case covers it"},
+    }
+
+
+@pytest.mark.parametrize("table", [
+    "",
+    _TEST_FIRST + "| src/other.test.ts | AC-1 | red | |\n",
+    _TEST_FIRST + "| src/intent.test.ts | AC-1 | red | |\n" * 2,
+    _TEST_FIRST + "| src/intent.test.ts | AC-1 | RED | |\n",
+    _TEST_FIRST + "| src/intent.test.ts | AC-1 | already_holds | |\n",
+    _TEST_FIRST + "| src/intent.test.ts | | red | |\n",
+    _TEST_FIRST + "| src/intent.test.ts | AC-1 | red | |\n| src/extra.test.ts | AC-2 | red | |\n",
+])
+def test_parse_test_first_rejects_bad_rows_or_incorrect_file_set(table):
+    with pytest.raises(ValueError):
+        parse_test_first(table + "DONE", intent_files=["src/intent.test.ts"], changed_tests=[])
+
+
+@pytest.mark.parametrize("answer", [
+    _TEST_FIRST + "| `src/intent.test.ts` | AC-1 | red | |\n\nThe unit run showed 3 failures.\nDONE",
+    "Summary first.\n\n| File | Proves | Expect | Why |\n| --- | --- | --- | --- |\n"
+    "| [intent](src/intent.test.ts) | AC-1 | red | |\nDONE",
+    _TEST_FIRST + "| \"src/intent.test.ts\" | AC-1 | red | |\nDONE",
+])
+def test_parse_test_first_reads_tables_like_qa(answer):
+    # r4 2026-12-03: a summary line after the table and a path in backticks each cost a correction turn
+    assert parse_test_first(answer, intent_files=["src/intent.test.ts"], changed_tests=[]) == {
+        "src/intent.test.ts": {"proves": "AC-1", "expect": "red", "why": ""},
+    }
+
+
+def test_parse_test_disputes_keeps_its_heading_but_not_strict_framing():
+    answer = _TEST_DISPUTES + "| `src/a.test.ts` | AC-2 needs no wording |\n\nOther notes.\nDONE"
+    assert parse_test_disputes(answer) == {"src/a.test.ts": "AC-2 needs no wording"}
+    # The Out of scope table has the same columns, so disputes are read only under their heading
+    assert parse_test_disputes("| File | Why |\n| --- | --- |\n| src/a.ts | reason |\nDONE") == {}
+
+
+def test_parse_test_first_requires_each_changed_file_even_without_an_intent():
+    with pytest.raises(ValueError, match="changed unit tests"):
+        parse_test_first(_TEST_FIRST + "| src/intent.test.ts | AC-1 | red | |\nDONE",
+                         intent_files=["src/intent.test.ts"], changed_tests=["src/changed.test.ts"])
+
+
+def test_parse_test_disputes_is_optional_and_allows_other_sections():
+    assert parse_test_disputes("DONE") == {}
+    answer = (_TEST_DISPUTES + "| src/with space.test.ts | AC-1 allows the alternative |\n\n"
+              "## Out of scope\n| File | Why |\n| --- | --- |\n| src/helper.ts | Shared |\nDONE")
+    assert parse_test_disputes(answer) == {"src/with space.test.ts": "AC-1 allows the alternative"}
+
+
+@pytest.mark.parametrize("rows", [
+    "| src/a.test.ts | |\n",
+    "| ../a.test.ts | Reason |\n",
+    "| /a.test.ts | Reason |\n",
+    "| src/a.test.ts | Reason |\n" * 2,
+    "| src/a.test.ts | Reason |\n" + _TEST_DISPUTES + "| src/b.test.ts | Another reason |\n",
+])
+def test_parse_test_disputes_rejects_bad_or_duplicate_rows(rows):
+    with pytest.raises(ValueError):
+        parse_test_disputes(_TEST_DISPUTES + rows + "DONE")
 
 
 _OUT_OF_SCOPE = "## Out of scope\n\n| File | Why |\n| --- | --- |\n"
@@ -257,6 +418,17 @@ def test_parse_out_of_scope_reads_reasons_before_turn_status():
         "| src/new.ts | Add an adapter. |\n\n## Checks\n\nRan unit tests.\n\nDONE\n"
     )
     assert parse_out_of_scope(answer) == {"src/my file.ts": "Defines `A | B`.", "src/new.ts": "Add an adapter."}
+
+
+def test_every_table_reads_paths_in_backticks_quotes_or_links():
+    # r4 2026-12-03: agent-3 wrote its Out of scope path in backticks twice and the run stopped
+    answer = (_OUT_OF_SCOPE + "| `packages/db/src/smoke.ts` | Null checks for the new contract. |\n"
+              "| [web](src/web.ts) | Type default. |\n| \"src/q.ts\" | Fixture. |\nDONE")
+    assert parse_out_of_scope(answer) == {
+        "packages/db/src/smoke.ts": "Null checks for the new contract.", "src/web.ts": "Type default.", "src/q.ts": "Fixture.",
+    }
+    review = _REVIEW + "| `src/one.ts` | accept | Needed for U-5. |"
+    assert parse_scope_review(review, {"src/one.ts"}) == {"src/one.ts": ScopeVerdict("accept", "Needed for U-5.")}
 
 
 @pytest.mark.parametrize("answer", [

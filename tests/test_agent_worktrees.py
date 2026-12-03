@@ -355,6 +355,9 @@ def test_gate_lock_is_shared_by_different_gate_instances(tmp_path, monkeypatch):
     ("selected", "failed", False),
     ("selected", "skipped", False),
     ("selected", "unattributed", False),
+    ("required", "passed", True),
+    ("required", "skipped", False),
+    ("required_missing", "passed", False),
 ])
 def test_unit_report_gate_distinguishes_expected_and_unexpected_failures(tmp_path, monkeypatch, scope, status, ok):
     policy = build_verification_stage_policy(project=PROJECT)
@@ -370,7 +373,7 @@ def test_unit_report_gate_distinguishes_expected_and_unexpected_failures(tmp_pat
             return subprocess.CompletedProcess(argv, 0, "", "")
         assert argv[:6] == ["fake-npm", "run", "test:unit", "--", "--reporter=default", "--reporter=json"]
         assert argv[7:] == ([file] if scope == "selected" else [])
-        reported = "src/unrelated.test.ts" if scope == "unrelated" else file
+        reported = "src/unrelated.test.ts" if scope in {"unrelated", "required_missing"} else file
         report = fake_unit_report(argv, Path(cwd), {reported: "passed" if status == "unattributed" else status})
         reports.append(report)
         return subprocess.CompletedProcess(argv, int(status in {"failed", "unattributed"}), "", "")
@@ -382,6 +385,8 @@ def test_unit_report_gate_distinguishes_expected_and_unexpected_failures(tmp_pat
         "unrelated": {"allowed_red_unit_files": frozenset({file})},
         "finding": {"finding_unit_files": frozenset({file})},
         "selected": {"unit_file": file},
+        "required": {"required_green_unit_files": frozenset({file})},
+        "required_missing": {"required_green_unit_files": frozenset({file})},
     }[scope]
     result = make_merge_gate(store=store, run_id=RUN, verification_policy=policy, **options)(tmp_path)
     assert result.ok is ok
@@ -394,6 +399,8 @@ def test_unit_report_gate_distinguishes_expected_and_unexpected_failures(tmp_pat
     if scope == "selected":
         expected = "failed" if status == "skipped" else status
         assert result.unit_statuses == (None if status == "unattributed" else {file: expected})
+    if scope in {"required", "required_missing"} and not ok:
+        assert result.summary == f"Test-first files without all passing assertions: {file}"
 
 
 def test_unit_gate_without_result_report_uses_exit_code(tmp_path, monkeypatch):
@@ -416,6 +423,68 @@ def test_unit_gate_without_result_report_uses_exit_code(tmp_path, monkeypatch):
     assert result.ok and result.unit_statuses is None
     with pytest.raises(HarnessError, match="no per-test result report"):
         make_merge_gate(store=store, run_id=RUN, verification_policy=policy, unit_file="a.test.ts")(tmp_path)
+
+
+@pytest.mark.parametrize(("assertions", "message"), [
+    ({}, "Cannot find module './draftFilter' imported from C:/repo/src/probe.test.ts"),
+    ({"assertionResults": []}, "\x1b[31mTransform failed with 1 error: [PARSE_ERROR]\x1b[0m"),
+])
+def test_selected_unit_gate_reports_load_error_but_whole_suite_rejects_it(tmp_path, monkeypatch, assertions, message):
+    policy = build_verification_stage_policy(project=PROJECT)
+    store = RuntimeStore(repo_root=tmp_path, runtime_root=tmp_path / "runtime")
+    path = "src/probe.test.ts"
+    write(tmp_path, "package.json", json.dumps({"scripts": {"typecheck": "fake", "test:unit": "fake"}}))
+    write(tmp_path, path, "test")
+    write(tmp_path, "src/other.test.ts", "test")
+
+    def run(argv, *, cwd, **_):
+        if argv[2] == "typecheck":
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        report = Path(next(arg for arg in argv if arg.startswith("--outputFile.json=")).split("=", 1)[1])
+        report.write_text(json.dumps({
+            "success": False, "numFailedTestSuites": 1, "numFailedTests": 0,
+            "testResults": [{"name": str(Path(cwd) / path), "message": message, "status": "failed", **assertions}],
+        }), encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 1, "", "")
+
+    monkeypatch.setattr(verification.shutil, "which", lambda tool, **options: f"fake-{tool}")
+    monkeypatch.setattr(verification, "_run_bounded", run)
+    args = dict(store=store, run_id=RUN, verification_policy=policy)
+    selected = make_merge_gate(**args, unit_file=path)(tmp_path)
+    assert not selected.ok and selected.stage == "unit"
+    assert selected.unit_statuses == {path: "load_error"}
+    assert selected.summary == message
+    log = json.loads((store.repo_root / selected.log_ref).read_bytes())
+    assert log["stage_results"][0]["unit_load_error"] == message
+    assert log["stage_results"][0]["verified_test_files"] == []
+
+    for options in ({}, {"unit_file": "src/other.test.ts"}):
+        rejected = make_merge_gate(**args, **options)(tmp_path)
+        assert not rejected.ok and rejected.stage == "unit"
+        assert rejected.unit_statuses is None
+        assert "Invalid Vitest unit report" in rejected.summary
+
+
+@pytest.mark.parametrize(("message", "new_file", "expected"), [
+    ("Cannot find module './draftFilter' imported from C:/repo/src/probe.test.ts", "src/draftFilter.ts", True),
+    ("\x1b[31mCannot find module './draftFilter.ts'\x1b[0m", "src/draftFilter.ts", True),
+    ("Cannot find module '../filters' imported from /repo/src/probe.test.ts", "filters/index.tsx", True),
+    ("Cannot find module '../filter.jsx'", "filter.jsx", True),
+    ("Cannot find module './draftFilter'", "src/draftFilter.js", True),
+    ("Cannot find module './draftFilter'", "src/existing.ts", False),
+    ("Cannot find module './draftFilter.js'", "src/draftFilter.ts", True),
+    ("Cannot find module './draftFilter.js'", "src/draftFilter.tsx", True),
+    ("Cannot find module './draftFilter.jsx'", "src/draftFilter.tsx", True),
+    ("Cannot find module './draftFilter.jsx'", "src/draftFilter.ts", False),
+    ("Cannot find module 'draftFilter'", "src/draftFilter.ts", False),
+    ("Cannot find module '/src/draftFilter'", "src/draftFilter.ts", False),
+    ("Cannot find module '../../src/draftFilter'", "src/draftFilter.ts", False),
+    ("Transform failed with 1 error: [PARSE_ERROR]", "src/draftFilter.ts", False),
+    ("TypeError: draftFilter is not a function", "src/draftFilter.ts", False),
+    ("Error text: Cannot find module './draftFilter'", "src/draftFilter.ts", False),
+])
+def test_missing_new_module_only_matches_relative_imports_of_design_files(message, new_file, expected):
+    assert verification.missing_new_module(message, "src/probe.test.ts", {new_file}) is expected
 
 
 def test_vitest_describe_suites_are_not_test_files(tmp_path):

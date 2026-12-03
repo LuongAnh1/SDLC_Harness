@@ -169,8 +169,10 @@ def test_plan_approval_exposes_each_stage_and_pins_inputs_and_config(run):
         "reviewer_model": "pinned-review-model", "reviewer_effort": "medium", "qa_enabled": False, "ux_enabled": False, "qa_parallel": 3,
         "turn_timeout": 3000, "ram_reserve_percent": 15, "ram_floor_percent": 4, "qa_copies": True,
         "qa_ram_mode": "risky",
+        "test_first": True,
     }
     inputs = fakes["contexts"][0]
+    assert inputs.test_first is True
     assert inputs.known_ids == {"R-1", "Q-1", "U-1", "D-1", "SC-1"}
     assert inputs.new_design_files == {"src/base.ts"}
     assert inputs.barrels == [git_fixture.BARREL]
@@ -315,7 +317,7 @@ def test_non_transport_worker_failure_blocks_and_is_persisted(run):
 
 @pytest.mark.parametrize("status", [RUNNING, BASE, FINAL, "blocked", "hoc_execution_approved"])
 def test_restart_restores_plan_and_bundles_all_branch_tips(run, status):
-    execute, store, worktrees, h, baseline, checkpoint, _ = run
+    execute, store, worktrees, h, baseline, checkpoint, fakes = run
     assert execute("approve-checkpoint")["status"] == BASE
     state = store.read_state(RUN)
     state["status"] = status
@@ -337,7 +339,7 @@ def test_restart_restores_plan_and_bundles_all_branch_tips(run, status):
     for name in ("codex_base_session_v1.json", "codex_base_answer.txt", "codex_base_stderr.log",
                  "hoc_gate_1.json", "hoc_pipeline_1.json", "hoc_selected_tests_1.json", "hoc_e2e_prepare_x.json"):
         store.artifact_path(RUN, name).write_bytes(b"artifact")
-    outcome = execute("restart-execution", reason="owner requested")
+    outcome = execute("restart-execution", {"SDLC_HOC_TEST_FIRST": "off"}, reason="owner requested")
     assert outcome["status"] == PLAN
     assert outcome["pending_checkpoint"] == checkpoint
     assert GIT(h, "rev-parse", "HEAD") == baseline
@@ -370,6 +372,26 @@ def test_restart_restores_plan_and_bundles_all_branch_tips(run, status):
     assert (audit / "hoc_selected_tests_1.json").is_file()
     assert worktrees.manager.read(RUN).head_sha == baseline
     assert execute("approve-checkpoint")["status"] == BASE
+    execution = store.read_state(RUN)["hoc_execution"]
+    assert execution["plan_checkpoint"] == checkpoint
+    assert execution["config"]["test_first"] is True
+    assert fakes["contexts"][-1].test_first is True
+
+
+def test_pre_test_first_run_keeps_legacy_context_until_restart(run):
+    execute, store, _, _, _, _, fakes = run
+    assert execute("approve-checkpoint", {"SDLC_HOC_TEST_FIRST": "off"})["status"] == BASE
+    state = store.read_state(RUN)
+    assert state["hoc_execution"]["config"].pop("test_first") is False
+    store.write_state(state)
+    assert execute("approve-checkpoint")["status"] == RUNNING
+    execute("continue-run")
+    assert fakes["contexts"][-1].test_first is False
+
+    assert execute("restart-execution", {"SDLC_HOC_TEST_FIRST": "off"}, reason="Pick up new settings")["status"] == PLAN
+    assert execute("approve-checkpoint")["status"] == BASE
+    assert store.read_state(RUN)["hoc_execution"]["config"]["test_first"] is True
+    assert fakes["contexts"][-1].test_first is True
 
 
 def test_restart_refused_while_execution_lock_is_held(run):
@@ -405,6 +427,10 @@ def test_restart_execution_cli_arguments_and_dashboard_config(tmp_path):
     assert (resumed.run_id, resumed.reason) == (RUN, "fixed")
     settings = load_settings(root=tmp_path)
     assert (settings.hoc_worker, settings.hoc_execution_mode, settings.hoc_base_review_pause) == ("codex", "b", True)
+    assert settings.hoc_test_first is True
+    assert load_settings(root=tmp_path, overrides={"SDLC_HOC_TEST_FIRST": "off"}).hoc_test_first is False
+    with pytest.raises(HarnessError, match="SDLC_HOC_TEST_FIRST must be a boolean"):
+        load_settings(root=tmp_path, overrides={"SDLC_HOC_TEST_FIRST": "typo"})
     assert public_dashboard_schema(settings)["actions"]["restart_execution"]["required_arguments"] == ["reason"]
     assert public_dashboard_schema(settings)["actions"]["resume_execution"]["required_arguments"] == ["reason"]
     with pytest.raises(HarnessError, match="SDLC_HOC_BASE_REVIEW_PAUSE must be a boolean"):

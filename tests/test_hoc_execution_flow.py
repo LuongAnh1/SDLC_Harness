@@ -252,6 +252,32 @@ def test_own_gate_fix_precedes_next_group_and_obeys_budget(workspace, always_fai
         assert calls == ["G-1", "G-1", "G-2", "G-3"]
 
 
+def test_owner_resume_gives_an_agent_its_fix_budget_back(workspace):
+    _, _, h, _ = workspace
+    fixed = []
+
+    def worker(role, root, task, read_only):
+        if role == "agent-1" and task_group(task) == "G-1":
+            phase = sum(1 for name, _, _ in ctx.worker.calls if name == role)
+            WRITE(root, "src/a.ts", f"{'good' if fixed else 'bad'} {phase}\n")
+            return "DONE"
+        return None
+
+    def gate(**options):
+        def check(root):
+            candidate = root / "src/a.ts"
+            return RED if root != h and candidate.is_file() and candidate.read_text().startswith("bad") else GREEN
+        return check
+
+    ctx = context(workspace, mode="a", callback=worker, gate=gate)
+    first = execute(ctx)
+    assert first.status == "stopped" and "budget" in first.reason and first.agent == "agent-1"
+    fixed.append(True)  # the Harness defect behind the spent budget is fixed
+    flow.resume_after_stop(ctx.store, ctx.run_id, reason="defect fixed")
+    # r4 2026-12-03: fix turns spent before an owner resume must not stop the agent again at once
+    assert flow.run_hoc_execution(ctx).status == "wave_done"
+
+
 def test_interaction_fix_syncs_h_and_carries_later_commit(workspace):
     _, _, h, _ = workspace
 
@@ -423,6 +449,25 @@ def test_stop_drains_inflight_turn_without_starting_another_job(workspace, viola
     history = events(ctx)
     assert not any(event["type"] == "MergeStarted" for event in history)
     assert any(event["type"] == "TurnChecked" and event["agent_id"] == "agent-2" for event in history)
+
+
+def test_owner_resume_after_a_blocked_base_runs_the_base_again(workspace):
+    calls = []
+
+    def worker(role, root, task, read_only):
+        if role == "base":
+            calls.append(task)
+            if len(calls) == 1:
+                return "BLOCKED: src/unplanned.ts the runner could not start"
+        return None
+
+    ctx = context(workspace, mode="a", callback=worker)
+    first = flow.run_hoc_execution(ctx)
+    assert first.status == "stopped" and first.agent == "base" and "BLOCKED" in first.reason
+    flow.resume_after_stop(ctx.store, ctx.run_id, reason="environment fixed")
+    # r4 2026-12-03: the base stayed "stopped" after the resume and the flow claimed a spent fix budget
+    assert flow.run_hoc_execution(ctx).status == "base_done"
+    assert len(calls) == 2
 
 
 def test_resume_interrupted_turn_reuses_role_and_worktree(workspace):

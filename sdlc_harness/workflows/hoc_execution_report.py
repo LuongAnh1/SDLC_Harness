@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -12,6 +13,54 @@ _RESULTS = ("merged", "scope_rejected", "own_gate_failed", "merge_conflict", "in
 
 def _seconds(start: str, end: str) -> float:
     return max(0.0, (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds())
+
+def test_first_report(events: Sequence[dict[str, object]]) -> dict[str, object]:
+    """Project test-first turns, tracking when each checked file first passed with code."""
+    counts = ("red", "already_holds", "load_error_red", "corrections", "minutes", "tokens",
+              "lock_rejections", "disputes_accepted", "disputes_rejected")
+    turns, active, owners, skipped = {}, {}, {}, []
+    for row in events:
+        kind, actor = row["type"], row["agent_id"]
+        if kind == "TurnStarted" and row["turn_kind"] == "test_first":
+            active[actor] = row["version"]
+            turns[row["version"]] = {**dict.fromkeys(counts, 0), "agent_id": actor, "groups": row["groups"],
+                                     "step": row["step"], "files": [], "green_log_ref": None, "disputes": []}
+        elif kind == "TurnMeasured" and row["turn_kind"] == "test_first":
+            turn = turns[active[actor]]
+            turn["minutes"] += _seconds(row["started_at"], row["ended_at"]) / 60
+            turn["tokens"] += (row["usage"] or {}).get("total_tokens", 0) or 0
+        elif kind == "TestFirstCorrection":
+            turns[row["turn_version"]]["corrections"] += 1
+        elif kind == "TestFirstChecked":
+            turn = turns[row["turn_version"]]
+            turn["files"] = row["files"]
+            active.pop(actor)
+            for file in row["files"]:
+                owners.setdefault(os.path.normcase(file["path"]), row["turn_version"])
+                outcome = "load_error_red" if file["status"] == "load_error" else file["expect"]
+                turn[outcome] += 1
+        elif kind == "TestFirstSkipped":
+            skipped.append({key: row[key] for key in ("agent_id", "groups", "step", "reason")})
+        elif kind in {"TurnChecked", "UxTurnChecked"}:
+            turn = turns.get(row.get("test_first_turn"))
+            gate = row.get("gate", {})
+            if turn and gate.get("ok") and turn["green_log_ref"] is None:
+                turn.update(green_log_ref=gate["log_ref"], green_commit=row.get("sha"))
+            for cause in row.get("causes", ()):
+                if cause["cause"] == "test_first_locked":
+                    turns[owners[os.path.normcase(cause["file"])]]["lock_rejections"] += 1
+        elif kind in {"TestDispute", "TestDisputeRejected"}:
+            turn = turns[row["test_first_turn"]]
+            turn["disputes_accepted" if kind == "TestDispute" else "disputes_rejected"] += 1
+            if kind == "TestDispute":
+                turn["disputes"].append({key: row[key] for key in
+                                         ("file", "old_blob", "new_blob", "why", "reason", "sha", "agent_id")})
+    totals = {key: sum(row[key] for row in turns.values()) for key in counts}
+    totals.update(turns=len(turns), skipped=len(skipped), minutes=round(totals["minutes"], 3))
+    for row in turns.values():
+        row["minutes"] = round(row["minutes"], 3)
+    return {"turns": list(turns.values()), "skipped": skipped, "totals": totals}
+
 
 
 def is_finding_repair_round(event: Mapping[str, object]) -> bool:
@@ -82,7 +131,7 @@ def execution_metrics(events: Sequence[dict[str, object]], *, ux_epoch: int | No
             })
         elif kind == "TurnStarted":
             active[agent] = event["started_at"]
-        elif kind in {"TurnChecked", "TurnStopped"}:
+        elif kind in {"TurnChecked", "TurnStopped", "TestFirstChecked"}:
             start = active.pop(agent, None)
             s3 = starts.get("S3")
             if start and s3 and "S3" not in stages and agent in s3.get("agents", ()):
