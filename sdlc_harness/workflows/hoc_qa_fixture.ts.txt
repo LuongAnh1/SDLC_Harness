@@ -176,6 +176,9 @@ export async function qaStep<T>(refs: string[], layer: Layer, title: string, fn:
         await attach("aria", await journey.page.locator("body").ariaSnapshot(), "text/plain");
         await attach("url", journey.page.url(), "text/plain");
         if (process.env.SDLC_QA_UX === "1") await uxShots(journey.page, info, number);
+        if (process.env.SDLC_QA_UX === "acceptance") {
+          await attach("axe", JSON.stringify(await axeRun(journey.page)), "application/json");
+        }
       }
       // Every response of the step in call order: a step often creates, then reads back (r4 SQ 2026-11-29).
       if (layer === "api" && step.responses.length)

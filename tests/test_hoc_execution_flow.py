@@ -115,6 +115,52 @@ def execute(ctx):
     return flow.run_hoc_execution(ctx)
 
 
+@pytest.mark.parametrize("lane", ["off", "running", "blocked", "target_zero", "target_three", "respawn", "dead_twice"])
+def test_s0_waits_for_acceptance_tests_before_starting_workers(workspace, monkeypatch, lane):
+    ctx = replace(context(workspace), acceptance_target={"off": None, "target_zero": 0, "target_three": 3}.get(lane, 2))
+    polled, sleeps = [], []
+    ctx.store.write_state({"run_id": ctx.run_id, "status": "hoc_executing"})
+
+    def progress(store, state):
+        assert store is ctx.store and state["run_id"] == ctx.run_id and not ctx.worker.calls
+        assert any(row["type"] == "StageStarted" and row["stage"] == "S0" for row in events(ctx))
+        polled.append(lane)
+        if lane == "blocked":
+            return {"acceptance_lane": {"status": "blocked", "last_error": {"message": "Reviewer left a finding"}}}
+        if lane == "target_zero":
+            return {"acceptance_lane": {"status": "completed", "step": 0}}
+        if lane == "target_three":
+            return {"acceptance_lane": {"status": "waiting_sa", "step": 2}}
+        if lane in {"respawn", "dead_twice"}:
+            if len(polled) == 1 or lane == "dead_twice":
+                return {"acceptance_lane": {"status": "running", "step": 1, "pid": 11 if len(polled) == 1 else 12}}
+        if len(polled) == 1:
+            return {"acceptance_lane": {"status": "running", "step": 1, "pid": 13}}
+        return {"acceptance_lane": {"status": "completed", "step": 2}}
+
+    monkeypatch.setattr(flow, "lane_visibility", progress)
+    monkeypatch.setattr(flow, "sleep", sleeps.append)
+    monkeypatch.setattr(flow, "process_alive", lambda pid: pid == 13)
+    monkeypatch.setattr(flow, "spawn_lane", lambda store, run_id: 12)
+    result = flow.run_hoc_execution(ctx)
+    waits = [row for row in events(ctx) if row["type"] == "AcceptanceWait"]
+    if lane == "off":
+        assert result.status == "base_done" and not polled and not waits
+    elif lane in {"target_zero", "target_three"}:
+        assert result.status == "base_done" and polled and not waits
+    elif lane in {"running", "respawn"}:
+        assert result.status == "base_done" and len(polled) == 2 and sleeps == [20]
+        wait, = waits
+        assert wait["status"] == "completed" and wait["started_at"] <= wait["ended_at"]
+        assert next(row["version"] for row in events(ctx) if row["type"] == "TurnStarted") > wait["version"]
+    else:
+        assert result.status == "stopped" and not ctx.worker.calls
+        assert waits[0]["status"] == "blocked"
+        assert ("Reviewer left a finding" if lane == "blocked" else "lane.log") in result.reason
+    respawns = [row for row in events(ctx) if row["type"] == "AcceptanceRespawn"]
+    assert len(respawns) == int(lane in {"respawn", "dead_twice"})
+
+
 def wait_for(predicate):
     deadline = time.monotonic() + 12
     while not predicate():

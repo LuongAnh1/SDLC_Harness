@@ -33,6 +33,7 @@ from ..verification.runner import _run_bounded
 from . import hoc_qa, hoc_ux
 from .hoc_e2e import _npx
 from .hoc_qa_runtime import _failure, check_sources
+from ..core.console import utf8_console
 
 _ROLE = re.compile(r"qa(-g[1-9][0-9]*)?")
 _REVIEWER = re.compile(r"reviewer-qa(-g[1-9][0-9]*)?")
@@ -141,15 +142,27 @@ def check_review(root: Path, role: str, text: str) -> list[str]:
     return []
 
 
+def acceptance_review_main(root: Path) -> int:
+    try:
+        steps = json.loads((root / "review-checks.json").read_bytes())
+        packets.parse_acceptance_review(sys.stdin.read(), steps)
+    except (OSError, ValueError) as exc:
+        print(exc)
+        return 1
+    print("OK")
+    return 0
+
+
 def _check_ux(root: Path, mode: str, text: str) -> list[str]:
     data = json.loads((root / ux_packets.UX_CHECK).read_text(encoding="utf-8"))
     try:
         if mode == "ux_fixes":
             rows = ux_packets.parse_ux_fixes(text, ax_ids=data["ax_ids"], ux_ids=data["ux_ids"])
             changed = hoc_ux.working_changes(root, data["round_base"]) if "round_base" in data else _changed(root)
-            issues = ux_packets.check_ux_files(changed, rows, web_package=data["web_package"])
+            issues = ux_packets.check_ux_files(changed, rows, web_package=data["web_package"],
+                                              acceptance=data.get("acceptance", False))
             return [f"{issue['code']} {issue['file']}: {issue['detail']}" for issue in issues]
-        review = {"pages": data["pages"], "steps_by_page": data["steps"]}
+        review = {"pages": data["pages"], "steps_by_page": data["steps"], "acceptance": data.get("acceptance", False)}
         if mode == "ux_review":
             ux_packets.parse_ux_review(text, **review)
         else:
@@ -172,6 +185,7 @@ def _run_outcome(item: dict) -> bool:
 
 
 def main(argv: list[str]) -> int:
+    utf8_console()
     parser = argparse.ArgumentParser(prog="self_check.py", description="Run the Harness's SQ or SU gates.")
     parser.add_argument("role", help="your QA or UX role, e.g. qa-g1 or reviewer-ux")
     parser.add_argument("--answer", type=Path, help="your draft answer (the ## QA result table and DONE)")

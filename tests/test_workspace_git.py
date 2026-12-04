@@ -8,11 +8,13 @@ còn nguyên trạng thái mới tạo/nhận nuôi. Cleanup dùng PR giả và 
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import replace as dataclass_replace
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -23,7 +25,6 @@ import pytest
 from sdlc_harness.application import ApplicationCommand, ApplicationService
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.llm.fake import fake_requirement_model_v2
 from sdlc_harness.sources.fixtures import load_use_case
 from sdlc_harness.workflows.phase1 import PhaseOneWorkflow
 from sdlc_harness.agents.requirements.trace_v1 import use_case_segments
@@ -34,6 +35,7 @@ from sdlc_harness.repo_context import CodeGraphContextProvider
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.workspaces import RunWorkspaceManager, branch_name_for_run
 from tests._support import GitRepositoryTemplate
+from tests.test_codex_worker import phase_runner
 
 
 pytestmark = pytest.mark.integration
@@ -262,7 +264,15 @@ class WorkspaceGitTests(unittest.TestCase):
         )
 
     def test_phase1_opencode_markdown_requirements_reach_a_trace_checkpoint(self) -> None:
-        settings = dataclass_replace(self.settings, llm_mode="deepseek")
+        self._exercise_phase1_markdown("opencode")
+
+    def test_phase1_pinned_codex_requirements_reach_a_trace_checkpoint(self) -> None:
+        self._exercise_phase1_markdown("codex")
+
+    def _exercise_phase1_markdown(self, backend: str) -> None:
+        settings = dataclass_replace(self.settings, llm_mode="deepseek" if backend == "opencode" else "fake",
+                                     phase_worker=backend, phase_codex_model="pinned-refiner",
+                                     phase_codex_reviewer_model="pinned-reviewer")
         workflow = PhaseOneWorkflow(settings)
         source = load_use_case(dataset="eTour", use_case="UC1", repo_root=Path(__file__).resolve().parents[1])
         with (
@@ -277,6 +287,10 @@ class WorkspaceGitTests(unittest.TestCase):
         state = self.store.read_state(run_id)
         self.assertEqual(state["requirement_opencode_flow"], "markdown_first_v3")
         self.assertEqual(state["requirement_opencode_reviewer_model"], settings.phase1_opencode_reviewer_model)
+        pin = state["phase_worker_config"]
+        self.assertEqual(pin["worker"], backend)
+        continued = dataclass_replace(settings, phase_worker="opencode" if backend == "codex" else "codex",
+                                      phase_codex_model="live-refiner", phase_codex_reviewer_model="live-reviewer")
         worktree = self.manager.expected_worktree_path(run_id)
         draft_ref = "docs/sdlc-local/requirements-draft.md"
         draft_file = worktree / draft_ref
@@ -332,22 +346,8 @@ class WorkspaceGitTests(unittest.TestCase):
         calls: list[dict[str, object]] = []
         sessions = {"refiner": "ses_testrefiner", "reviewer": "ses_testreviewer"}
 
-        def invoke(args, **kwargs):
-            if args[0] != "fake-opencode":
-                self.assertEqual(args[0], "git")
-                return run(args, **kwargs)
-            self.assertEqual(Path(kwargs["cwd"]), worktree)
-            prompt = kwargs["input"]
-            config = json.loads(kwargs["env"]["OPENCODE_CONFIG_CONTENT"])
-            permissions = config["agents"]["sdlc-requirement"]["permissions"]
-            editable = [rule["resource"] for rule in permissions if rule["action"] == "edit"]
-            self.assertEqual(len(editable), 1)
-            self.assertIs(config["mcp"]["servers"]["codegraph"]["codemode"], False)
-            self.assertIn({"action": "codegraph*", "resource": "*", "effect": "allow"}, permissions)
-            output = editable[0]
+        def respond(prompt, output, model_arg):
             self.assertIn(output, prompt)
-            session = args[args.index("--session") + 1] if "--session" in args else None
-            model_arg = args[args.index("--model") + 1]
             answer = output
             if "Write the requirements to" in prompt:
                 kind, role = "draft", "refiner"
@@ -362,7 +362,6 @@ class WorkspaceGitTests(unittest.TestCase):
                 draft_file.write_text(framed, encoding="utf-8")
             elif "# Review the answered requirements" in prompt:
                 kind, role = "answered_review", "reviewer"
-                self.assertEqual(model_arg, settings.phase1_opencode_reviewer_model)
                 if sum(call["kind"] == "answered_review" for call in calls) == 0:
                     self.assertEqual(draft_file.read_text(encoding="utf-8"), answered)
                     (worktree / output).write_text("1. AC-1: an incomplete publish is open; propose 422.\n", encoding="utf-8")
@@ -376,7 +375,6 @@ class WorkspaceGitTests(unittest.TestCase):
                 draft_file.write_text(agent_decided, encoding="utf-8")
             elif "You are the independent Requirement Reviewer" in prompt:
                 kind, role = "review", "reviewer"
-                self.assertEqual(model_arg, settings.phase1_opencode_reviewer_model)
                 self.assertNotIn(source.text.strip(), prompt)
                 if sum(call["kind"] == "review" for call in calls) == 0:
                     self.assertEqual(draft_file.read_text(encoding="utf-8"), framed)
@@ -408,8 +406,26 @@ class WorkspaceGitTests(unittest.TestCase):
                 self.assertIn("failed these Harness checks", prompt)
                 self.assertIn("not valid JSON", prompt)
                 (worktree / output).write_text(json.dumps(trace), encoding="utf-8")
-            if role == "refiner":
-                self.assertEqual(model_arg, settings.phase1_opencode_model)
+            if backend == "codex":
+                expected = pin["reviewer_model" if role == "reviewer" else "model"]
+            else:
+                expected = settings.phase1_opencode_reviewer_model if role == "reviewer" else settings.phase1_opencode_model
+            self.assertEqual(model_arg, expected)
+            return kind, role, answer
+
+        def invoke(args, **kwargs):
+            if args[0] != "fake-opencode":
+                self.assertEqual(args[0], "git")
+                return run(args, **kwargs)
+            self.assertEqual(Path(kwargs["cwd"]), worktree)
+            config = json.loads(kwargs["env"]["OPENCODE_CONFIG_CONTENT"])
+            permissions = config["agents"]["sdlc-requirement"]["permissions"]
+            editable = [rule["resource"] for rule in permissions if rule["action"] == "edit"]
+            self.assertEqual(len(editable), 1)
+            self.assertIs(config["mcp"]["servers"]["codegraph"]["codemode"], False)
+            self.assertIn({"action": "codegraph*", "resource": "*", "effect": "allow"}, permissions)
+            session = args[args.index("--session") + 1] if "--session" in args else None
+            kind, role, answer = respond(kwargs["input"], editable[0], args[args.index("--model") + 1])
             previous = [call for call in calls if call["role"] == role]
             self.assertEqual(session, sessions[role] if previous else None)
             calls.append({"kind": kind, "role": role})
@@ -422,6 +438,16 @@ class WorkspaceGitTests(unittest.TestCase):
                 {"type": "step_finish", "part": {"reason": "stop"}},
             ]
             return subprocess.CompletedProcess(args, 0, "\n".join(map(json.dumps, events)), "")
+
+        def invoke_codex(root, prompt, role, model):
+            self.assertEqual(root, worktree.resolve())
+            match = re.search(r"(?:relative path: |findings to )(docs/sdlc-local/[\w.-]+)", prompt)
+            self.assertIsNotNone(match, prompt)
+            output = match[1]
+            kind, expected_role, answer = respond(prompt, output, model)
+            self.assertEqual(role, expected_role)
+            calls.append({"kind": kind, "role": role})
+            return answer, [output] if answer == output else []
 
         review_mode = {"enabled": True, "review_input": False, "review_output": True}
         pauses: list[str] = []
@@ -436,7 +462,7 @@ class WorkspaceGitTests(unittest.TestCase):
                 reject = reject and not any(call.startswith("requirement-markdown-revise") for call in pauses[:-1])
                 decision = {"decision": "reject", "note": "Keep the IDs."} if reject else {"decision": "approve"}
                 response = PhaseOneWorkflow(
-                    settings, requirement_step_review={**review_mode, "call_id": pending["call_id"], **decision},
+                    continued, requirement_step_review={**review_mode, "call_id": pending["call_id"], **decision},
                 ).continue_requirement_run(run_id=run_id)
             return response
 
@@ -446,20 +472,21 @@ class WorkspaceGitTests(unittest.TestCase):
 
         with (
             patch("sdlc_harness.llm.opencode._find_opencode", return_value="fake-opencode"),
-            patch("sdlc_harness.llm.opencode.subprocess.run", side_effect=invoke),
+            patch("sdlc_harness.llm.opencode.subprocess.run", side_effect=invoke) if backend == "opencode" else nullcontext(),
+            phase_runner(invoke_codex) if backend == "codex" else nullcontext(),
             patch.object(CodeGraphContextProvider, "prepare_index", autospec=True, side_effect=prepare_index) as index,
         ):
             waiting = approve_all(
-                PhaseOneWorkflow(settings, requirement_step_review=review_mode).continue_requirement_run(run_id=run_id)
+                PhaseOneWorkflow(continued, requirement_step_review=review_mode).continue_requirement_run(run_id=run_id)
             )
             self.assertEqual(waiting["status"], "waiting_requirement_clarification")
             self.assertEqual([item["id"] for item in waiting["pending_checkpoint"]["questions"]], ["Q-1"])
             with self.assertRaises(HarnessError):
-                PhaseOneWorkflow(settings).answer_clarification(
+                PhaseOneWorkflow(continued).answer_clarification(
                     run_id=run_id, question_id="Q-1", answer="a", answered_by="owner",
                 )
             response = approve_all(
-                PhaseOneWorkflow(settings, requirement_step_review=review_mode).answer_markdown_questions(
+                PhaseOneWorkflow(continued, requirement_step_review=review_mode).answer_markdown_questions(
                     run_id=run_id, answers={}, answered_by="owner",
                 )
             )
@@ -507,9 +534,10 @@ class WorkspaceGitTests(unittest.TestCase):
         self.assertEqual(stored["markdown_artifact"], artifacts["requirement_markdown_draft"])
         # Approving the Markdown requirement freezes it and starts the Markdown design (its flow is tested on its own).
         with patch.object(PhaseTwoWorkflow, "_run_hoc_design", return_value={"status": "design_investigating"}) as design:
-            CheckpointApprovalWorkflow(settings).approve_checkpoint(run_id=run_id)
+            CheckpointApprovalWorkflow(continued).approve_checkpoint(run_id=run_id)
         design.assert_called_once_with(run_id=run_id)
         started = self.store.read_state(run_id)
+        self.assertEqual(started["phase_worker_config"], pin)
         self.assertEqual(started["design_opencode_flow"], "design_markdown_v1")
         self.assertEqual(started["approved_artifacts"]["requirement_trace"], artifacts["requirement_trace"])
         self.assertEqual(started["approved_artifacts"]["requirement_markdown"], artifacts["requirement_markdown_draft"])

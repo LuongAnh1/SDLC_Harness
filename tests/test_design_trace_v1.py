@@ -106,6 +106,12 @@ class FrameTests(unittest.TestCase):
     def test_a_complete_design_passes(self) -> None:
         self.assertEqual(dt.frame_issues(DESIGN, TRACE, ROUTES, exists), [])
 
+    def test_consecutive_new_files_are_not_read_as_a_path(self) -> None:
+        # r5 P8: the text between two `(new)` entries, " (new), ", was read as a missing file.
+        design = DESIGN.replace("- Files: `api/items.ts`", "- Files: `api/items.ts`, `api/a.ts` (new), `api/b.ts` (new)")
+        self.assertNotIn("api/items.ts`, `api/a.ts` (new)", DESIGN)
+        self.assertEqual(dt.frame_issues(design, TRACE, ROUTES, exists), [])
+
     def test_frame_problems_are_named(self) -> None:
         broken = (
             DESIGN.replace("- Uses: U-3\n`/items`", "- Uses: U-2\n`/items`")  # screen skips the endpoint

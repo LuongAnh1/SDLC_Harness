@@ -20,6 +20,7 @@ from ..sources.fixtures import source_ref_for
 from ..sources.jira import jira_source_ref_for
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..workspaces.manager import RunWorkspaceManager
+from ..workflows.acceptance_lane import lane_visibility, run_lane
 from ..workflows.approval import CheckpointApprovalWorkflow
 from ..workflows.graph import PHASE_FOUR, PHASE_HOC, PHASE_ONE, PHASE_THREE, PHASE_TWO, node_for
 from ..workflows.hoc_execution import HocExecutionWorkflow
@@ -127,6 +128,10 @@ class ApplicationService:
             run_id = self._required_text(command, "run_id")
             state = store.read_state(run_id)
             response = self._execute_unlocked(command, settings=settings)
+            response.update(lane_visibility(store, state))
+            pending = response.get("pending_checkpoint")
+            if isinstance(pending, dict) and pending.get("type") == "design_approval":
+                response["pending_checkpoint"] = {**pending, **lane_visibility(store, state, checkpoint=True)}
             if (state.get("status") in {"hoc_executing", "blocked", "waiting_hoc_execution_review", "hoc_execution_approved"}
                     and HocExecutionWorkflow(settings).can_rerun_ux(state)):
                 actions = response.get("allowed_next_actions", [])
@@ -244,6 +249,11 @@ class ApplicationService:
             return PhaseOneWorkflow(settings).get_status(
                 run_id=self._required_text(command, "run_id")
             )
+        if name == "acceptance-lane":
+            return run_lane(settings, run_id=self._required_text(command, "run_id"),
+                            resume=command.arguments.get("resume", False),
+                            reason=self._optional_text(command, "reason"),
+                            restart_step=command.arguments.get("restart_step"))
         if name == "sync-run":
             run_id = self._required_text(command, "run_id")
             phase_one = PhaseOneWorkflow(settings)

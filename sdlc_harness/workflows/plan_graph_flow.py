@@ -24,6 +24,7 @@ from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..llm.client import LlmCompletion
 from ..llm.opencode import OpenCodeWorker
+from ..llm.phase_worker import phase_worker
 from ..llm.step_review import ReviewableLlmClient
 from ..repo_context.plan_facts import RepoFacts, repo_facts_for_profile
 from ..storage.runtime import RuntimeStore
@@ -35,7 +36,7 @@ CANDIDATES_ARTIFACT = "plan_graph_candidates_v1.json"
 PLAN_ARTIFACT = "plan_graph_v1.json"
 REPORT_ARTIFACT = "plan_graph_v1.md"
 DIAGRAM_ARTIFACT = "plan_task_graph_v1.mmd"
-PLANNER_TIMEOUT = 1800
+PLANNER_TIMEOUT = 3600  # Codex luna max turns run past 30 min (r5 Designer, 2026-12-03)
 FORMAT_REPAIR_LIMIT = 2
 
 
@@ -57,11 +58,12 @@ def run_plan_graph(
     project_profile_id: str,
     k: int,
     step_review: dict[str, object],
+    phase_worker_config: dict[str, str] | None = None,
 ) -> PlanGraphResult:
     return _PlanFlow(
         settings=settings, store=store, run_id=run_id, model=model, design_trace=design_trace,
         design_markdown=design_markdown, requirement_trace=requirement_trace, project_profile_id=project_profile_id,
-        k=k, step_review=step_review,
+        k=k, step_review=step_review, phase_worker_config=phase_worker_config,
     ).run()
 
 
@@ -79,9 +81,10 @@ class _PlanFlow:
         project_profile_id: str,
         k: int,
         step_review: dict[str, object],
+        phase_worker_config: dict[str, str] | None,
     ):
         self.store, self.run_id = store, run_id
-        self.worker = OpenCodeWorker(settings, run_id=run_id, model=model)
+        self.worker = phase_worker(settings, run_id=run_id, pin=phase_worker_config, opencode=OpenCodeWorker, model=model)
         self.review_mode = step_review if step_review.get("enabled") else {"review_input": False, "review_output": False}
         self.trace = design_trace
         self.design_markdown = design_markdown

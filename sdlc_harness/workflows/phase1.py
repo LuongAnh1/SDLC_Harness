@@ -30,6 +30,7 @@ from ..sources.fixtures import UseCaseSource, load_use_case, source_provenance_e
 from ..sources.jira import load_jira_issue_source
 from ..llm.client import LlmClient
 from ..repo_context import CodeGraphContextProvider
+from ..llm.phase_worker import pin_phase_worker
 from ..llm.step_review import LlmStepReviewRequired, ReviewableLlmClient
 from ..agents.developer import (
     IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY,
@@ -331,13 +332,14 @@ class PhaseOneWorkflow:
             "allowed_next_actions": list(ALLOWED_REQUIREMENT_DRAFTING_ACTIONS),
             "last_sync": None,
             "last_error": None,
+            "phase_worker_config": pin_phase_worker(self.settings),
             "llm": {
                 "mode": self.settings.llm_mode,
                 "model": self.settings.llm_model,
             },
             "summary_for_user": "Đang chuẩn hóa use case thành Requirement Model V2.",
         }
-        if self.settings.llm_mode == "deepseek":
+        if self.settings.llm_mode == "deepseek" or self.settings.phase_worker == "codex":
             state["requirement_opencode_flow"] = MARKDOWN_FLOW_VERSION
             state["requirement_opencode_model"] = self.settings.phase1_opencode_model
             state["requirement_opencode_reviewer_model"] = self.settings.phase1_opencode_reviewer_model
@@ -440,8 +442,9 @@ class PhaseOneWorkflow:
                 workspace = RunWorkspaceManager(self.settings).create_for_run(run_id)
                 worktree = Path(workspace.worktree_path)
                 if not (worktree / ".codegraph").exists():
-                    # OpenCode explores the repository through CodeGraph from the first Requirement turn.
-                    CodeGraphContextProvider(fake_mode=self.settings.llm_mode == "fake").prepare_index(worktree)
+                    phase_pin = state.get("phase_worker_config") or {}
+                    fake_index = self.settings.llm_mode == "fake" and phase_pin.get("worker") != "codex"
+                    CodeGraphContextProvider(fake_mode=fake_index).prepare_index(worktree)
                 state = self.store.read_state(run_id)
                 existing_artifacts = self._normalized_artifacts(state)
                 markdown = run_markdown_requirement(
@@ -455,6 +458,7 @@ class PhaseOneWorkflow:
                     source=source,
                     catalog=source_catalog,
                     step_review=self.requirement_step_review,
+                    phase_worker_config=state.get("phase_worker_config"),
                 )
                 return self._finish_markdown_requirement(
                     state=state, source=source, markdown=markdown, artifacts=existing_artifacts, resume=resume,

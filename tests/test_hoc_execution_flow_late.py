@@ -138,6 +138,37 @@ def test_mode_a_end_to_end_stages_and_final_none(workspace):
     assert any(row["usage"] == {"total_tokens": 5} for row in metrics["turns"])
 
 
+@pytest.mark.parametrize("pinned", [False, True])
+def test_sa_replaces_sq_and_sets_the_grading_head(workspace, monkeypatch, pinned):
+    ctx = replace(make_context(workspace), qa_enabled=True, acceptance_target=3 if pinned else None)
+    monkeypatch.setattr(flow, "lane_visibility", lambda *_: {"acceptance_lane": {"status": "waiting_sa", "step": 2}})
+    ctx.store.write_state({"run_id": ctx.run_id, "status": "hoc_executing"})
+
+    def stage(exec, *, sa):
+        assert sa is pinned
+        head = exec._head(exec.h)
+        if sa:
+            result = {"head": head, "status": "passed", "issues": [], "metrics": {"checks_satisfied": 1}}
+            exec.ctx.store._write_json(exec.dir / flow.acceptance.EVIDENCE_JSON, result)
+            (exec.dir / flow.acceptance.EVIDENCE_MD).write_text("Acceptance", encoding="utf-8")
+            exec._qa_event("AccCompleted", head=head, metrics=result["metrics"])
+            exec._save(acceptance_head=head)
+        else:
+            exec.ctx.store._write_json(exec.dir / "qa_evidence_v1.json", {"head": head, "status": "passed", "scenarios": {}})
+
+    monkeypatch.setattr(flow.acceptance, "run_acceptance", lambda exec: stage(exec, sa=True))
+    monkeypatch.setattr(flow._Execution, "_qa", lambda exec: stage(exec, sa=False))
+    advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
+    stages = [row["stage"] for row in early.events(ctx) if row["type"] == "StageFinished"]
+    assert stages[-3:] == ["S5", "SA" if pinned else "SQ", "S6"]
+    report = artifact(ctx, "hoc_execution_report_v1.json")
+    if pinned:
+        assert report["acceptance_head"] == report["head"]
+        assert artifact(ctx, "hoc_execution_metrics_v1.json")["acceptance"]["acceptance_head"] == report["head"]
+    else:
+        assert report["qa"]["head"] == report["head"] and "acceptance_head" not in report
+
+
 @pytest.mark.parametrize("repair", ["tests", "product"])
 def test_integration_failure_is_repaired_and_rerun(workspace, repair):
     def worker(role, root, task, read_only):

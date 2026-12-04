@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
@@ -33,13 +34,16 @@ from pathlib import Path
 import re
 from types import SimpleNamespace
 
+from ..agents.designer import design_self_check
 from ..agents.designer import design_trace_v1 as dt
 from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..llm.client import LlmCompletion
 from ..llm.opencode import OpenCodeWorker
+from ..llm.phase_worker import CodexPhaseWorker, phase_worker
 from ..llm.step_review import LlmStepReviewRequired, ReviewableLlmClient
 from ..storage.runtime import RuntimeStore
+from .acceptance_lane import design_addendum
 
 DESIGN_FLOW_VERSION = "design_markdown_v1"
 FLOW_RECORD = "design_markdown_flow_v1.json"
@@ -52,9 +56,10 @@ JSON_REPAIR_LIMIT = 2
 # Owner, 2026-11-26: at most two Designer revisions; revision 1 is re-reviewed, revision 2 is final and not reviewed.
 REVISION_LIMIT = 2
 MAX_PARALLEL = 6
-# shortcut: fixed turn timeouts (pilot: Designer up to 600 s, consolidation up to 1158 s); move to settings when tuned.
-DESIGNER_TIMEOUT = 1800
-REVIEWER_TIMEOUT = 1800
+# shortcut: fixed turn timeouts (DeepSeek pilot: Designer up to 600 s; Codex luna max r5: Designer > 1800 s); move to
+# settings when a run needs another value.
+DESIGNER_TIMEOUT = 3600
+REVIEWER_TIMEOUT = 3600
 _PROMPTS = Path(__file__).resolve().parents[1] / "agents" / "designer" / "prompts"
 # How ReviewableLlmClient starts the prompt of a call it reruns after the owner rejected its output.
 _REJECTED_PREFIX = "Operator review rejected the previous response."
@@ -95,11 +100,14 @@ def run_markdown_design(
     requirement_trace: dict[str, object],
     component_roots: dict[str, list[str]],
     step_review: dict[str, object],
+    acceptance_enabled: bool = False,
+    phase_worker_config: dict[str, str] | None = None,
 ) -> DesignMarkdownResult:
     return _DesignFlow(
         settings=settings, store=store, run_id=run_id, model=model, reviewer_model=reviewer_model,
         requirement_markdown=requirement_markdown, requirement_trace=requirement_trace,
-        component_roots=component_roots, step_review=step_review,
+        component_roots=component_roots, step_review=step_review, acceptance_enabled=acceptance_enabled,
+        phase_worker_config=phase_worker_config,
     ).run()
 
 
@@ -116,16 +124,20 @@ class _DesignFlow:
         requirement_trace: dict[str, object],
         component_roots: dict[str, list[str]],
         step_review: dict[str, object],
+        acceptance_enabled: bool,
+        phase_worker_config: dict[str, str] | None = None,
     ):
         self.store, self.run_id = store, run_id
-        self.designer = OpenCodeWorker(settings, run_id=run_id, model=model)
+        self.designer = phase_worker(settings, run_id=run_id, pin=phase_worker_config, opencode=OpenCodeWorker, model=model)
         # Reviewers judge the Designer's work, so they run on the stronger evaluation model.
-        self.reviewer = OpenCodeWorker(settings, run_id=run_id, model=reviewer_model)
+        self.reviewer = phase_worker(settings, run_id=run_id, pin=phase_worker_config, opencode=OpenCodeWorker,
+                                     model=reviewer_model, reviewer=True)
         self.review_mode = step_review if step_review.get("enabled") else {"review_input": False, "review_output": False}
         self.requirement_markdown = requirement_markdown
         self.trace = requirement_trace
         self.scenarios = dt.scenarios(requirement_trace)
         self.component_roots = component_roots
+        self.acceptance_enabled = acceptance_enabled
         self.record_path = store.artifact_path(run_id, FLOW_RECORD)
         self.record = self._read_record()
 
@@ -189,7 +201,8 @@ class _DesignFlow:
 
         def call(prompt: str) -> tuple[LlmCompletion, dict[str, object], tuple[str, ...]]:
             self.designer.remove(design_ref)  # A rejected draft is rewritten from scratch.
-            task = f"{prompt}\n\nAfter writing and checking the design, reply with only this relative path: {design_ref}"
+            task = (f"{prompt}\n\n{self._check_line(design_ref)}\n\n"
+                    f"After writing and checking the design, reply with only this relative path: {design_ref}")
             completion = self._designer_turn(task, design_ref, (design_ref,))
             return completion, {"design": design_ref}, (design_ref,)
 
@@ -205,6 +218,7 @@ class _DesignFlow:
         extra: Callable[[str], list[str]] | None = None,
         extra_refs: tuple[str, ...] = (),
         after_fix: Callable[[], None] | None = None,
+        check: str | None = None,
     ) -> None:
         """Frame check of the latest design version; format fixes by the Designer until it passes (bounded). In a
         revision the response file is editable too (`extra_refs`) and re-archived after each fix (`after_fix`)."""
@@ -236,6 +250,7 @@ class _DesignFlow:
                 "Scenario paths, route mentions, requirement decisions) so that they state what the units already do. "
                 "Do not change any behavior, branch, decision or ID for this."
                 + "".join(f" You may also edit {ref} to fix an issue about it." for ref in extra_refs)
+                + "\n\n" + (check or self._check_line(design_ref))
             )
             self._edit_design(f"{prefix}-frame-r{number}", "Designer format fix", prompt, design_ref,
                               (design_ref, *extra_refs), self._artifact_text(str(current["artifact"])))
@@ -275,7 +290,7 @@ class _DesignFlow:
             base = self._artifact_text(str(revision["before_artifact"]))
             receipt = self._edit_design(
                 f"design-revise-{number}", f"Designer revision {number}", prompt, design_ref, (design_ref,), base,
-                response=True,
+                response=True, check=lambda output: self._check_line(design_ref, output, findings, base),
             )
             response_text = self.designer.read(str(receipt["response"]))
             revision["response_artifact"] = self._archive(f"design_response_rev{number}.md", response_text)
@@ -300,7 +315,8 @@ class _DesignFlow:
 
         self._frame_loop(attempts, design_ref, f"design-revise-{number}", f"design_markdown_rev{number}",
                          lambda text: response_issues(text) + decision_issues(text),
-                         (str(revision["response_ref"]),), rearchive_response)
+                         (str(revision["response_ref"]),), rearchive_response,
+                         self._check_line(design_ref, str(revision["response_ref"]), findings, before))
         if "diff_artifact" not in revision:
             after = self._artifact_text(self._current_design())
             revision["diff_artifact"] = self._archive(
@@ -320,6 +336,7 @@ class _DesignFlow:
         base_text: str,
         *,
         response: bool = False,
+        check: Callable[[str], str] | None = None,
     ) -> dict[str, object]:
         def call(prompt: str) -> tuple[LlmCompletion, dict[str, object], tuple[str, ...]]:
             self.designer.write(design_ref, base_text)  # A rejected edit restarts from the accepted text.
@@ -330,7 +347,8 @@ class _DesignFlow:
                 output = self.designer.reserve("design-response", ".md")
                 receipt["response"] = output
                 refs = (*editable, output)
-                task = f"{prompt}\n\nWrite the response file to {output}. Reply with only this relative path: {output}"
+                task = (f"{prompt}\n\nWrite the response file to {output}."
+                        + (f"\n\n{check(output)}" if check else "") + f" Reply with only this relative path: {output}")
             else:
                 task = f"{prompt}\n\nAfter editing and checking the design, reply with only this relative path: {design_ref}"
             if prompt.startswith(_REJECTED_PREFIX):
@@ -343,6 +361,19 @@ class _DesignFlow:
             return completion, receipt, refs
 
         return self._reviewed(self.designer, prefix, label, prompt, call)
+
+    def _check_line(self, design_ref: str, response_ref: str | None = None, findings: list[str] | tuple = (),
+                    before: str = "") -> str:
+        """Stage the Harness frame check for this turn and say how to run it (owner 2026-12-03, r5 P9)."""
+
+        data = {"trace": self.trace, "routes": self.record["routes"], "findings": list(findings), "before": before}
+        input_ref = self.designer.stage("design-self-check", ".json", json.dumps(data, ensure_ascii=False))
+        script_ref = self.designer.stage("design-self-check", ".py", design_self_check.script(input_ref))
+        args = design_ref + (f" {response_ref}" if response_ref else "")
+        return (f"Before answering, run the Harness frame check: `python {script_ref} {args}`. It prints every frame "
+                "issue the Harness would reject (unit fields, Uses links, served ACs, routes, scenario paths"
+                + (", response lines" if response_ref else "") + "). Fix each issue, run it again, and answer only "
+                "when it prints OK.")
 
     def _designer_turn(self, task: str, output_ref: str, editable: tuple[str, ...]) -> LlmCompletion:
         completion, session_id = self.designer.turn(
@@ -567,7 +598,11 @@ class _DesignFlow:
             return
         failures: list[BaseException] = []
         with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL, len(todo))) as pool:
-            futures = [pool.submit(self._reviewer_turn, section, turn) for turn in todo]
+            if isinstance(self.reviewer, CodexPhaseWorker):
+                # Keep each reviewer's telemetry in the run's event scope.
+                futures = [pool.submit(copy_context().run, self._reviewer_turn, section, turn) for turn in todo]
+            else:
+                futures = [pool.submit(self._reviewer_turn, section, turn) for turn in todo]
             for future in futures:
                 error = future.exception()
                 if error is not None:
@@ -713,6 +748,10 @@ class _DesignFlow:
         call: Callable[[str], tuple[LlmCompletion, dict[str, object], tuple[str, ...]]],
     ) -> dict[str, object]:
         """Run one OpenCode turn under step review. The receipt binds the files the owner reviewed."""
+
+        if self.acceptance_enabled:
+            ref = worker.stage("acceptance", "-addendum.md", design_addendum(self.store, self.run_id))
+            prompt += f"\n\nRead `{ref}` for agent decisions about ambiguous ACs that the Design must follow."
 
         def provide(*, system: str, prompt: str, **_options: object) -> LlmCompletion:
             completion, receipt, bound = call(prompt)

@@ -12,6 +12,7 @@ from unittest.mock import patch
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.llm.client import LlmCompletion
+from sdlc_harness.llm.phase_worker import pin_phase_worker
 from sdlc_harness.llm.step_review import LlmStepReviewRequired
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.repo_context.plan_facts import RepoFacts
@@ -20,6 +21,7 @@ from sdlc_harness.workflows.approval import CheckpointApprovalWorkflow
 from sdlc_harness.workflows.phase3 import PhaseThreeWorkflow
 from sdlc_harness.workspaces.manager import RunWorkspaceManager
 from tests.test_plan_planner_v1 import with_tests
+from tests.test_codex_worker import phase_runner, phase_worktree
 
 FIXTURES = Path(__file__).parent / "fixtures" / "hoc_plan_r4"
 RUN_ID = "run_20261127_120000_abcdef12"
@@ -210,6 +212,10 @@ class PlanWiringTests(FlowCase):
         self.assertIn("approve_checkpoint", state["allowed_next_actions"])
 
     def test_step_review_pauses_and_continue_resumes_the_plan(self) -> None:
+        self._approve_planner_steps()
+        self.assertEqual(FakeWorker.calls, [("first", "planner"), ("fix", "planner")])
+
+    def _approve_planner_steps(self) -> None:
         review = {"enabled": True, "review_input": False, "review_output": True}
         response = PhaseThreeWorkflow(self.settings, plan_step_review=review).approve_design_checkpoint(run_id=RUN_ID)
         self.assertEqual(response["status"], "implementation_plan_step_review_required")
@@ -221,7 +227,26 @@ class PlanWiringTests(FlowCase):
             if response["status"] != "implementation_plan_step_review_required":
                 break
         self.assertEqual(response["status"], "waiting_implementation_plan_review")
-        self.assertEqual(FakeWorker.calls, [("first", "planner"), ("fix", "planner")])
+
+    def test_pinned_codex_planner_keeps_the_receipt_and_session(self) -> None:
+        pinned = load_settings(root=self.base, runtime_root=self.store.runtime_root, overrides={
+            "SDLC_PHASE_WORKER": "codex", "SDLC_PHASE_CODEX_MODEL": "pinned-planner", "SDLC_PHASE_CODEX_EFFORT": "high",
+        })
+        state = self.store.read_state(RUN_ID)
+        state["phase_worker_config"] = pin_phase_worker(pinned)
+        self.store.write_state(state)
+        fake = FakeWorker(self.settings, run_id=RUN_ID, model="fixture")
+
+        def script(root, task, role, model):
+            self.assertEqual(root, FakeWorker.root.resolve())
+            output = f"docs/sdlc-local/{flow.pp.PLANNER_OUTPUT_NAME}"
+            completion, _ = fake.turn(task=task, timeout=1, role=role, output_ref=output)
+            return completion.content, [output]
+
+        with phase_worktree(FakeWorker.root), phase_runner(script) as calls:
+            self._approve_planner_steps()
+        self.assertEqual(calls, [("planner", "pinned-planner", "high", 0), ("planner", "pinned-planner", "high", 1)])
+        self.assertEqual(self.store.read_state(RUN_ID)["phase_worker_config"], state["phase_worker_config"])
 
     def test_a_transport_failure_stays_resumable(self) -> None:
         with patch.object(FakeWorker, "turn", side_effect=HarnessError("llm_transport_failed", "down")):

@@ -39,7 +39,7 @@ def _local_evidence(root, directory, ref):
     return path
 
 
-def _comparison_rows(comparisons, root, directory):
+def _comparison_rows(comparisons, root, directory, *, available_only=False):
     visits = {}
     selected = {}
     for row in comparisons:
@@ -54,6 +54,8 @@ def _comparison_rows(comparisons, root, directory):
     for step, (before, after) in selected.items():
         yield f'<article><h3>{escape(step)}</h3><div class="shots">'
         for size, key in (("desktop", "screenshot"), ("phone", "screenshot-phone")):
+            if available_only and (key not in before or key not in after):
+                continue
             for phase, shots in (("Before", before), ("After", after)):
                 image = _local_evidence(root, directory, shots[key])
                 src = quote(image.relative_to(directory).as_posix())
@@ -76,7 +78,8 @@ def evidence_html(evidence: dict, *, root: Path, directory: Path) -> str:
             verdict = "still present" if _ax_key(item) in current else "cleared"
             machine[item["id"]].append((comparison["round"], item, verdict))
 
-    lines = [_HEADER, f"<p>SQ head <code>{escape(evidence['sq_head'])}</code></p>",
+    head_label, head = ("Acceptance", evidence["acceptance_head"]) if "acceptance_head" in evidence else ("SQ", evidence["sq_head"])
+    lines = [_HEADER, f"<p>{head_label} head <code>{escape(head)}</code></p>",
              f"<p>SU head <code>{escape(evidence['head'])}</code></p>", "<section><h2>Findings</h2>"]
     for ident, observations in machine.items():
         lines.append(f"<article><h3>{escape(ident)}</h3>")
@@ -100,9 +103,18 @@ def evidence_html(evidence: dict, *, root: Path, directory: Path) -> str:
     if not (machine or evidence["findings"]):
         lines.append("<p>No findings.</p>")
     lines.append("</section><section><h2>Before and after</h2>")
-    lines.extend(_comparison_rows(evidence["comparisons"], root, directory))
+    lines.extend(_comparison_rows(evidence["comparisons"], root, directory, available_only="acceptance_head" in evidence))
     lines.append("</section><section><h2>Outside web</h2>")
     lines.extend(_verdict_list([f"{row['page']} · {row['problem']}" for row in evidence["outside_web"]]))
+    if suite := evidence.get("acceptance_suite"):
+        proof = _local_evidence(root, directory, suite["evidence_ref"])
+        ref = quote(proof.relative_to(directory).as_posix())
+        lines.extend(["</section><section><h2>Behavior proposals for the owner</h2>",
+                      *_verdict_list([f"{row['id']} · {row['page']} · {row['problem']} · {row['proposal']}"
+                                     for row in evidence["behavior_findings"]]),
+                      "</section><section><h2>Final acceptance suite</h2>",
+                      f'<p><a href="{ref}">Evidence</a> · {suite["checks"]["passed"]} checks passed at '
+                      f'<code>{escape(suite["head"])}</code></p>'])
     lines.append("</section><section><h2>Test changes</h2>")
     lines.extend(_verdict_list([f"{row['step']} · {row['file']} · {row['verdict']} · {row['evidence']}"
                                 for row in evidence["test_changes"]]))

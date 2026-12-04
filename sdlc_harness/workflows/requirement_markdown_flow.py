@@ -35,6 +35,7 @@ from ..core.config import Settings, phase1_llm_call_options
 from ..core.errors import HarnessError
 from ..llm.client import LlmCompletion
 from ..llm.opencode import OpenCodeWorker
+from ..llm.phase_worker import phase_worker
 from ..llm.step_review import ReviewableLlmClient
 from ..sources.fixtures import UseCaseSource
 from ..storage.runtime import RuntimeStore
@@ -405,10 +406,11 @@ def run_markdown_requirement(
     source: UseCaseSource,
     catalog: RequirementSourceCatalog,
     step_review: dict[str, object],
+    phase_worker_config: dict[str, str] | None = None,
 ) -> MarkdownRequirementResult:
     return _MarkdownFlow(
         settings=settings, store=store, run_id=run_id, model=model, reviewer_model=reviewer_model, source=source,
-        catalog=catalog, step_review=step_review,
+        catalog=catalog, step_review=step_review, phase_worker_config=phase_worker_config,
     ).run()
 
 
@@ -424,11 +426,13 @@ class _MarkdownFlow:
         source: UseCaseSource,
         catalog: RequirementSourceCatalog,
         step_review: dict[str, object],
+        phase_worker_config: dict[str, str] | None,
     ):
         self.store, self.run_id = store, run_id
-        self.worker = OpenCodeWorker(settings, run_id=run_id, model=model)
+        self.worker = phase_worker(settings, run_id=run_id, pin=phase_worker_config, opencode=OpenCodeWorker, model=model)
         # The Reviewer judges the Refiner's work, so it runs on the stronger evaluation model.
-        self.review_worker = OpenCodeWorker(settings, run_id=run_id, model=reviewer_model)
+        self.review_worker = phase_worker(settings, run_id=run_id, pin=phase_worker_config, opencode=OpenCodeWorker,
+                                          model=reviewer_model, reviewer=True)
         self.review_mode = step_review if step_review.get("enabled") else {"review_input": False, "review_output": False}
         self.refiner_timeout = int(
             phase1_llm_call_options(settings, "refiner_synthesis").get("timeout_seconds") or settings.llm_timeout_seconds

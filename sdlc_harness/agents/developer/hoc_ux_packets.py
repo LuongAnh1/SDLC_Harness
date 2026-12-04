@@ -9,6 +9,7 @@ from .hoc_qa_packets import JOURNEY, QA_LOCAL, QA_SELF_CHECK, _cells, answer_dra
 
 UX_CHECK = f"{QA_LOCAL}/ux-check.json"
 UX_FINDINGS = ("UX-n", "Page", "Step", "Shot", "Problem", "Proposal")
+UX_FINDINGS_WITH_KIND = (UX_FINDINGS[0], "Kind", *UX_FINDINGS[1:])
 OUTSIDE_WEB = ("Page", "Problem")
 UX_FIXES = ("ID", "Status", "Files", "Evidence")
 UX_RECHECK = ("UX-n", "Verdict", "Evidence")
@@ -43,8 +44,15 @@ def _guidance(script) -> str:
             f"\"<query>\"` and `{command} retrieve \"<id>\"` instead. It needs no network.")
 
 
-def review_packet(view_md, *, web_url, ax, guidance, role="reviewer-ux") -> str:
-    findings = _frame("UX findings", UX_FINDINGS)
+_KINDS = (
+    "Classify every UX-n in Kind. Use presentation for layout, spacing, contrast, hierarchy, consistency, phone "
+    "layout or accessibility polish. Use behavior for proposals that change what a check or AC states, including "
+    "messages, navigation, permissions, data shown or which controls exist. Behavior proposals go only to the owner."
+)
+
+
+def review_packet(view_md, *, web_url, ax, guidance, role="reviewer-ux", acceptance=False) -> str:
+    findings = _frame("UX findings", UX_FINDINGS_WITH_KIND if acceptance else UX_FINDINGS)
     outside = _frame("Outside web", OUTSIDE_WEB)
     return "\n".join([
         "# Review UX evidence", "",
@@ -64,6 +72,7 @@ def review_packet(view_md, *, web_url, ax, guidance, role="reviewer-ux") -> str:
         "The machine already decided these AX-n and will send them to ux: " + (", ".join(row["id"] for row in ax) or "none"),
         "Do not repeat them as UX-n. Give each UX-n a concrete problem and proposal. Use no severity. "
         "Number findings UX-1, UX-2 and so on, with Shot desktop or phone.",
+        *([_KINDS] if acceptance else []),
         "Report problems whose fix needs a change outside the web package, such as in the API or database, "
         "only under Outside web. Include both headings and tables even when empty.", "",
         *_review_check(role, "--ux-review", [*findings, "<your rows>", "", *outside, "<your rows>"]),
@@ -82,7 +91,7 @@ def _finding_lines(findings):
             f"{row['problem']} Proposal: {row['proposal']}" for row in findings]
 
 
-def fix_packet(view_md, *, ax, findings, web_package, ac_web, web_url, checks, guidance, tests) -> str:
+def fix_packet(view_md, *, ax, findings, web_package, ac_web, web_url, checks, guidance, tests, acceptance=False) -> str:
     draft = answer_draft("ux")
     return "\n".join([
         "# Fix UX findings", "",
@@ -97,6 +106,9 @@ def fix_packet(view_md, *, ax, findings, web_package, ac_web, web_url, checks, g
         "or another page.",
         "Never change the texts and controls named by the AC web texts below.",
         # owner 2026-12-01: the agent that changes the UI also adapts the tests that pin its details (r4 SU epochs 4-5)
+        *(["The Harness runs the independent acceptance checks. The repository browser specs in tests/e2e are the "
+           f"only browser tests in your write scope. Run them with `{tests['e2e']}` and list changed files in the fixed row."]
+          if acceptance else [
         "The QA journeys (tests/qa/sc-<n>.qa.ts) and the repository's browser specs (tests/e2e) check this UI. When "
         "your change moves a detail they assert that the AC does not require (exact text, role, selector, one of "
         "several outcomes the AC allows), update that assertion. Keep every AC assertion and never weaken one.",
@@ -105,7 +117,7 @@ def fix_packet(view_md, *, ax, findings, web_package, ac_web, web_url, checks, g
         "Never edit api or data steps, imports, or tests/qa files other than sc-<n>.qa.ts.",
         "Before you answer, run the journeys and browser specs that cover the pages you changed against the live app "
         f"of this session: `{tests['journeys']}` and `{tests['e2e']}`. List every changed test file in the fixed row "
-        "of the finding it belongs to.",
+        "of the finding it belongs to."]),
         "In every test you touch, adjust only expectations tied to the changed UI and preserve the strength of every "
         "check.",
         "", "### Web acceptance criteria",
@@ -121,9 +133,9 @@ def fix_packet(view_md, *, ax, findings, web_package, ac_web, web_url, checks, g
 
 
 def recheck_packet(pairs_md, *, fixes, findings, ax_before, ax_after, diff_stat, round_number, head, test_diffs=None,
-                   next_ux_number=None) -> str:
+                   next_ux_number=None, acceptance=False) -> str:
     recheck = _frame("UX recheck", UX_RECHECK)
-    fresh = _frame("UX findings", UX_FINDINGS)
+    fresh = _frame("UX findings", UX_FINDINGS_WITH_KIND if acceptance else UX_FINDINGS)
     test_review, test_answer = [], []
     if test_diffs:
         test_answer = ["", *_frame("Test changes", TEST_CHANGES)]
@@ -144,6 +156,7 @@ def recheck_packet(pairs_md, *, fixes, findings, ax_before, ax_after, diff_stat,
         "or rejection_refused. Return each UX-n once. Give evidence for every verdict except resolved.",
         f"Add a UX findings table only for problems this fix introduced. Continue numbering at UX-{next_id} and "
         "cite a concrete element on a current page, step and shot.",
+        *([_KINDS] if acceptance else []),
         "", "### Diff stat", diff_stat,
         "", "### Findings under recheck", *_finding_lines(findings),
         "", "### Fixes submitted",
@@ -176,10 +189,16 @@ def _table(answer, title, columns, *, optional=False):
     return find_table(body, columns, allow_empty_cells=True)
 
 
-def _findings(rows, pages, steps_by_page, errors):
+def _findings(rows, pages, steps_by_page, errors, *, acceptance=False):
     seen, findings = set(), []
-    for number, (ident, page, step, shot, problem, proposal) in enumerate(rows, 1):
+    for number, row in enumerate(rows, 1):
+        if acceptance:
+            ident, kind, page, step, shot, problem, proposal = row
+        else:
+            ident, page, step, shot, problem, proposal = row
         name = f"UX findings row {number} ({ident})"
+        if acceptance and kind not in {"presentation", "behavior"}:
+            errors.append(f"{name}: Kind must be presentation or behavior")
         if not _UX_ID.fullmatch(ident) or ident in seen:
             errors.append(f"{name}: expected a unique UX-n ID")
         if page not in pages:
@@ -191,8 +210,11 @@ def _findings(rows, pages, steps_by_page, errors):
         if not problem or not proposal:
             errors.append(f"{name}: Problem and Proposal must both be filled")
         seen.add(ident)
-        findings.append(dict(zip(("id", "page", "step", "shot", "problem", "proposal"),
-                                 (ident, page, step, shot, problem, proposal))))
+        finding = dict(zip(("id", "page", "step", "shot", "problem", "proposal"),
+                           (ident, page, step, shot, problem, proposal)))
+        if acceptance:
+            finding["kind"] = kind
+        findings.append(finding)
     return findings
 
 
@@ -201,9 +223,10 @@ def _raise_issues(errors):
         raise ValueError("\n".join(errors))
 
 
-def parse_ux_review(answer, *, pages, steps_by_page):
+def parse_ux_review(answer, *, pages, steps_by_page, acceptance=False):
     errors = []
-    findings = _findings(_table(answer, "UX findings", UX_FINDINGS), pages, steps_by_page, errors)
+    columns = UX_FINDINGS_WITH_KIND if acceptance else UX_FINDINGS
+    findings = _findings(_table(answer, "UX findings", columns), pages, steps_by_page, errors, acceptance=acceptance)
     outside = []
     for number, (page, problem) in enumerate(_table(answer, "Outside web", OUTSIDE_WEB), 1):
         if page not in pages or not problem:
@@ -266,14 +289,16 @@ def ux_test(file) -> bool:
     return bool(JOURNEY.fullmatch(path)) or path.startswith(E2E_DIR)
 
 
-def check_ux_files(changed, rows, *, web_package):
+def check_ux_files(changed, rows, *, web_package, acceptance=False):
     changed = set(changed)
     listed = {file for row in rows for file in row["files"]}
     fixed = {file for row in rows if row["status"] == "fixed" for file in row["files"]}
     issues = []
     for file in sorted(changed):
         normalized = (_repo_path(file) or "").casefold()
-        if normalized.startswith("tests/qa/") and not ux_test(file):
+        if normalized.startswith("tests/qa/") and acceptance:
+            issues.append({"code": "UX1", "file": file, "detail": "The acceptance lane owns journey verification"})
+        elif normalized.startswith("tests/qa/") and not ux_test(file):
             issues.append({"code": "UX1", "file": file, "detail": "Only tests/qa/sc-<n>.qa.ts journeys may change"})
         elif not (in_web_package(file, web_package) or ux_test(file)):
             issues.append({"code": "UX1", "file": file,
@@ -289,7 +314,8 @@ def _next_ux_number(ids):
     return max((int(ident[3:]) for ident in ids), default=0) + 1
 
 
-def parse_ux_recheck(answer, *, findings, rows, pages=None, steps_by_page=None, test_files=(), next_ux_number=None):
+def parse_ux_recheck(answer, *, findings, rows, pages=None, steps_by_page=None, test_files=(), next_ux_number=None,
+                     acceptance=False):
     expected = {row["id"] for row in findings}
     statuses = {row["id"]: row["status"] for row in rows}
     seen, verdicts, errors = set(), [], []
@@ -305,10 +331,10 @@ def parse_ux_recheck(answer, *, findings, rows, pages=None, steps_by_page=None, 
     if expected - seen:
         errors.append("UX recheck is missing rows for " + ", ".join(sorted(expected - seen)))
 
-    fresh = _table(answer, "UX findings", UX_FINDINGS, optional=True)
+    fresh = _table(answer, "UX findings", UX_FINDINGS_WITH_KIND if acceptance else UX_FINDINGS, optional=True)
     if fresh and (pages is None or steps_by_page is None):
         errors.append("New UX findings require pages and steps from the current evidence")
-    new_findings = _findings(fresh, pages or (), steps_by_page or {}, errors)
+    new_findings = _findings(fresh, pages or (), steps_by_page or {}, errors, acceptance=acceptance)
     first = next_ux_number or _next_ux_number(expected)
     continuing = {f"UX-{number}" for number in range(first, first + len(fresh))}
     for row in new_findings:

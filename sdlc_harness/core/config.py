@@ -109,18 +109,30 @@ class Settings:
     api_queue_limit: int
     api_shutdown_timeout_seconds: int
     phase1_opencode_model: str = "deepseek/deepseek-flash#high"
+    phase_worker: str = "opencode"
+    phase_codex_model: str = "gpt-6-luna"
+    phase_codex_effort: str = "max"
+    phase_codex_reviewer_model: str = "gpt-6-sol"
+    phase_codex_reviewer_effort: str = "high"
     phase1_opencode_reviewer_model: str = "deepseek/deepseek-v4-pro#high"
     hoc_parallel_agents: int = 3
     hoc_worker: str = "codex"
     hoc_codex_model: str = "gpt-6-luna"
     hoc_codex_effort: str = "max"
-    hoc_codex_reviewer_model: str = "gpt-6-luna"
+    hoc_codex_reviewer_model: str = "gpt-6-sol"
     hoc_codex_reviewer_effort: str = "high"
     hoc_execution_mode: str = "b"
     hoc_base_review_pause: bool = True
     hoc_qa_enabled: bool = True
     hoc_ux_enabled: bool = False
+    hoc_ux_enabled_explicit: bool = False
     hoc_test_first: bool = True
+    acceptance_lane: bool = False
+    acceptance_codex_model: str = "gpt-6-luna"
+    acceptance_codex_effort: str = "max"
+    acceptance_reviewer_model: str = "gpt-6-sol"
+    acceptance_reviewer_effort: str = "high"
+    acceptance_turn_timeout: int = 3600
     hoc_qa_parallel: int = 3
     hoc_turn_timeout: int = 2700
     hoc_ram_reserve_percent: int = 15
@@ -487,6 +499,11 @@ def load_settings(
         llm_base_url=merged.get("SDLC_LLM_BASE_URL", "https://api.deepseek.com"),
         llm_model=llm_model,
         phase1_opencode_model=merged["SDLC_PHASE1_OPENCODE_MODEL"].strip() or Settings.phase1_opencode_model,
+        phase_worker=str(normalize_config_value(config_field_index()["SDLC_PHASE_WORKER"], merged["SDLC_PHASE_WORKER"])),
+        phase_codex_model=merged["SDLC_PHASE_CODEX_MODEL"].strip() or Settings.phase_codex_model,
+        phase_codex_effort=merged["SDLC_PHASE_CODEX_EFFORT"].strip() or Settings.phase_codex_effort,
+        phase_codex_reviewer_model=merged["SDLC_PHASE_CODEX_REVIEWER_MODEL"].strip() or Settings.phase_codex_reviewer_model,
+        phase_codex_reviewer_effort=(merged["SDLC_PHASE_CODEX_REVIEWER_EFFORT"].strip() or Settings.phase_codex_reviewer_effort),
         phase1_opencode_reviewer_model=(
             merged["SDLC_PHASE1_OPENCODE_REVIEWER_MODEL"].strip() or Settings.phase1_opencode_reviewer_model
         ),
@@ -494,7 +511,7 @@ def load_settings(
         hoc_worker=merged.get("SDLC_HOC_WORKER", "").strip() or "codex",
         hoc_codex_model=merged.get("SDLC_HOC_CODEX_MODEL", "").strip() or "gpt-6-luna",
         hoc_codex_effort=merged.get("SDLC_HOC_CODEX_EFFORT", "").strip() or "max",
-        hoc_codex_reviewer_model=merged.get("SDLC_HOC_CODEX_REVIEWER_MODEL", "").strip() or "gpt-6-luna",
+        hoc_codex_reviewer_model=merged["SDLC_HOC_CODEX_REVIEWER_MODEL"].strip() or Settings.hoc_codex_reviewer_model,
         hoc_codex_reviewer_effort=merged.get("SDLC_HOC_CODEX_REVIEWER_EFFORT", "").strip() or "high",
         hoc_execution_mode=merged.get("SDLC_HOC_EXECUTION_MODE", "").strip() or "b",
         hoc_base_review_pause=bool(normalize_config_value(
@@ -522,8 +539,19 @@ def load_settings(
         hoc_ux_enabled=bool(normalize_config_value(
             config_field_index()["SDLC_HOC_UX_ENABLED"], merged["SDLC_HOC_UX_ENABLED"],
         )),
+        hoc_ux_enabled_explicit=resolution.sources["SDLC_HOC_UX_ENABLED"] != "default",
         hoc_test_first=bool(normalize_config_value(
             config_field_index()["SDLC_HOC_TEST_FIRST"], merged["SDLC_HOC_TEST_FIRST"],
+        )),
+        acceptance_lane=bool(normalize_config_value(
+            config_field_index()["SDLC_ACCEPTANCE_LANE"], merged["SDLC_ACCEPTANCE_LANE"],
+        )),
+        acceptance_codex_model=merged["SDLC_ACCEPTANCE_CODEX_MODEL"].strip() or "gpt-6-luna",
+        acceptance_codex_effort=merged["SDLC_ACCEPTANCE_CODEX_EFFORT"].strip() or "max",
+        acceptance_reviewer_model=merged["SDLC_ACCEPTANCE_REVIEWER_MODEL"].strip() or "gpt-6-sol",
+        acceptance_reviewer_effort=merged["SDLC_ACCEPTANCE_REVIEWER_EFFORT"].strip() or "high",
+        acceptance_turn_timeout=int(normalize_config_value(
+            config_field_index()["SDLC_ACCEPTANCE_TURN_TIMEOUT"], merged["SDLC_ACCEPTANCE_TURN_TIMEOUT"],
         )),
         hoc_qa_parallel=_int_value(merged.get("SDLC_HOC_QA_PARALLEL"), default=3, minimum=1, maximum=8),
         hoc_turn_timeout=_int_value(merged.get("SDLC_HOC_TURN_TIMEOUT"), default=2700, minimum=300, maximum=7200),

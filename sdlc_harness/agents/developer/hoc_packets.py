@@ -324,10 +324,17 @@ def _feedback(events: Iterable[Mapping[str, object]]) -> list[str]:
 def _review_test_first(test_first_ref: str | None) -> list[str]:
     if test_first_ref is None:
         return []
+    # r5 P23/P35, owner 2026-12-03: "proves its claimed ACs" made reviewer-base and reviewer-final report that one
+    # unit test does not prove whole ACs; that list is the Plan's and a unit test proves only its unit's part.
+    proves = (
+        "Proves repeats the ACs the approved Plan's test intent assigns to the file; a unit test checks only its "
+        "unit's part of them, and other tests and the acceptance lane cover the rest. Check that each red test "
+        "exercises behavior its ACs need from its units; do not report that one file alone does not prove a whole AC."
+    )
     return [
         f"Read the test-first evidence in `{test_first_ref}`, including each file's Proves, Expect, red/green log refs, "
         "Why, and accepted disputes. Check every already_holds claim and every accepted dispute against the approved "
-        "Requirement and Design. Check that each red test proves its claimed ACs. Report any error as a normal F-n finding.",
+        f"Requirement and Design. {proves} Report any error as a normal F-n finding.",
     ]
 
 
@@ -388,7 +395,12 @@ def _optional_turn_table(answer: str, title: str, header: tuple[str, ...], *, al
         raise ValueError(f"Expected at most one {title} section")
     section = lines[headings[0] + 1:]
     end = next((i for i, line in enumerate(section) if re.match(r"#{1,6} ", line.strip())), len(section))
-    return _table_rows(section[:end], header, allow_empty_cells=allow_empty_cells)
+    # r5 P31: the table ends at its first non-table line, as for the test-first table (r4 F6): integration answers put
+    # a summary sentence under `## Product fixes` and the strict reader stopped the run twice.
+    section = section[:end]
+    start = next((i for i, line in enumerate(section) if line.strip()), len(section))
+    stop = next((i for i in range(start, len(section)) if not section[i].strip().startswith("|")), len(section))
+    return _table_rows(section[start:stop], header, allow_empty_cells=allow_empty_cells)
 
 
 _MD_LINK = re.compile(r"^\[[^\]]*\]\(<?([^)>]+)>?\)$")
@@ -484,10 +496,13 @@ def locked_test_lines(files: Collection[str], *, where: str) -> list[str]:
 
 def parse_product_fixes(answer: str, units: Collection[str] | None) -> list[dict[str, str]]:
     rows = _optional_turn_table(answer, "## Product fixes", ("Unit", "Failing check", "Evidence"))
-    if units is not None and {row[0] for row in rows} - set(units):
-        raise ValueError("G14 product fixes cite unknown units")
-    return [{"unit": unit, "failing_check": check, "evidence": evidence}
-            for unit, check, evidence in rows]
+    # r5 P31: one row may name several units (`U-4, U-6`); each unit gets the request.
+    split = [(unit, check, evidence) for cell, check, evidence in rows
+             for unit in (re.findall(r"\bU-[1-9][0-9]*\b", cell) or [cell])]
+    unknown = sorted({unit for unit, _, _ in split} - set(units)) if units is not None else []
+    if unknown:
+        raise ValueError(f"G14 product fixes cite unknown units: {', '.join(unknown)}. Use approved unit IDs (U-n).")
+    return [{"unit": unit, "failing_check": check, "evidence": evidence} for unit, check, evidence in split]
 
 
 def parse_rejected_findings(answer: str, finding_ids: Collection[str]) -> dict[str, str]:
@@ -653,6 +668,12 @@ def _fix_lines(fix: Mapping[str, object]) -> list[str]:
                 ]
             else:
                 lines.append("For each finding, explain the repair or give evidence for rejecting it.")
+                lines.append(
+                    "A finding that is right but needs a change outside your files or in a read-only Harness record "
+                    "(such as the test-first record, whose Proves column comes from the approved Plan) is answered by "
+                    "that explanation without a change; do not answer BLOCKED for it. The owner sees your answer at the "
+                    "base checkpoint (r5 P23)."
+                )
             return lines
         finding = fix["finding_id"]
         if not re.fullmatch(r"F-[1-9][0-9]*", finding):
@@ -757,6 +778,15 @@ def turn_packet(
                 "Use the command to verify that the selected finding tests reproduce the findings on current H."
                 if expect_red else "Make every spec you changed pass before DONE; the Harness still runs its own checks.",
             ]
+            if not expect_red:
+                # r5 P29: specs that failed on HTTP 500 led the integration agent to edit product code it does not
+                # own; the running API does not reload, so it stopped the run. The pipeline repair routes such fixes.
+                lines.append(
+                    "If a spec fails only because the product does not do what the approved Requirement or Design "
+                    "states, do not change product code: keep the spec, name the unit and the failing check in your "
+                    "answer, and answer DONE. The Harness then runs the pipeline and routes the product fix to that "
+                    "unit's owner, with fresh services."
+                )
 
     lines += ["", "## Tasks and units", ""]
     lines += _task_lines(tasks, selected)

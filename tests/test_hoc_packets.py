@@ -13,6 +13,7 @@ from sdlc_harness.agents.developer.hoc_packets import (
     TurnEnd,
     classify_outside_files,
     parse_out_of_scope,
+    parse_product_fixes,
     parse_scope_review,
     parse_test_disputes,
     parse_test_first,
@@ -330,9 +331,22 @@ def test_reviewers_check_test_first_evidence_only_when_supplied(render, args):
     assert "test-first evidence" not in render(*args)
     packet = render(*args, test_first_ref="docs/sdlc-local/test-first.md")
     assert "`docs/sdlc-local/test-first.md`" in packet
-    assert "red/green log refs" in packet and "each red test proves its claimed ACs" in packet
+    assert "red/green log refs" in packet
+    # r5 P23/P35: the Proves list is the Plan's; a unit test covers only its unit's part, at S2 and at S5 alike
+    assert "Proves repeats the ACs the approved Plan's test intent assigns" in packet
+    assert "do not report that one file alone does not prove a whole AC" in packet
+    assert "each red test proves its claimed ACs" not in packet
     assert "Check every already_holds claim and every accepted dispute" in packet
     assert "normal F-n finding" in packet
+
+
+def test_a_base_review_finding_outside_the_agents_files_is_answered_not_blocked():
+    from sdlc_harness.agents.developer.hoc_packets import _fix_lines
+
+    lines = "\n".join(_fix_lines({"kind": "reviewer", "findings": [
+        {"finding_id": "F-1", "units": ["U-1"], "refs": ["AC-1"], "problem": "Proves is too broad", "evidence": "x"}]}))
+    assert "explain the repair or give evidence for rejecting it" in lines
+    assert "read-only Harness record" in lines and "do not answer BLOCKED" in lines
 
 
 _TEST_FIRST = "## Test-first\n| File | Proves | Expect | Why |\n| --- | --- | --- | --- |\n"
@@ -490,3 +504,35 @@ def test_parse_done_and_blocked_with_new_repo_path():
 def test_parse_rejects_a_protocol_error(answer):
     with pytest.raises(ValueError, match="Turn protocol error"):
         parse_turn_end(answer)
+
+
+def test_integration_turn_routes_product_defects_instead_of_editing_product_code(plan):
+    # r5 P29: the first integration turn edited product code after HTTP 500s and stopped on the non-reloading API.
+    packet = turn_packet(
+        plan, ["integration"], mode="b", role="integration", barrels=(), new_design_files=(), typecheck=["tsc"],
+        unit=["vitest", "run"], integration_pass=1, e2e_command="npm run test:e2e:hoc -- tests/e2e/conduit.spec.ts",
+    )
+    assert "do not change product code: keep the spec, name the unit and the failing check" in packet
+    assert "routes the product fix to that unit's owner" in packet
+
+
+def test_product_fixes_read_a_summary_after_the_table_and_several_units_per_row():
+    # r5 P31: the integration answer put a sentence under the table and `U-4, U-6` in one cell; the run stopped twice.
+    answer = "\n".join([
+        "## Product fixes", "", "| Unit | Failing check | Evidence |", "| --- | --- | --- |",
+        "| U-4, U-6 | Draft update status | 500 at line 360 |", "| U-7 | Publish | 500 at line 664 |", "",
+        "I checked the rest of the failing blocks; the specs remain unchanged.", "", "DONE",
+    ])
+    fixes = parse_product_fixes(answer, {"U-4", "U-6", "U-7"})
+    assert [row["unit"] for row in fixes] == ["U-4", "U-6", "U-7"]
+    assert fixes[0]["failing_check"] == fixes[1]["failing_check"] == "Draft update status"
+    with pytest.raises(ValueError, match="unknown units: U-9"):
+        parse_product_fixes(answer.replace("U-7 |", "U-9 |"), {"U-4", "U-6", "U-7"})
+
+
+def test_known_ids_include_questions_the_design_decided():
+    # r5 P35: reviewer-final cited Q-38, a Design-decided question stored as {"id": "D-33", "question_id": "Q-38"}.
+    from sdlc_harness.workflows.hoc_execution import _trace_ids
+
+    design = {"design_decisions_from_questions": [{"id": "D-33", "question_id": "Q-38"}], "units": [{"id": "U-1"}]}
+    assert set(_trace_ids(design)) == {"D-33", "Q-38", "U-1"}

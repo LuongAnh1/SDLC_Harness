@@ -1,0 +1,55 @@
+// Acceptance control fixture. The old app has no web adapter in this stage.
+import { test, expect, request } from "@playwright/test";
+import pg from "pg";
+export { test, expect };
+export { uniqueName, reseed } from "./sq-fixture";
+
+export async function requestApi(method: string, path: string, options?: {
+  headers?: Record<string, string>; data?: unknown;
+}): Promise<{ status: number; body: unknown }> {
+  const origin = new URL(process.env.SDLC_QA_API_URL!);
+  if (!path.startsWith("/") || new URL(path, origin).origin !== origin.origin) throw Error("Use the baseline API origin");
+  const context = await request.newContext({ baseURL: origin.origin });
+  try {
+    const response = await context.fetch(path, { ...options, method, maxRedirects: 0 });
+    const text = await response.text();
+    let body: unknown = text;
+    try { body = JSON.parse(text); } catch { /* Some HTTP responses have plain bodies. */ }
+    return { status: response.status(), body };
+  } finally {
+    await context.dispose();
+  }
+}
+
+export async function readData(sql: string, params?: unknown[]): Promise<unknown[]> {
+  const client = new pg.Client({ connectionString: process.env.SDLC_QA_DATABASE_URL, connectionTimeoutMillis: 5000,
+                                 statement_timeout: 5000 });
+  await client.connect();
+  try {
+    await client.query("BEGIN READ ONLY");
+    const query = { text: sql, values: params ?? [], queryMode: "extended" };
+    return (await client.query(query)).rows;
+  } finally {
+    await client.end();
+  }
+}
+
+export async function qaStep<T>(ids: string[], layer: "api" | "data" | "web", title: string,
+                                fn: () => T | Promise<T>): Promise<T> {
+  if (layer === "web") return undefined as T;
+  return test.step(title, async () => {
+    let status = "passed";
+    let detail = "";
+    try {
+      return await fn();
+    } catch (error) {
+      status = error instanceof Error && "matcherResult" in error ? "failed" : "error";
+      detail = String(error);
+      return undefined as T;
+    } finally {
+      await test.info().attach("acceptance-check", {
+        body: JSON.stringify({ ids, layer, title, status, detail }), contentType: "application/json",
+      });
+    }
+  });
+}

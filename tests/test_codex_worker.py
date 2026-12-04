@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
 import re
 import tempfile
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
+from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import event_scope
 from sdlc_harness.llm import codex
+from sdlc_harness.llm.phase_worker import CodexPhaseWorker
+from sdlc_harness.workspaces.manager import RunWorkspaceManager
 
 RUN = "run_20261128_090000_00000001"
 THREAD = "019abc00-1234-7654-9876-0123456789ab"
@@ -44,6 +49,83 @@ def completed(input_tokens=100, cached=60, output=12, reasoning=4):
         "input_tokens": input_tokens, "cached_input_tokens": cached,
         "output_tokens": output, "reasoning_output_tokens": reasoning,
     }}
+
+
+@contextmanager
+def phase_runner(script):
+    """Fake only the CLI process. Exercise the actual Codex JSONL, sessions, G15 and file contract."""
+    calls = []
+    counts = {}
+
+    def run(argv, *, root, task, timeout, on_line, stderr_path, env=None):
+        answer = Path(argv[argv.index("-o") + 1])
+        role = answer.name.removeprefix("codex_phase-").rsplit("_", 2)[0]
+        thread = f"test-phase-{role}"
+        previous = counts.get(role, 0)
+        assert argv[2:4] == ["resume", thread] if previous else argv[2] == "-m"
+        assert ('sandbox_mode="workspace-write"' if previous else "workspace-write") in argv
+        model = argv[argv.index("-m") + 1]
+        effort = next(arg.split("=", 1)[1] for arg in argv if arg.startswith("model_reasoning_effort="))
+        counts[role] = previous + 1
+        calls.append((role, model, effort, previous))
+        on_line(json.dumps(started(thread)).encode())
+        content, changed = script(root, task, role, model)
+        if changed:
+            on_line(json.dumps({"type": "item.completed", "item": {"type": "file_change", "changes": [
+                {"path": path, "kind": "update"} for path in changed
+            ]}}).encode())
+        turn = counts[role]
+        on_line(json.dumps(completed(100 * turn, 60 * turn, 12 * turn, 4 * turn)).encode())
+        answer.write_text(content, encoding="utf-8")
+        return 0
+
+    with patch.object(codex, "_find_codex", return_value="fake-codex"), patch.object(codex, "_run_turn", side_effect=run):
+        yield calls
+
+
+@contextmanager
+def phase_worktree(root):
+    """Provide a worktree for flow fixtures that use no Git repository."""
+    with patch.object(RunWorkspaceManager, "locked_workspace", side_effect=lambda _: nullcontext(
+        SimpleNamespace(worktree_path=root)
+    )), patch.object(RunWorkspaceManager, "_git"):
+        yield
+
+
+@pytest.mark.parametrize("case", ["written", "missing", "ok", "ok_with_file", "outside_scope", "outside_root"])
+def test_phase_worker_checks_delivered_files_and_file_changes(tmp_path, case):
+    settings = load_settings(root=tmp_path, runtime_root=tmp_path / "runtime")
+    root = tmp_path / "worktree"
+    adapter = CodexPhaseWorker(settings, run_id=RUN, model="doing", effort="max")
+    with phase_worktree(root):
+        output = adapter.reserve("check", ".md")
+        editable = adapter.local_ref("draft.md")
+
+        def script(cwd, task, role, model):
+            assert (cwd, task, role, model) == (root.resolve(), "unchanged prompt", "reviewer", "doing")
+            changes = []
+            if case not in {"missing", "ok"}:
+                (root / output).write_text("result", encoding="utf-8")
+                (root / editable).write_text("updated draft", encoding="utf-8")
+                changes.extend([str(root / output), editable])
+            if case == "outside_scope":
+                changes.append("README.md")
+            if case == "outside_root":
+                changes.append(str(tmp_path / "outside.md"))
+            return ("OK" if case.startswith("ok") else output), changes
+
+        with phase_runner(script):
+            kwargs = dict(task="unchanged prompt", timeout=90, role="reviewer", output_ref=output,
+                          editable_refs=(editable,), allow_ok=True, exclusive=False)
+            if case in {"written", "ok"}:
+                completion, thread = adapter.turn(**kwargs)
+                assert completion.content == ("OK" if case == "ok" else output)
+                assert thread == "test-phase-reviewer" and completion.usage["total_tokens"] == 112
+            else:
+                with pytest.raises(HarnessError) as error:
+                    adapter.turn(**kwargs)
+                assert error.value.error_code == ("phase_write_outside_scope" if case.startswith("outside") else
+                                                  "llm_transport_failed")
 
 
 envs = []
@@ -116,9 +198,12 @@ def test_first_and_resumed_turn_use_explicit_root_mode_and_delta_usage(worker, m
     }
     assert session(transport, role)["cumulative_usage"] == second_event["usage"]
     records = [json.loads(line) for line in events.store.event_path(RUN).read_text(encoding="utf-8").splitlines()]
-    assert [(record["type"], record["data"]) for record in records] == [
-        ("codex_call_completed", {"model": model, "effort": effort, "role": role}),
-    ] * 2
+    assert len(records) == 2
+    for record, total in zip(records, (112, 121)):
+        assert record["type"] == "codex_call_completed"
+        data = record["data"]
+        assert (data["model"], data["effort"], data["role"], data["session_id"]) == (model, effort, role, THREAD)
+        assert data["total_tokens"] == total and data["duration_seconds"] >= 0
 
 
 def test_sessions_are_bound_to_root_and_mode_and_roles_are_independent(worker, monkeypatch):
@@ -536,6 +621,22 @@ def test_commands_are_logged_and_a_forbidden_start_stops_the_turn(worker, monkey
     assert "G15 forbidden command (container)" in str(error.value)
     (new,) = set(transport.store.run_dir(RUN).glob("artifacts/codex_agent-1_*_commands.jsonl")) - set(logs)
     assert [json.loads(line)["event"] for line in new.read_text(encoding="utf-8").splitlines()] == ["item.started"]
+
+
+@pytest.mark.parametrize("role", ["agent-1", "reviewer-final", "acceptance", "acceptance-adapter"])
+def test_g15_isolates_the_acceptance_directory_from_coding_roles(worker, monkeypatch, role):
+    transport, root = worker
+    private = transport.store.run_dir(RUN) / "acceptance"
+    command = f"Get-Content '{private.as_posix().upper()}/tests/ac-1.acc.ts'"
+    item = {"type": "command_execution", "command": command, "status": "in_progress"}
+    fake_turn(monkeypatch, [started(), {"type": "item.started", "item": item}, completed()])
+    options = dict(role=role, root=root, task="Check isolation", timeout=10, read_only=role == "reviewer-final")
+    if role.startswith("acceptance"):
+        assert transport.turn(**options).commands_path.is_file()
+    else:
+        with pytest.raises(HarnessError, match="acceptance isolation") as error:
+            transport.turn(**options)
+        assert error.value.error_code == "hoc_forbidden_command"
 
 
 @pytest.mark.parametrize("role", ["ux", "reviewer-ux"])

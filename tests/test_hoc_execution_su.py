@@ -13,7 +13,10 @@ from urllib.parse import unquote
 import pytest
 
 from sdlc_harness.agents.developer import hoc_ux_packets as packets
+from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
+from sdlc_harness.workflows import acceptance_lane as lane
+from sdlc_harness.workflows.acceptance_checks import parse_checks
 from sdlc_harness.workflows.hoc_execution import HocExecutionWorkflow
 from sdlc_harness.workflows import hoc_execution_flow as flow, hoc_qa, hoc_ux
 from tests import test_hoc_execution_flow as early, test_hoc_execution_flow_late as late, test_hoc_qa as sq
@@ -30,6 +33,14 @@ DESIGN = {**sq.DESIGN, "units": [sq.DESIGN["units"][0],
                                 {"id": "U-2", "kind": "component", "status": "modify", "files": [FILE]}]}
 AX = {"id": "listitem", "impact": "serious", "help": "Use a list", "helpUrl": "https://axe.invalid/listitem",
       "nodes": [{"target": [".errors > li"], "html": "<li>Title taken</li>", "failureSummary": "Missing list"}]}
+
+
+def test_sa_keeps_sq_journeys_out_of_the_su_write_scope():
+    files = ["tests/qa/sc-1.qa.ts", "tests/e2e/editor.spec.ts"]
+    rows = [{"files": files, "status": "fixed"}]
+    assert not packets.check_ux_files(files, rows, web_package=WEB)
+    issues = packets.check_ux_files(files, rows, web_package=WEB, acceptance=True)
+    assert [(issue["file"], issue["code"]) for issue in issues] == [(files[0], "UX1")]
 
 
 def browser_report(root, *, axe=False, failed=False):
@@ -168,6 +179,156 @@ def make_su(workspace, monkeypatch):
 
 def rows(rig, kind):
     return [row for row in early.events(rig.ctx) if row["type"] == kind and row.get("ux_epoch") == 0]
+
+
+_UX_CHECK = "- AC-1.1 [web] Given an author; When they open the editor; Then Publish is available"
+_UX_TEST = """import { test, expect, qaStep } from './harness';
+import { app } from './adapter';
+test('Publish is available', async () => {
+  await qaStep(['AC-1.1'], 'web', 'Open editor', async () => expect(await app.shown()).toBe(true));
+});
+"""
+_UX_WEB_ADAPTER = """import { browserPage } from '../transport';
+export const web = { async shown() { return browserPage().getByRole('button', {name: 'Publish'}).isVisible(); } };
+"""
+
+
+def _seed_acceptance(rig, monkeypatch, route):
+    ctx = rig.ctx
+    settings = load_settings(root=ctx.store.repo_root, runtime_root=ctx.store.runtime_root)
+    store, run_id = ctx.store, ctx.run_id
+    requirement = store.artifact_path(run_id, "acceptance-requirement.md")
+    requirement.write_text("# Requirement\n\nAC-1 Publish is available in the editor.\n", encoding="utf-8")
+    design = store.artifact_path(run_id, "acceptance-design.md")
+    design.write_text("# Editor design\n", encoding="utf-8")
+    trace = store.write_json_artifact(run_id, "acceptance-requirement.json", {"acceptance_criteria": [{"id": "AC-1"}]})
+    approved = {key: store.relative(path) for key, path in (
+        ("requirement_markdown", requirement), ("requirement_trace", trace), ("design_markdown", design),
+    )}
+    pins = lane.pin_lane(settings, store, run_id, approved)
+    state = {"run_id": run_id, "approved_artifacts": approved, "acceptance_lane_config": pins,
+             "acceptance_lane": lane.lane_state("completed", step=3)}
+    lane.pin_design_input(store, state, rig.head)
+    store.write_state(state)
+    calls = []
+
+    def answer(role, text):
+        reply = early.answer(role, text)
+        return replace(reply, completion=replace(reply.completion, finish_reason="stop"))
+
+    def turn(*, role, root, task, read_only, **kwargs):
+        calls.append((role, task))
+        if role == "acceptance-adapter":
+            assert route == "adapter" and "Repair the web mapping" in task and not read_only
+            early.WRITE(root, "adapter/web.ts", _UX_WEB_ADAPTER.replace("'Publish'", "'Publish article'"))
+            return answer(role, "DONE")
+        if role == "acceptance":
+            if route == "test":
+                early.WRITE(root, "tests/ac-1.acc.ts", _UX_TEST.replace("'Open editor'", "'Observe editor'"))
+            else:
+                assert route == "ambiguous"
+                early.WRITE(root, "addendum.md", "Q-1 (agent decision, acceptance) | AC-1.1 | wording | Any approved label | AC allows it\n")
+            return answer(role, "DONE")
+        assert role == "acceptance-reviewer" and read_only
+        if "Triage every listed check" in task:
+            unit = "U-2" if route == "product" else ""
+            return answer(role, "| Check | Verdict | Problem | Unit |\n| --- | --- | --- | --- |\n"
+                          f"| AC-1.1 | {route} | Private test tests/ac-1.acc.ts | {unit} |")
+        if route == "adapter":
+            return answer(role, "| Action | Verdict | Problem |\n| --- | --- | --- |\n| shown | honest | |")
+        verdict = "tested" if route == "test" else "faithful"
+        return answer(role, f"| Check | Verdict | Problem |\n| --- | --- | --- |\n| AC-1.1 | {verdict} | |")
+
+    monkeypatch.setattr(lane, "CodexWorker", lambda *a, **kw: SimpleNamespace(turn=turn))
+    acceptance = lane._Lane(settings, store, run_id, pins)
+    acceptance.step, acceptance.rows, acceptance.journal = 2, [], []  # journal: every row, rows: the visible ones
+    acceptance.root.mkdir(parents=True)
+    acceptance._initialize()
+    sources = {"checks.md": _UX_CHECK + "\n", "checks.json": json.dumps({"checks": parse_checks(_UX_CHECK, {"AC-1"})}),
+               "adapter.d.ts": "export interface AcceptanceApp { /** Show Publish. */ shown(): Promise<boolean>; }\n",
+               "adapter/api.ts": "export const api = {};\n", "adapter/web.ts": _UX_WEB_ADAPTER,
+               "tests/ac-1.acc.ts": _UX_TEST}
+    for name, text in sources.items():
+        early.WRITE(acceptance.root, name, text)
+    acceptance._commit_files(["requirement.md", "addendum.md", *sources], "Acceptance baseline for SU")
+    blob = early.GIT(acceptance.root, "rev-parse", "HEAD:tests/ac-1.acc.ts")
+    acceptance._append("AcceptanceLocked", blobs={"tests/ac-1.acc.ts": blob})
+    acceptance._append("StepFinished", sha=acceptance._head())
+
+    planned, _ = hoc_qa.build_scenarios(sq.REQ, DESIGN, sq.MARKDOWN)
+    choices = sq.packets.parse_qa_answer(sq.answer(), ["SC-1"], {"U-1", "U-2"})["results"]
+
+    def run_suite(where, test_root, checks, *, head, directory, extra_env, **kwargs):
+        assert test_root == acceptance.root and checks[0]["id"] == "AC-1.1"
+        if head != rig.head:
+            assert early.events(ctx)[-1]["type"] in {"PipelineFinished", "AccSuTriageCompleted"}
+        raw, code = ctx.qa_runner(where, extra_env=extra_env)
+        evidence = hoc_qa.build_evidence(raw, exit_code=code, head=head, packets=planned, choices=choices,
+                                         root=where, output=where / flow.QA_OUTPUT, directory=directory,
+                                         relative=store.relative, ux=True)
+        trial = {"trial": 1, "status": evidence["status"], "evidence": [store.relative(directory / "screenshot.png")]}
+        evidence["checks"] = {"AC-1.1": {"status": evidence["status"], "attempts": [trial], "phone_attempts": [trial]}}
+        return evidence
+
+    rig.ctx = replace(ctx, settings=settings, acceptance_target=3, acceptance_runner=run_suite,
+                      acceptance_typecheck=lambda *a, **kw: None)
+    execution = flow._Execution(rig.ctx)
+    execution._save(acceptance_head=rig.head, qa_done=False)
+    evidence = json.loads((execution.dir / "qa_evidence_v1.json").read_bytes())
+    evidence["metrics"] = {}
+    store._write_json(execution.dir / flow.acceptance.EVIDENCE_JSON, evidence)
+    return acceptance.root, blob, calls
+
+
+@pytest.mark.parametrize("route", ["behavior_only", "adapter", "product", "test", "ambiguous"])
+def test_su_lane_separates_owner_findings_and_routes_acceptance_repairs(make_su, monkeypatch, route):
+    behavior = "Remove the Publish control"
+
+    def worker(state, role, root, prompt, data):
+        if role == "ux":
+            assert data["ux_ids"] == ["UX-1"] and behavior not in prompt
+            if "Repair feedback" in prompt:
+                assert route == "product" and "Then Publish is available" in prompt
+                assert "Private test" not in prompt and "ac-1.acc.ts" not in prompt
+            return None
+        if "## Recheck:" in prompt:
+            return answers.recheck(("UX-1", "resolved", "Both views passed")) + "\n\n" + answers.table(
+                "UX findings", packets.UX_FINDINGS_WITH_KIND,
+                ("UX-3", "behavior", next(iter(data["pages"])), next(iter(data["steps"].values()))[0], "desktop", "Owner decision", "Change navigation"),
+            )
+        page = next(iter(data["pages"]))
+        step = data["steps"][page][0]
+        findings = [("UX-2", "behavior", page, step, "desktop", "Publish behavior", behavior)]
+        if route != "behavior_only":
+            findings.insert(0, ("UX-1", "presentation", page, step, "phone", "Narrow form", "Adjust spacing"))
+        return answers.table("UX findings", packets.UX_FINDINGS_WITH_KIND, *findings) + "\n\n" + answers.table(
+            "Outside web", packets.OUTSIDE_WEB,
+        )
+
+    reports = [(False, False)] if route == "behavior_only" else [(False, False), (False, True), (False, False)]
+    rig = make_su(callback=worker, reports=reports)
+    root, old_blob, calls = _seed_acceptance(rig, monkeypatch, route)
+    result = flow.run_hoc_execution(rig.ctx)
+    assert result.status == "execution_review_pending", result
+    report = late.artifact(rig.ctx, "ux_evidence_v1.json")
+    assert report["acceptance_head"] == rig.head and report["acceptance_suite"]["head"] == report["head"]
+    assert report["acceptance_suite"]["checks"] == {"passed": 1, "failed": 0, "error": 0}
+    assert [item["id"] for item in report["behavior_findings"]] == (["UX-2"] if route == "behavior_only" else ["UX-2", "UX-3"])
+    for suffix in ("md", "html"):
+        assert behavior in early.record(rig.ctx, f"ux_evidence_v1.{suffix}").read_text(encoding="utf-8")
+    assert len(rows(rig, "UxCommit")) == {"behavior_only": 0, "product": 2}.get(route, 1)
+    assert sum(row["cost"] for row in rows(rig, "UxRepairStarted")) == int(route == "product")
+    assert not rows(rig, "QaReview")
+    assert late.artifact(rig.ctx, "hoc_execution_report_v1.json")["ux"]["acceptance_suite"] == report["acceptance_suite"]
+    if route == "adapter":
+        assert any(role == "acceptance-adapter" for role, _ in calls)
+        assert "Publish article" in (root / "adapter/web.ts").read_text(encoding="utf-8")
+    if route == "test":
+        commit = next(row for row in lane._journal(root) if row["type"] == "AcceptanceStageCommit")
+        lock = commit["locks"]["tests/ac-1.acc.ts"]
+        assert lock["old"] == old_blob and lock["new"] != old_blob and lock["reason"]
+    if route == "ambiguous":
+        assert "Q-1 (agent decision, acceptance)" in (root / "addendum.md").read_text(encoding="utf-8")
 
 
 def commits(rig):

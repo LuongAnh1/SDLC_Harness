@@ -305,7 +305,7 @@ def ux_view(dossier, *, source_root: Path, h: Path, name: str) -> str:
     return _write_view(h, directory, files, "dossier.md", dossier_markdown(view, ref_directory=directory.as_posix()))
 
 
-def pair_view(before, after, steps, *, source_root: Path, h: Path, name: str) -> str:
+def pair_view(before, after, steps, *, source_root: Path, h: Path, name: str, available_only=False) -> str:
     """Stage screenshot pairs from two QA evidence bundles whose images were labeled before staging."""
     directory, files = _view_directory(name), {}
     source_root = source_root.resolve()
@@ -318,6 +318,8 @@ def pair_view(before, after, steps, *, source_root: Path, h: Path, name: str) ->
         if titles.get(ident):
             lines += [titles[ident], ""]
         for size, (suffix, _) in _SIZES.items():
+            if available_only and any(not visits.get(ident, {}).get("screenshot" + suffix) for visits in shots.values()):
+                continue
             for phase, visits in shots.items():
                 ref = visits.get(ident, {}).get("screenshot" + suffix)
                 if not ref:

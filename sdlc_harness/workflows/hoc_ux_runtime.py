@@ -21,7 +21,7 @@ from .hoc_e2e import integration_e2e_session
 from .hoc_qa_control import control_server, seed_argv
 from .hoc_qa_copies import _stop, _wait_up, pick_ports
 from .hoc_qa_runtime import isolated_env, readonly_role
-from .hoc_ux import mcp_tools
+from .hoc_ux import CHROME_DEVTOOLS_MCP_VERSION, _tool_script, mcp_tools
 
 VITE_CONFIG = f"{QA_LOCAL}/vite.ux.config.ts"
 _WEB_COMMAND = f"npx --offline vite --config {VITE_CONFIG} --port {{port}} --strictPort --host 127.0.0.1"
@@ -98,6 +98,44 @@ def _wait_for_app_page(process, cdp_url: str, web_url: str, *, chrome: Path, log
                         return
         time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
     raise HarnessError("hoc_ux_session_failed", f"Chrome did not open a page at {web_url}. {diagnostic}", run_id=run_id)
+
+
+@contextmanager
+def acceptance_browser(root: Path, *, store, run_id: str, web_url: str, api_url: str):
+    """Attach the same restricted DevTools MCP used by SU to an already running app copy."""
+    try:
+        entry = _tool_script(store.runtime_root.resolve(), "chrome-devtools-mcp", CHROME_DEVTOOLS_MCP_VERSION,
+                             "out/Default/gen/src/bin/chrome-devtools-mcp.js")
+    except HarnessError as exc:
+        if exc.error_code != "hoc_ux_tools_missing":
+            raise
+        yield None
+        return
+    node_path = shutil.which("node")
+    if not node_path:
+        raise HarnessError("hoc_ux_tools_missing", "Node.js is required for the browser session.", run_id=run_id)
+    node = Path(node_path)
+    chrome = _chrome(root, node, run_id)
+    port, = pick_ports(run_id + ":acceptance", 1)
+    cdp_url = f"http://127.0.0.1:{port}"
+    log_path = store.artifact_path(run_id, f"acceptance_chrome_{uuid4().hex}.log")
+    with tempfile.TemporaryDirectory(prefix="sdlc-acceptance-chrome-", ignore_cleanup_errors=True) as profile, \
+            log_path.open("wb") as log:
+        process = subprocess.Popen(
+            [str(chrome), "--headless=new", f"--remote-debugging-port={port}",
+             f"--user-data-dir={profile}", "--no-first-run", web_url],
+            cwd=root, stdout=log, stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        try:
+            _wait_for_app_page(process, cdp_url, web_url, chrome=chrome, log_path=log_path, run_id=run_id)
+            yield CodexMcp(node, (
+                entry.as_posix(), f"--browserUrl={cdp_url}",
+                "--category-experimental-third-party", "--no-usage-statistics", "--no-performance-crux",
+                "--javascriptEvaluation=false", f"--allowedUrlPattern={web_url}/*", f"--allowedUrlPattern={api_url}/*",
+            ), store.artifact_path(run_id, f"acceptance_browser_mcp_{uuid4().hex}.log"))
+        finally:
+            _stop(process)
 
 
 @contextmanager

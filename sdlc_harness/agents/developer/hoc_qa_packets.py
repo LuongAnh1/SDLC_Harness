@@ -267,6 +267,43 @@ def parse_qa_review(answer, pairs, steps, exemptions=()):
     rows = find_table(answer, QA_REVIEW, allow_empty_cells=True)
     if not rows:
         raise ValueError("Missing a table with columns SC | AC | Verdict | Steps | Problem")
+    return _parse_review_rows(rows, pairs, steps, exemptions)
+
+
+def acceptance_review_packet(checks, *, again=False):
+    return "\n".join([
+        *(["## Review again", "Re-read the current evidence. Step IDs and observations may have changed."] if again else []),
+        "# Review acceptance evidence",
+        "Read checks.md, addendum.md and review-evidence.json. Resolve attachment paths from its evidence_root.",
+        REVIEW_REQUIREMENT_FIRST,
+        "Judge every check independently. Verify the observable outcome from the evidence, including every timing trial.",
+        "Web evidence shows the page and ARIA at the end of the step. API and data attachments show observed responses and rows.",
+        "Return each requested check once. For satisfied, cite only passing step IDs for that check. For not_satisfied "
+        "or weak_evidence, state the problem.",
+        "Pipe the table to python review_check.py and fix any issues before answering. Use the same table for your answer.",
+        "@'", "| Check | Verdict | Steps | Problem |", "| --- | --- | --- | --- |", "<your rows>",
+        "'@ | python review_check.py", "", "Checks: " + ", ".join(checks),
+    ])
+
+
+def acceptance_steps(evidence):
+    return {check: {step["id"]: step["status"] for test in scenario["tests"] for step in test["steps"]}
+            for check, scenario in evidence["scenarios"].items()}
+
+
+def parse_acceptance_review(answer, steps):
+    header = ("Check", "Verdict", "Steps", "Problem")
+    if sum([cell.casefold() for cell in (_cells(line) or ())] == [cell.casefold() for cell in header]
+           for line in answer.splitlines()) != 1:
+        raise ValueError("Expected one acceptance evidence verdict table")
+    rows = find_table(answer, header, allow_empty_cells=True)
+    parsed = _parse_review_rows([(check, check, verdict, refs, problem) for check, verdict, refs, problem in rows],
+                                {(check, check) for check in steps}, steps, ())
+    return [{"check": row["ac"], "verdict": row["verdict"], "steps": row["steps"], "problem": row["problem"]}
+            for row in parsed]
+
+
+def _parse_review_rows(rows, pairs, steps, exemptions):
     seen, result = set(), []
     for sc, ac, verdict, refs, problem in rows:
         key = (sc, ac)

@@ -1,4 +1,4 @@
-"""Codex transport for H-OC Phase 4 turns (execution plan section 3.1)."""
+"""Codex transport for H-OC turns."""
 
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ class CodexTurn:
     session_id: str
     touched: tuple[str, ...]
     outside: tuple[str, ...]
+    commands_path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -169,6 +170,7 @@ class CodexWorker:
         executable = _find_codex()
         if executable is None:
             raise self._error("Codex executable was not found.")
+        started = time.monotonic()
         mode = "read-only" if read_only else "workspace-write"
         model, effort = (self.reviewer_model, self.reviewer_effort) if read_only else (self.model, self.effort)
         session_name = f"codex_{role.replace('-', '_')}_session_v1.json"
@@ -197,7 +199,8 @@ class CodexWorker:
 
         emit_current(
             category="llm", event_type="codex_call_completed", message="Codex call completed.",
-            data={"model": model, "effort": effort, "role": role},
+            data={"model": model, "effort": effort, "role": role, "session_id": result.session_id,
+                  "duration_seconds": round(time.monotonic() - started, 3), **(result.completion.usage or {})},
         )
         return result
 
@@ -261,6 +264,14 @@ class CodexWorker:
         commands_path = answer.with_name(answer.name.replace("_answer.txt", "_commands.jsonl"))
         mcp_path = answer.with_name(answer.name.replace("_answer.txt", "_mcp.jsonl"))
         ux_role = session_name in {"codex_ux_session_v1.json", "codex_reviewer_ux_session_v1.json"}
+        private = self.store.run_dir(self.run_id) / "acceptance"
+        forbidden_paths = []
+        if not session_name.startswith("codex_acceptance"):
+            forbidden_paths.append(private)
+            try:
+                forbidden_paths.append(os.path.relpath(private, root))
+            except ValueError:  # Different Windows drives.
+                pass
 
         def audit(kind: str, item: dict) -> None:
             """Log every shell command of the turn; a G15 command kills the turn as soon as it starts."""
@@ -274,7 +285,7 @@ class CodexWorker:
                 handle.write(json.dumps(row, ensure_ascii=False) + "\n")
             rule = forbidden_command(command, e2e_config=(env or {}).get("SDLC_E2E_CONFIG"),
                                      qa=re.fullmatch(r"codex_qa(_g[1-9][0-9]*)?_session_v1\.json", session_name) is not None,
-                                     ux=ux_role)
+                                     ux=ux_role, forbidden_paths=forbidden_paths)
             if rule:
                 raise HarnessError(
                     "hoc_forbidden_command", f"G15 forbidden command ({rule}): {command[:300]} [{G15_GUIDANCE[rule]}]",
@@ -370,4 +381,5 @@ class CodexWorker:
             resolved = (root / path).resolve()
             if not resolved.is_relative_to(root) and not resolved.is_relative_to(temp):
                 outside.append(path)
-        return CodexTurn(LlmCompletion(content=content, finish_reason="stop", usage=usage), thread, tuple(touched), tuple(outside))
+        return CodexTurn(LlmCompletion(content=content, finish_reason="stop", usage=usage),
+                         thread, tuple(touched), tuple(outside), commands_path if commands_path.exists() else None)

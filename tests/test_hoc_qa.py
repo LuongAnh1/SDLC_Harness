@@ -1489,6 +1489,23 @@ def test_a_non_budget_stop_resumes_in_place_and_the_reviewer_gets_a_readable_vie
     assert error.value.error_code == "execution_not_stopped"
 
 
+def test_resume_reads_a_stop_only_the_journal_holds(workspace):
+    """r5 P43: the stop was journaled but its flow-record save failed; resume-execution must still accept it once."""
+
+    ctx = synthetic_context(workspace, lambda *a, **kw: None)
+    directory = ctx.store.run_dir(ctx.run_id) / "hoc_execution"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "flow_v1.json").write_text("{}", encoding="utf-8")
+    (directory / "agent_events.jsonl").write_text(
+        json.dumps({"type": "AgentStopped", "agent_id": "integration", "version": 1, "reason": "projection failed"})
+        + "\n", encoding="utf-8")
+    event = flow.resume_after_stop(ctx.store, ctx.run_id, reason="event registered")
+    assert event["type"] == "ExecutionResumed" and event["stopped_reason"] == "projection failed"
+    with pytest.raises(HarnessError) as error:
+        flow.resume_after_stop(ctx.store, ctx.run_id, reason="again")
+    assert error.value.error_code == "execution_not_stopped"
+
+
 @pytest.mark.parametrize("blocks", [1, 2, 3])
 def test_a_g15_block_hands_the_turn_back_to_the_agent_twice_then_stops(workspace, blocks):
     """Owner 2026-11-29: the worker kills a forbidden command as it starts; the same turn goes back to the agent in

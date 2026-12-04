@@ -16,6 +16,7 @@ import re
 from queue import Empty, Queue
 from shlex import join as shell_join
 from threading import Condition, Event, Lock, Thread, get_ident
+from time import sleep
 from typing import Protocol
 from uuid import uuid4
 
@@ -36,6 +37,8 @@ from ..storage.runtime import RuntimeStore
 from ..verification.registry import resolve_verification_preparation_specs, resolve_verification_stage_specs
 from ..verification.runner import HARNESS_LANE_STAGES, MAX_OUTPUT_CHARS, VerificationRunner, missing_new_module
 from ..workspaces.agent_worktrees import AgentWorktrees
+from .acceptance_lane import lane_root, lane_visibility, process_alive, spawn_lane
+from . import acceptance_stage as acceptance
 from .hoc_e2e import AGENT_CONFIG, SelectedTestRunner, e2e_command, fresh_run_database, run_selected_tests
 from .hoc_execution_report import execution_metrics, is_finding_repair_round, test_first_report
 from .hoc_ux_report import evidence_html
@@ -61,6 +64,10 @@ _FLOW_EVENTS = {
     "TurnMeasured", "TurnStopped", "MergeStarted", "MergeAborted", "StageStarted", "StageFinished",
     "PipelineFinished", "PipelineRepairStarted", "FinalReview", "FindingDisposition", "BudgetExtended",
     "ExecutionResumed",
+    "AcceptanceWait", "AcceptanceRespawn",
+    "AccAction", "AccFormatRetry", "AccEvidenceRun", "AccReview", "AccTriage", "AccRepairStarted", "AccCompleted",
+    "AccCalibration", "AccSlots", "AccResources", "AccBrowserQueue", "AccAdapterReview", "AccSuTriageCompleted",
+    "AccAdapterAcceptedWithFindings",  # r5: SA web adapter, second revision checked mechanically only
     "TestFirstSkipped", "TestFirstCorrection", "TestDispute", "TestDisputeRejected",
     "FindingTest", "FindingRecheck", "FindingRepairStarted", "FlakyRerun",
     "QaTurnStarted", "QaTurnChecked", "QaEvidenceRun", "QaRepairStarted", "QaReview", "QaFlakyRerun",
@@ -145,6 +152,10 @@ class HocExecutionContext:
     ux_session: Callable[[Path], AbstractContextManager[dict]] | None = None
     ux_web_package: str | None = None
     test_first: bool = False
+    acceptance_target: int | None = None
+    acceptance_runner: Callable[..., dict] | None = None
+    acceptance_typecheck: Callable[..., None] | None = None
+    acceptance_browser: Callable[..., AbstractContextManager[CodexMcp | None]] | None = None
 
 
 @dataclass(frozen=True)
@@ -249,16 +260,31 @@ def resume_after_stop(store: RuntimeStore, run_id: str, *, reason: str) -> dict[
     directory = store.run_dir(run_id) / "hoc_execution"
     record_path, events_path = directory / "flow_v1.json", directory / "agent_events.jsonl"
     record = json.loads(record_path.read_text(encoding="utf-8"))
-    stopped = record.get("stopped") or {}
+    stopped = record.get("stopped") or _journal_stop(events_path)
     if not stopped:
         raise HarnessError("execution_not_stopped", "The H-OC run is not stopped.", run_id=run_id)
     if str(stopped.get("reason", "")).startswith(tuple(_BUDGET_PREFIXES.values())):
         raise HarnessError("execution_resume_budget", "A spent repair budget is resumed with adjust-budget.",
                            run_id=run_id)
     event = append_resumed(events_path, reason=reason, stopped_reason=stopped.get("reason"))
-    record.pop("stopped")
+    record.pop("stopped", None)
     store._write_json(record_path, record)
     return event
+
+
+def _journal_stop(events_path: Path) -> dict[str, object] | None:
+    """The journal's last AgentStopped that no owner resume follows (r5 P43: the stop can fail before the flow record
+    saves it, and the next replay would only copy it from the journal)."""
+
+    if not events_path.is_file():
+        return None
+    for line in reversed(events_path.read_bytes().splitlines()):
+        row = json.loads(line) if line.strip() else {}
+        if row.get("type") in {"BudgetExtended", "ExecutionResumed"}:
+            return None
+        if row.get("type") == "AgentStopped":
+            return {"agent": row["agent_id"], "reason": row["reason"]}
+    return None
 
 
 def _set_aside(events) -> list[tuple[int, int]]:
@@ -372,6 +398,7 @@ class _Execution:
         self.requests = Queue()
         self.stop = Event()
         self._in_su = False
+        self._in_sa = False
         self.stop_lock = Lock()
         self.stopped_by = None
         self.transport_error: HarnessError | None = None
@@ -471,6 +498,10 @@ class _Execution:
 
     def _last(self, event_type: str) -> dict[str, object] | None:
         return next((event for event in reversed(self.events) if event["type"] == event_type), None)
+
+    @property
+    def _uses_sa(self):
+        return (self.ctx.acceptance_target or 0) >= 3
 
     def _last_resume(self) -> dict[str, object] | None:
         """The latest owner resume: a budget extension or a resume after a non-budget stop."""
@@ -654,6 +685,8 @@ class _Execution:
             ("execution_metrics", self.metrics_path),
             ("qa_evidence", self.dir / "qa_evidence_v1.json"),
             ("qa_evidence_markdown", self.dir / "qa_evidence_v1.md"),
+            ("acceptance_evidence", self.dir / acceptance.EVIDENCE_JSON),
+            ("acceptance_evidence_markdown", self.dir / acceptance.EVIDENCE_MD),
             ("ux_evidence", self.dir / "ux_evidence_v1.json"),
             ("ux_evidence_markdown", self.dir / "ux_evidence_v1.md"),
             ("ux_evidence_html", self.dir / "ux_evidence_v1.html"),
@@ -718,6 +751,10 @@ class _Execution:
         base = self.actors["base"]
         if "base_commit" not in self.record:
             self._stage_start("S0")
+            if self.ctx.acceptance_target is not None:
+                self._guard(base, self._wait_for_acceptance, base)
+                if self.stop.is_set():
+                    return self._result("stopped")
             self._guard(base, self._stage_inputs, base)
             if not self.stop.is_set():
                 with ThreadPoolExecutor(max_workers=1) as pool:
@@ -754,9 +791,17 @@ class _Execution:
                 self._stage_finish("S5")
                 if not self.stop.is_set():
                     self._save(final_review_done=True)
-                if self.ctx.qa_enabled:
+                if self.ctx.qa_enabled or self._uses_sa:
                     return self._result("final_review_done")
-            if self.ctx.qa_enabled and not self.stop.is_set() and not self.record.get("qa_done"):
+            if self._uses_sa and not self.stop.is_set() and not self.record.get("acceptance_head"):
+                self._in_sa = True
+                try:
+                    self._stage_start("SA")
+                    self._guard(integration, acceptance.run_acceptance, self)
+                    self._stage_finish("SA")
+                finally:
+                    self._in_sa = False
+            if not self._uses_sa and self.ctx.qa_enabled and not self.stop.is_set() and not self.record.get("qa_done"):
                 self._stage_start("SQ")
                 self._guard(integration, self._qa)
                 self._stage_finish("SQ")
@@ -779,10 +824,45 @@ class _Execution:
                     self._save(execution_ready=True)
         return self._result("execution_review_pending")
 
+    def _wait_for_acceptance(self, actor: _Actor) -> None:
+        started, outcome, waited = _now(), "interrupted", False
+        target = min(self.ctx.acceptance_target, 2)
+        log_ref = self.ctx.store.relative(lane_root(self.ctx.store, self.ctx.run_id) / "lane.log")
+        respawn = self._last("AcceptanceRespawn")
+        try:
+            while True:
+                state = self.ctx.store.read_state(self.ctx.run_id)
+                progress = lane_visibility(self.ctx.store, state).get("acceptance_lane", {})
+                status = progress.get("status")
+                step = progress.get("step", -1)
+                if (status in {"completed", "waiting_sa"} and step >= target) or (self._uses_sa and step >= 3):
+                    outcome = "completed"
+                    return
+                if status not in {"queued", "running", "waiting_design"}:
+                    outcome = "blocked"
+                    error = (progress.get("last_error") or {}).get("message") or f"Acceptance step {target} is unavailable"
+                    raise _Stopped(f"Acceptance lane: {error}")
+                pid = progress.get("pid")
+                if not process_alive(pid) and not (respawn and pid != respawn.get("pid") and process_alive(respawn.get("pid"))):
+                    if respawn:
+                        outcome = "blocked"
+                        raise _Stopped(f"Acceptance process exited before step {target}. See {log_ref}")
+                    try:
+                        pid = spawn_lane(self.ctx.store, self.ctx.run_id)
+                    except (OSError, ValueError) as exc:
+                        outcome = "blocked"
+                        raise _Stopped(f"Acceptance could not restart: {exc}. See {log_ref}") from exc
+                    respawn = self._append(actor, "AcceptanceRespawn", stage="S0", pid=pid, log_ref=log_ref)
+                waited = True
+                sleep(20)
+        finally:
+            if waited or outcome == "blocked":
+                self._append(actor, "AcceptanceWait", stage="S0", started_at=started, ended_at=_now(), status=outcome)
+
     def _stage_epoch(self, stage):
         if stage == "SU":
             return self.record.get("ux_epoch", 0)
-        return self.record.get("qa_epoch", 0) if stage in {"SQ", "S6"} else 0
+        return self.record.get("qa_epoch", 0) if stage in {"SQ", "SA", "S6"} else 0
 
     def _stage_epochs(self, stage: str) -> dict[str, int]:
         if stage == "SU":
@@ -1010,7 +1090,8 @@ class _Execution:
         self._append(actor, "TurnMeasured", turn_kind=kind, role=role, started_at=start, ended_at=end,
                      usage=reply.completion.usage if reply else {}, session_id=reply.session_id if reply else None,
                      error=failure, format_only=format_only, transport_failed=transport_failed,
-                     **({"qa_epoch": self.record.get("qa_epoch", 0)} if _qa_role(role) else {}))
+                     **({"stage": "SA", "qa_epoch": self._stage_epoch("SA")} if self._in_sa else
+                        {"qa_epoch": self.record.get("qa_epoch", 0)} if _qa_role(role) else {}))
         if _qa_writer(role):
             self._turn_alert(actor, role, start, end, failure)
 
@@ -2371,11 +2452,15 @@ class _Execution:
     def _qa_events(self, kind):
         """This epoch's QA rows of `kind`, without those an owner `rerun-qa-review` set aside."""
 
+        if self._uses_sa and (self._in_sa or self._in_su) and kind in {"QaCalibration", "QaSlots", "QaResources", "QaBrowserQueue"}:
+            kind = "Acc" + kind[2:]
         cuts = _set_aside(self.events)
         return [row for row in self._actor_events(self.actors["integration"], kind)
                 if row.get("qa_epoch", 0) == self.record.get("qa_epoch", 0) and _counts(row, cuts)]
 
     def _qa_event(self, kind, **fields):
+        if self._uses_sa and (self._in_sa or self._in_su) and kind in {"QaCalibration", "QaSlots", "QaResources", "QaBrowserQueue"}:
+            kind = "Acc" + kind[2:]
         epoch = self.record.get("qa_epoch", 0)
         return self._on_main(lambda: self._append(self.actors["integration"], kind, qa_epoch=epoch, **fields))
 
@@ -2505,7 +2590,8 @@ class _Execution:
         """The share of their time this run's QA agents held a browser slot (QaBrowserQueue rows of earlier batches),
         or `_DEFAULT_SHARE` before any."""
 
-        rows = [row for row in self.events if row["type"] == "QaBrowserQueue"]
+        kind = "AccBrowserQueue" if self._uses_sa else "QaBrowserQueue"
+        rows = [row for row in self.events if row["type"] == kind]
         held, turns = sum(row["held_seconds"] for row in rows), sum(row["turn_seconds"] for row in rows)
         return round(held / turns, 3) if held > 0 and turns > 0 else _DEFAULT_SHARE
 
@@ -2514,7 +2600,8 @@ class _Execution:
 
         runs = self._browsers.runs
         turns = sum((datetime.fromisoformat(row["ended_at"]) - datetime.fromisoformat(row["started_at"])).total_seconds()
-                    for row in self.events[since:] if row["type"] == "TurnMeasured" and _qa_writer(str(row["role"])))
+                    for row in self.events[since:] if row["type"] == "TurnMeasured"
+                    and (_qa_writer(str(row["role"])) or self._uses_sa and row["role"] == "acceptance-adapter"))
         self._qa_event("QaBrowserQueue", step=step, runs=len(runs),
                        held_seconds=round(sum(run["held_seconds"] for run in runs), 1),
                        waited_seconds=round(sum(run["waited_seconds"] for run in runs), 1),
@@ -2522,7 +2609,7 @@ class _Execution:
                        turn_seconds=round(turns, 1))
 
     @contextmanager
-    def _qa_services(self, step="", cap=1, groups=1):
+    def _qa_services(self, step="", cap=1, groups=1, *, force_copies=False):
         """The services for every QA writer of a batch: when up to `cap` > 1 groups may run at once and the profile
         knows how, app copies: as many as the measured RAM allows (`_qa_size`), more while groups wait and RAM frees
         up, and one browser queue for their Playwright runs (owner 2026-11-29: groups must not share what they write;
@@ -2532,7 +2619,7 @@ class _Execution:
         if self._qa_env is not None or self._qa_envs is not None:
             yield
             return
-        if self.ctx.qa_group_session is not None and cap > 1:
+        if self.ctx.qa_group_session is not None and (cap > 1 or force_copies):
             total = self.ctx.memory_total() if self.ctx.memory_total else None
             sized = bool(total and self.ctx.ram_reserve_percent and self.ctx.qa_calibrate and self._memory)
             probe = self.ctx.memory_probe or hoc_resources.free_ram_mb
@@ -2739,7 +2826,7 @@ class _Execution:
         finished group's copy or one `_qa_grow` added (owner 2026-11-30)."""
 
         if self._qa_envs is None:
-            yield
+            yield self._qa_env
             return
         # shortcut: the copy keeps the earlier group's rows (as the main DB keeps earlier runs'); re-copy it from the
         # template on hand-over if a journey ever depends on a pristine copy.
@@ -2755,7 +2842,7 @@ class _Execution:
             self._qa_envs[role] = self._qa_pool.pop()
             self._qa_copies.notify_all()
         try:
-            yield
+            yield self._qa_envs[role]
         finally:
             with self._qa_copies:
                 self._qa_pool.append(self._qa_envs.pop(role))
@@ -3108,6 +3195,18 @@ class _Execution:
                            status=second["status"])
         return second, rerun
 
+    def _ux_acceptance(self, step, packets_by_sc, head, *, tag):
+        number = 0
+        while True:
+            attempt = step if not number else f"{step}-acceptance-{number}"
+            event, evidence = self._ux_evidence_attempt(attempt, packets_by_sc, head, tag=tag)
+            if evidence["status"] == "passed" and not evidence["issues"]:
+                return event, evidence, []
+            verdict = acceptance.repair_su_checks(self, attempt, evidence)
+            if not verdict["rerun"]:
+                return event, evidence, verdict["product"]
+            number += 1
+
     def _ux_evidence_attempt(self, step, packets_by_sc, head, *, tag):
         previous = self._ux_step("UxEvidenceRun", step)
         if previous:
@@ -3117,15 +3216,17 @@ class _Execution:
         ctx = self.ctx
         directory = self.dir / "ux" / step
         try:
-            raw, code = ctx.qa_runner(self.h, store=ctx.store, run_id=ctx.run_id,
-                                      verification_policy=ctx.verification_policy, extra_env={
-                                          "SDLC_QA_UX": "1", "SDLC_QA_AXE_PATH": str(hoc_ux.axe_script(ctx.store.runtime_root)),
-                                      })
-            evidence = hoc_qa.build_evidence(
-                raw, exit_code=code, head=head, packets=packets_by_sc,
-                choices={sc: packet["choice"] for sc, packet in packets_by_sc.items()},
-                root=self.h, output=self.h / QA_OUTPUT, directory=directory, relative=ctx.store.relative, ux=True,
-            )
+            env = {"SDLC_QA_UX": "1", "SDLC_QA_AXE_PATH": str(hoc_ux.axe_script(ctx.store.runtime_root))}
+            if self._uses_sa:
+                evidence = acceptance.stage_evidence(self, step, directory=directory, extra_env=env)
+            else:
+                raw, code = ctx.qa_runner(self.h, store=ctx.store, run_id=ctx.run_id,
+                                          verification_policy=ctx.verification_policy, extra_env=env)
+                evidence = hoc_qa.build_evidence(
+                    raw, exit_code=code, head=head, packets=packets_by_sc,
+                    choices={sc: packet["choice"] for sc, packet in packets_by_sc.items()},
+                    root=self.h, output=self.h / QA_OUTPUT, directory=directory, relative=ctx.store.relative, ux=True,
+                )
         except (HarnessError, ValueError, KeyError, TypeError) as exc:
             raise _Stopped(f"SU evidence {step} is inconclusive: {exc}") from exc
         if git._clean_head(self.h) != head:
@@ -3166,14 +3267,17 @@ class _Execution:
             return previous
         facts = {"pages": list(dossier["pages"]), "steps": {
             page: [visit["step"] for visit in item["visits"]] for page, item in dossier["pages"].items()}}
+        if self._uses_sa:
+            facts["acceptance"] = True
         self._ux_check(facts)
         role = "reviewer-ux"
         with staged_qa_files(self.h, tool_only=True), self.ctx.ux_session(self.h) as session:
             packet = ux_packets.review_packet(view, web_url=session["web_url"], ax=dossier["ax"],
-                                              guidance=session["guidance"])
+                                              guidance=session["guidance"], acceptance=self._uses_sa)
             reply, (findings, outside) = self._formatted(
                 self.actors["integration"], role, self.h, "ux_review", packet,
-                lambda answer: ux_packets.parse_ux_review(answer, pages=facts["pages"], steps_by_page=facts["steps"]),
+                lambda answer: ux_packets.parse_ux_review(answer, pages=facts["pages"], steps_by_page=facts["steps"],
+                                                          acceptance=self._uses_sa),
                 read_only=True, mcp=self._ux_mcp(session, role),
             )
         if git._clean_head(self.h) != head:
@@ -3247,16 +3351,19 @@ class _Execution:
         if answer is None:
             ids = {"ax_ids": [row["id"] for row in ax], "ux_ids": [row["id"] for row in findings]}
             facts = {**ids, "web_package": web_package}
+            if self._uses_sa:
+                facts["acceptance"] = True
             if round_base != head:
                 facts["round_base"] = round_base
             self._ux_check(facts)
             # the whole QA fixture and config: ux runs the journeys it adapts (owner 2026-12-01)
-            with staged_qa_files(self.h), self.ctx.ux_session(self.h) as session:
+            with staged_qa_files(self.h, **({"tool_only": True} if self._uses_sa else {})), self.ctx.ux_session(self.h) as session:
                 packet = ux_packets.fix_packet(
                     view, ax=ax, findings=findings, web_package=web_package, ac_web=ac_web, web_url=session["web_url"],
                     checks=[shell_join(self.commands[stage]) for stage in ("typecheck", "unit")],
                     guidance=session["guidance"],
                     tests={"journeys": e2e_command(qa_packets.QA_CONFIG), "e2e": e2e_command(AGENT_CONFIG)},
+                    acceptance=self._uses_sa,
                 )
                 if locks:
                     packet += "\n".join(packets.locked_test_lines(locks.keys(), where="after the UX fixes table"))
@@ -3264,10 +3371,12 @@ class _Execution:
                     packet = ("List all changes since the start of this round, including changes already committed "
                               "in it. The self-check compares against the same round base.\n\n" + packet)
                 if feedback:
-                    packet = ("# Repair feedback\nAfter your change some journeys, browser specs or checks failed, or "
-                              "the QA reviewer found a scenario no longer proven. Where only a UI detail the AC does "
-                              "not require moved, update the test (web steps only, same step list); otherwise fix "
-                              f"the UI.\n{json.dumps(feedback, ensure_ascii=False)}\n\n" + packet)
+                    direction = ("Some acceptance checks, browser specs or gates failed after your change. Repair "
+                                 "the web code or the repository browser specs within scope." if self._uses_sa else
+                                 "After your change some journeys, browser specs or checks failed, or the QA reviewer "
+                                 "found a scenario no longer proven. Where only a UI detail the AC does not require moved, "
+                                 "update the test (web steps only, same step list); otherwise fix the UI.")
+                    packet = f"# Repair feedback\n{direction}\n{json.dumps(feedback, ensure_ascii=False)}\n\n" + packet
                 reply, rows = self._formatted(self.actors["integration"], "ux", self.h, "ux_fix", packet,
                                               lambda text: ux_packets.parse_ux_fixes(text, **ids),
                                               mcp=self._ux_mcp(session, "ux"), env=session.get("test_env"))
@@ -3277,7 +3386,7 @@ class _Execution:
             raise _Stopped(f"The UX agent moved H during {turn}")
         files = sorted(row[3:] for row in git._paths(git._status(self.h)))
         changes = hoc_ux.working_changes(self.h, round_base) if round_base != head else files
-        issues = ux_packets.check_ux_files(changes, answer["rows"], web_package=web_package)
+        issues = ux_packets.check_ux_files(changes, answer["rows"], web_package=web_package, acceptance=self._uses_sa)
         if issues:
             return self._ux_event("UxTurnChecked", step=turn, status="rejected", issues=issues)
         disputes, causes = self._review_test_disputes(
@@ -3298,6 +3407,8 @@ class _Execution:
                               **({"test_disputes": list(disputes.values())} if disputes else {}))
 
     def _ux_after(self, step, before, packets_by_sc, view, ax, findings, ac_web, web_package, feedback, qa, groups):
+        if self._uses_sa:
+            return self._ux_after_lane(step, before, packets_by_sc, view, ax, findings, ac_web, web_package, feedback)
         head = base = before["head"]
         attempt = 0
         unsatisfied = set()  # QA groups whose last SU review was not satisfied: reviewed again whatever changed
@@ -3346,8 +3457,29 @@ class _Execution:
                 repair = self._ux_reserve("UxRepairStarted", repair_step, cost=1, scope="verification", feedback=feedback)
             feedback = repair["feedback"]
 
+    def _ux_after_lane(self, step, before, packets_by_sc, view, ax, findings, ac_web, web_package, feedback):
+        head = base = before["head"]
+        attempt = 0
+        while True:
+            turn = step if not attempt else f"{step}-repair-{attempt}"
+            commit = self._ux_fix(turn, head, base, view, ax, findings, ac_web, web_package, feedback)
+            head = commit["head"]
+            pipeline = self._pipeline(turn + "-pipeline")
+            if pipeline["status"] == "passed":
+                observed, after, product = self._ux_acceptance(turn + "-after", packets_by_sc, head, tag="after")
+                if not product:
+                    return commit, observed, after
+                repair_feedback = {"acceptance_checks": product}
+            else:
+                repair_feedback = {"pipeline": self._pipeline_fix(pipeline)}
+            attempt += 1
+            repair = self._ux_reserve("UxRepairStarted", f"{step}-repair-{attempt}", cost=1, scope="verification",
+                                      feedback=repair_feedback)
+            feedback = repair["feedback"]
+
     def _ux_comparison_steps(self, before, findings, changed):
-        affected = set(hoc_ux.affected_scenarios(changed, self.ctx.design_trace, before["scenarios"]))
+        affected = (set(before["scenarios"]) if changed else set()) if self._uses_sa else set(
+            hoc_ux.affected_scenarios(changed, self.ctx.design_trace, before["scenarios"]))
         cited = {row["step"] for row in findings}
         return [item["id"] for sc, item in hoc_ux._web_steps(before) if sc in affected or item["id"] in cited]
 
@@ -3358,8 +3490,17 @@ class _Execution:
         base, head = before["head"], after["head"]
         changed = git._changed(self.h, base, head)
         steps = self._ux_comparison_steps(before, findings, changed)
+        if self._uses_sa:
+            # A reviewed lane test repair can remove or move a visit. Pair only matching evidence.
+            after_visits = {item["id"]: item for _, item in hoc_ux._web_steps(after)}
+            steps = [item["id"] for _, item in hoc_ux._web_steps(before) if item["id"] in steps
+                     and (current := after_visits.get(item["id"]))
+                     and (current["title"], current.get("trial")) == (item["title"], item.get("trial"))
+                     and any(key in current["attachments"] and key in item["attachments"]
+                             for key in ("screenshot", "screenshot-phone"))]
         self._ux_view_path(step, "pairs.md")
-        pairs = hoc_ux.pair_view(before, after, steps, source_root=self.ctx.store.repo_root, h=self.h, name=step)
+        pairs = hoc_ux.pair_view(before, after, steps, source_root=self.ctx.store.repo_root, h=self.h, name=step,
+                                available_only=self._uses_sa)
         pages = {}
         for _, item in hoc_ux._web_steps(after):
             pages.setdefault(hoc_ux.page_key(item["url"]), []).append(item["id"])
@@ -3368,15 +3509,17 @@ class _Execution:
                  if re.search(r"\.(?:test|spec|qa)\.", PurePosixPath(file).name)}  # unit tests, browser specs, journeys
         stat = git._git(self.h, "diff", "--stat", base, head).stdout.decode("utf-8", "replace")
         self._ux_check({"pages": list(pages), "steps": pages, "ux_ids": [row["id"] for row in findings],
-                        "rows": fixes, "test_files": list(diffs), "next_ux_number": next_ux_number})
+                        "rows": fixes, "test_files": list(diffs), "next_ux_number": next_ux_number,
+                        **({"acceptance": True} if self._uses_sa else {})})
         packet = ux_packets.recheck_packet(pairs, fixes=fixes, findings=findings, ax_before=ax_before, ax_after=ax_after,
                                            diff_stat=stat, round_number=number, head=head, test_diffs=diffs,
-                                           next_ux_number=next_ux_number)
+                                           next_ux_number=next_ux_number, acceptance=self._uses_sa)
         with staged_qa_files(self.h, tool_only=True):
             reply, (verdicts, new, tests) = self._formatted(
                 self.actors["integration"], "reviewer-ux", self.h, "ux_recheck", packet,
                 lambda text: ux_packets.parse_ux_recheck(text, findings=findings, rows=fixes, pages=pages,
-                                                        steps_by_page=pages, test_files=diffs, next_ux_number=next_ux_number),
+                                                        steps_by_page=pages, test_files=diffs, next_ux_number=next_ux_number,
+                                                        acceptance=self._uses_sa),
                 read_only=True,
             )
         if git._clean_head(self.h) != head:
@@ -3384,7 +3527,7 @@ class _Execution:
         return self._ux_event("UxRecheck", step=step, head=head, pairs=pairs, verdicts=verdicts, steps=steps,
                               new_findings=new, test_changes=tests, session_id=reply.session_id)
 
-    def _ux_finish(self, prefix, head, ax_before, ax_after, findings, outside, comparisons):
+    def _ux_finish(self, prefix, head, ax_before, ax_after, findings, outside, comparisons, *, behavior=(), suite=None):
         if git._clean_head(self.h) != head:
             raise _Stopped("H changed before the SU evidence could be finalized")
         pipeline = self._actor_events(self.actors["integration"], "PipelineFinished")[-1]
@@ -3394,8 +3537,9 @@ class _Execution:
         commits = self._ux_events("UxCommit")
         checks = self._ux_events("UxRecheck")
         path = self.dir / "ux_evidence_v1.json"
+        grading_key = "acceptance_head" if self._uses_sa else "sq_head"
         result = {"schema": "ux_evidence_v1", "status": "passed", "head": head, "ux_epoch": self._stage_epoch("SU"),
-                  "sq_head": self.record["ux_base_head"], "ax_before": ax_before, "ax_after": ax_after,
+                  grading_key: self.record["ux_base_head"], "ax_before": ax_before, "ax_after": ax_after,
                   "findings": findings, "outside_web": outside, "commits": [row["sha"] for row in commits if row["sha"]],
                   "comparisons": comparisons,
                   "fixes": [{**fix, "step": row["step"]} for row in commits for fix in row["rows"]],
@@ -3405,11 +3549,25 @@ class _Execution:
                                    for row in self._ux_events("UxFlakyRerun")],
                   "evidence": [{key: row[key] for key in ("step", "head", "tag", "status", "ref")}
                                for row in self._ux_events("UxEvidenceRun")]}
+        owner_notes = []
+        if self._uses_sa:
+            event, final = suite
+            if event["head"] != head or final["status"] != "passed" or final["issues"]:
+                raise _Stopped("The final SU head has no passing acceptance suite")
+            counts = {status: sum(check["status"] == status for check in final["checks"].values())
+                      for status in ("passed", "failed", "error")}
+            result["acceptance_suite"] = {"head": head, "status": "passed", "checks": counts, "evidence_ref": event["ref"]}
+            result["behavior_findings"] = behavior
+            ref = Path(os.path.relpath(self.ctx.store.repo_root / event["ref"], self.dir)).as_posix()
+            owner_notes = ["", f"[Final acceptance suite]({ref}) passed {counts['passed']} checks at `{head}`.",
+                           "", "## Behavior proposals for the owner", "",
+                           *[f"- {row['id']} · {row['page']} · {row['problem']} · {row['proposal']}" for row in behavior]]
         self.ctx.store._write_json(path, result)
         path.with_suffix(".md").write_text("\n".join([
-            "# SU UX evidence", "", f"SQ head `{result['sq_head']}`", f"SU head `{head}`", "",
+            "# SU UX evidence", "", f"{'Acceptance' if self._uses_sa else 'SQ'} head `{result[grading_key]}`", f"SU head `{head}`", "",
             f"AX findings before SU {len(ax_before)} and after SU {len(ax_after)}.",
             f"Reviewer findings {len(findings)}. Outside-web findings {len(outside)}.",
+            *owner_notes,
             *(f"Flaky journey rerun at {row['step']}: {', '.join(row['specs'])} ({row['status']} on rerun)."
               for row in result["flaky_reruns"]), "",
             *(f"- UX commit `{sha}`" for sha in result["commits"]), "", "[Evidence and verdicts](ux_evidence_v1.json)", "",
@@ -3422,27 +3580,37 @@ class _Execution:
         prefix = f"ux-{self._stage_epoch('SU')}"
         if self._ux_step("UxCompleted", prefix):
             return
-        if not self.record.get("qa_done"):
-            raise _Stopped("SU needs passing SQ evidence")
-        sq = json.loads((self.dir / "qa_evidence_v1.json").read_text(encoding="utf-8"))
+        stage = "SA" if self._uses_sa else "SQ"
+        if not self.record.get("acceptance_head" if self._uses_sa else "qa_done"):
+            raise _Stopped(f"SU needs passing {stage} evidence")
+        sq = json.loads((self.dir / (acceptance.EVIDENCE_JSON if self._uses_sa else "qa_evidence_v1.json")).read_text(encoding="utf-8"))
         if sq["status"] != "passed" or sq["issues"]:
-            raise _Stopped("SU needs passing SQ evidence")
+            raise _Stopped(f"SU needs passing {stage} evidence")
         self._save(ux_base_head=sq["head"])
         web_package = self.ctx.ux_web_package
         if web_package is None or self.ctx.ux_session is None:
             raise _Stopped("SU needs a pinned web package and UX service session")
         packets_by_sc = sq["scenarios"]
-        qa, groups = hoc_qa.build_scenarios(self.ctx.requirement_trace, self.ctx.design_trace, self.ctx.design_markdown)
-        ac_web = {sc: {ac["id"]: ac["web"] for ac in packet["acs"] if ac.get("web")} for sc, packet in qa.items()}
+        if self._uses_sa:
+            qa, groups = {}, []
+            ac_web = {row["id"]: {row["id"]: acceptance.check_text(row)} for row in acceptance.read_checks(
+                lane_root(self.ctx.store, self.ctx.run_id)) if row["layer"] == "web"}
+        else:
+            qa, groups = hoc_qa.build_scenarios(self.ctx.requirement_trace, self.ctx.design_trace, self.ctx.design_markdown)
+            ac_web = {sc: {ac["id"]: ac["web"] for ac in packet["acs"] if ac.get("web")} for sc, packet in qa.items()}
         start = self.record.get("ux_start_head", sq["head"])
         repo_files = git._paths(git._git(self.h, "ls-tree", "-rz", "--name-only", start).stdout)
         scope = hoc_ux.ui_scope(self.ctx.design_trace, web_package, repo_files)
-        before_run, before = self._ux_evidence(f"{prefix}-before", packets_by_sc, start, tag="before")
+        if self._uses_sa:
+            before_run, before, _ = self._ux_acceptance(f"{prefix}-before", packets_by_sc, start, tag="before")
+        else:
+            before_run, before = self._ux_evidence(f"{prefix}-before", packets_by_sc, start, tag="before")
         if before["status"] != "passed" or before["issues"]:
             raise _Stopped(f"SU before evidence is inconclusive at {start}: {before['issues']}")
         view, initial = self._ux_dossier(f"{prefix}-before", before, scope, ac_web)
         review = self._ux_review(f"{prefix}-review", view, initial, before["head"])
-        findings = list(review["findings"])
+        behavior = [row for row in review["findings"] if row.get("kind") == "behavior"]
+        findings = [row for row in review["findings"] if row.get("kind") != "behavior"]
         all_findings = findings.copy()
         ax_before = ax = ax_after = initial["ax"]
         feedback = None
@@ -3457,7 +3625,7 @@ class _Execution:
                 step, before, packets_by_sc, view, ax, findings, ac_web, web_package, feedback, qa, groups,
             )
             ax_after, _ = hoc_ux.axe_items(after)
-            next_ux_number = max((int(row["id"][3:]) for row in all_findings), default=0) + 1
+            next_ux_number = max((int(row["id"][3:]) for row in (*all_findings, *behavior)), default=0) + 1
             check = self._ux_recheck(step + "-recheck", number, before, after, findings, commit["rows"], ax, ax_after,
                                      next_ux_number)
             steps = check.get("steps")
@@ -3465,20 +3633,23 @@ class _Execution:
                 steps = self._ux_comparison_steps(before, findings, git._changed(self.h, before["head"], after["head"]))
             comparisons.append({"round": number, "steps": steps, "before_ref": before_run["ref"],
                                 "after_ref": after_run["ref"], "ax_before": ax, "ax_after": ax_after})
-            all_findings.extend(check["new_findings"])
+            fresh = [row for row in check["new_findings"] if row.get("kind") != "behavior"]
+            all_findings.extend(fresh)
+            behavior.extend(row for row in check["new_findings"] if row.get("kind") == "behavior")
             remaining = [row for row in check["verdicts"] if row["verdict"] in {"not_resolved", "regressed", "rejection_refused"}]
             weakened = [row for row in check["test_changes"] if row["verdict"] == "weakened"]
             weakened_files = {row["file"] for row in weakened}
             repair_ids = {row["id"] for row in commit["rows"] if weakened_files.intersection(row["files"])}
             open_ids = {row["id"] for row in remaining} | repair_ids
-            findings = [row for row in findings if row["id"] in open_ids] + check["new_findings"]
+            findings = [row for row in findings if row["id"] in open_ids] + fresh
             carried = [row for row in ax if row["id"] in repair_ids and not any(
                 all(row[key] == item[key] for key in ("page", "rule", "selector")) for item in ax_after)]
             ax = [*ax_after, *({**row, "id": f"AX-{index}"} for index, row in enumerate(carried, len(ax_after) + 1))]
             feedback = {"verdicts": remaining, "test_changes": weakened}
             before_run, before = after_run, after
             number += 1
-        self._ux_finish(prefix, before["head"], ax_before, ax_after, all_findings, review["outside_web"], comparisons)
+        self._ux_finish(prefix, before["head"], ax_before, ax_after, all_findings, review["outside_web"], comparisons,
+                        **({"behavior": behavior, "suite": (before_run, before)} if self._uses_sa else {}))
 
     def _checkpoint(self) -> None:
         self._audit_test_first_head()
@@ -3543,7 +3714,16 @@ class _Execution:
         }
         if self.ctx.test_first:
             report["test_first"] = self._test_first_report()
-        if self.ctx.qa_enabled:
+        if self._uses_sa:
+            path = self.dir / acceptance.EVIDENCE_JSON
+            sa = json.loads(path.read_bytes())
+            head = self.record["ux_base_head"] if self.record.get("ux_done") else tip
+            if self.record["acceptance_head"] != head or sa["head"] != head or sa["status"] != "passed" or sa["issues"]:
+                raise _Stopped("The final H checkpoint has no passing SA evidence")
+            report["acceptance_head"] = head
+            report["acceptance"] = {**sa["metrics"], "evidence_ref": ctx.store.relative(path),
+                                    "evidence_page": ctx.store.relative(self.dir / acceptance.EVIDENCE_MD)}
+        elif self.ctx.qa_enabled:
             path = self.dir / "qa_evidence_v1.json"
             qa = json.loads(path.read_text(encoding="utf-8"))
             sq_head = self.record["ux_base_head"] if self.record.get("ux_done") else tip
@@ -3557,14 +3737,21 @@ class _Execution:
         if self.record.get("ux_done"):
             ux = json.loads((self.dir / "ux_evidence_v1.json").read_text(encoding="utf-8"))
             page = self.dir / "ux_evidence_v1.html"
-            if (ux["head"] != tip or ux["sq_head"] != self.record["ux_base_head"] or ux["status"] != "passed"
+            grading_key = "acceptance_head" if self._uses_sa else "sq_head"
+            if (ux["head"] != tip or ux[grading_key] != self.record["ux_base_head"] or ux["status"] != "passed"
                     or git._clean_head(self.h) != tip or not page.is_file()):
                 raise _Stopped("The final H head has no passing SU evidence")
             report["ux"] = {
-                **{key: ux[key] for key in ("sq_head", "findings", "verdicts", "fixes", "test_changes", "outside_web", "commits")},
+                **{key: ux[key] for key in (grading_key, "findings", "verdicts", "fixes", "test_changes", "outside_web", "commits")},
                 "ax_before": len(ux["ax_before"]), "ax_after": len(ux["ax_after"]),
                 "evidence_page": ctx.store.relative(page),
             }
+            if self._uses_sa:
+                suite = ux["acceptance_suite"]
+                if suite["head"] != tip or suite["status"] != "passed":
+                    raise _Stopped("The final SU head has no passing acceptance suite")
+                report["ux"]["acceptance_suite"] = suite
+                report["ux"]["behavior_findings"] = ux["behavior_findings"]
         ctx.store._write_json(self.execution_report, report)
         self._write_notes(report)
         self._stage_finish("S6")
@@ -3612,8 +3799,15 @@ class _Execution:
                          f"{spec['first_log_ref']} → {spec['rerun_log_ref']}")
         if report.get("qa"):
             lines += ["", "[QA theo kịch bản](qa_evidence_v1.md)"]
+        if report.get("acceptance"):
+            lines += ["", f"Grade the A/B comparison at acceptance head `{report['acceptance_head']}`.",
+                      "[Acceptance evidence](acceptance_evidence_v1.md)"]
         if report.get("ux"):
-            lines += ["", f"Grade the A/B comparison at the SQ head `{report['ux']['sq_head']}`, before SU commits.",
-                      "", "[SU UX evidence](ux_evidence_v1.html)"]
+            if not self._uses_sa:
+                lines += ["", f"Grade the A/B comparison at the SQ head `{report['ux']['sq_head']}`, before SU commits."]
+            else:
+                suite = report["ux"]["acceptance_suite"]
+                lines += ["", f"SU acceptance suite passed {suite['checks']['passed']} checks at `{suite['head']}`."]
+            lines += ["", "[SU UX evidence](ux_evidence_v1.html)"]
         lines += ["", "[Base report](base_report_v1.json)", ""]
         self.execution_notes.write_text("\n".join(lines), encoding="utf-8")

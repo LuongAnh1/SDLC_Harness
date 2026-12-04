@@ -45,6 +45,13 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("--llm-mode", choices=["fake", "deepseek", "openai_compatible"], default=None)
     status.add_argument("--runtime-root", default=None)
 
+    acceptance = subparsers.add_parser("acceptance-lane")
+    acceptance.add_argument("--run-id", required=True)
+    acceptance.add_argument("--resume", action="store_true")
+    acceptance.add_argument("--restart-step", type=int, default=None)
+    acceptance.add_argument("--reason")
+    acceptance.add_argument("--runtime-root", default=None)
+
     sync = subparsers.add_parser("sync-run")
     sync.add_argument("--run-id", required=True)
     _add_sync_mode_argument(sync)
@@ -214,6 +221,7 @@ _COMMAND_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "start-or-get-run": ("dataset", "use_case", "requested_by"),
     "start-from-jira": ("issue_key", "requested_by"),
     "get-status": ("run_id",),
+    "acceptance-lane": ("run_id", "resume", "reason", "restart_step"),
     "sync-run": ("run_id",),
     "continue-run": (
         "run_id",

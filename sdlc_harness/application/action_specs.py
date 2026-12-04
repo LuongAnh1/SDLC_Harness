@@ -9,6 +9,13 @@ from ..workflows.graph import dashboard_workflow
 
 
 ACTION_SPECS: dict[str, dict[str, Any]] = {
+    "acceptance_lane": {
+        "command": "acceptance-lane",
+        "required": set(),
+        "optional": {"resume", "reason", "restart_step"},
+        "overrides": set(),
+        "confirmation": "standard",
+    },
     "answer_clarification": {
         "command": "answer-clarification",
         "required": {"question_id", "answer", "answered_by"},

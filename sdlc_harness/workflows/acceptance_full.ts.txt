@@ -1,0 +1,57 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { expect } from "@playwright/test";
+import { test, qaStep as evidenceStep, acceptancePage, acceptanceResponse, acceptanceRows } from "./sq-fixture";
+import { requestApi as send, readData as query } from "./api-fixture";
+export { test, expect };
+export { uniqueName, reseed } from "./sq-fixture";
+
+type Layer = "api" | "data" | "web";
+const activeLayer = new AsyncLocalStorage<Layer>();
+const ordinals = new WeakMap<object, number>();
+export const inWebStep = () => activeLayer.getStore() === "web";
+
+export function browserPage() {
+  if (!inWebStep()) throw Error("Use browserPage inside a web qaStep");
+  return acceptancePage();
+}
+
+export async function requestApi(...args: Parameters<typeof send>) {
+  const response = await send(...args);
+  acceptanceResponse({ method: args[0], path: args[1], ...response });
+  return response;
+}
+
+export async function readData(...args: Parameters<typeof query>) {
+  const rows = await query(...args);
+  acceptanceRows(rows);
+  return rows;
+}
+
+export async function qaStep<T>(ids: string[], layer: Layer, title: string, fn: () => T | Promise<T>): Promise<T> {
+  const info = test.info();
+  const ordinal = (ordinals.get(info) ?? 0) + 1;
+  ordinals.set(info, ordinal);
+  let status = "passed";
+  let detail = "";
+  try {
+    return await evidenceStep(ids, layer, title, () => activeLayer.run(layer, async () => {
+      try {
+        return await fn();
+      } catch (error) {
+        status = error instanceof Error && "matcherResult" in error ? "failed" : "error";
+        detail = String(error);
+        return undefined as T;
+      }
+    }));
+  } catch (error) {
+    status = "error";
+    detail = String(error);
+    return undefined as T;
+  } finally {
+    const trial = info.project.name === "acceptance-timing" ? info.repeatEachIndex + 2 : 1;
+    await info.attach("acceptance-check", {
+      body: JSON.stringify({ ids, layer, title, status, detail, ordinal, trial }),
+      contentType: "application/json",
+    });
+  }
+}

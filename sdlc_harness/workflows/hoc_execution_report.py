@@ -182,6 +182,8 @@ def execution_metrics(events: Sequence[dict[str, object]], *, ux_epoch: int | No
                 flaky_specs.extend(event["failing_tests"])
 
     wave_time = stages.get("S3", {}).get("duration_seconds", 0.0)
+    acceptance = next((row for row in reversed(events) if row["type"] == "AccCompleted"
+                       and row.get("qa_epoch", 0) == qa_epoch), None)
     return {
         "schema": "hoc_execution_metrics_v1", "stages": stages, "turns": turns, "commits": commits,
         "idle_seconds_s3": {agent: max(0.0, wave_time - busy[agent]) for agent in starts.get("S3", {}).get("agents", ())},
@@ -194,6 +196,8 @@ def execution_metrics(events: Sequence[dict[str, object]], *, ux_epoch: int | No
         "finding_dispositions": disposition_counts, "finding_tests": tests,
         "flaky_reruns": {**flaky_reruns, "total": sum(flaky_reruns.values())},
         "finding_repair_rounds": finding_repairs,
+        **({"acceptance": {"epoch": qa_epoch, "acceptance_head": acceptance["head"], **acceptance["metrics"]}}
+           if acceptance else {}),
         **({"ux": {"epoch": ux_epoch, "stage_seconds": stages["SU"]["duration_seconds"],
                    "turns": {role: ux_turns[role] for role in ("ux", "reviewer-ux")},
                    "tokens": {role: ux_tokens[role] for role in ("ux", "reviewer-ux")},

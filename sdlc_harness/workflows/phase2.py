@@ -59,6 +59,7 @@ from .repo_discovery import (
     RepoDiscoveryWorkflow,
 )
 from ..core.coerce import dict_copies as _dict_items, dict_value as _dict_value
+from .acceptance_lane import lane_state, lane_visibility, pin_lane, spawn_lane
 from .design_markdown_flow import DESIGN_FLOW_VERSION, TRACE_ARTIFACT as HOC_DESIGN_TRACE, run_markdown_design
 
 # H-OC (OpenCode) runs: these statuses mean the Markdown design flow may resume from its record.
@@ -1345,6 +1346,16 @@ class PhaseTwoWorkflow:
                 "summary_for_user": "Requirement đã duyệt; Design Markdown (H-OC) bắt đầu.",
             }
         )
+        if self.settings.acceptance_lane:
+            try:
+                state["acceptance_lane_config"] = pin_lane(self.settings, self.store, run_id, state["approved_artifacts"])
+                state["acceptance_lane"] = lane_state("queued")
+                self.store.write_state(state)  # The child can start as soon as Popen returns.
+                state["acceptance_lane"] = lane_state("queued", pid=spawn_lane(self.store, run_id))
+            except (OSError, ValueError, HarnessError) as exc:
+                state["acceptance_lane"] = lane_state("blocked", last_error={
+                    "error_code": "acceptance_start_failed", "message": str(exc),
+                })
         self.store.write_state(state)
         return self._run_hoc_design(run_id=run_id)
 
@@ -1371,6 +1382,8 @@ class PhaseTwoWorkflow:
                 requirement_trace=trace,
                 component_roots={str(key): list(value) for key, value in roots.items()},
                 step_review=self.designer_step_review,
+                phase_worker_config=state.get("phase_worker_config"),
+                **({"acceptance_enabled": True} if state.get("acceptance_lane_config") else {}),
             )
         except HarnessError as exc:
             state = self.store.read_state(run_id)
@@ -1436,6 +1449,7 @@ class PhaseTwoWorkflow:
                     },
                     "open_findings": result.open_findings,
                     "unreviewed_revision": unreviewed,
+                    **lane_visibility(self.store, state, checkpoint=True),
                 },
                 "allowed_next_actions": ["get_status", "cancel_run"],
                 "summary_for_user": summary,
@@ -1489,6 +1503,7 @@ class PhaseTwoWorkflow:
             VERTICAL_TRACE_STATE_KEY: state.get(VERTICAL_TRACE_STATE_KEY),
             VERTICAL_TRACE_MODE_STATE_KEY: state.get(VERTICAL_TRACE_MODE_STATE_KEY),
             "designer_execution": state.get("designer_execution"),
+            **lane_visibility(self.store, state),
         }
 
 

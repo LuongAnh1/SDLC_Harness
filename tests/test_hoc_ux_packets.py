@@ -42,6 +42,29 @@ def test_review_accepts_findings_without_a_unit_and_reports_outside_web():
     assert outside == [{"page": "article", "problem": "API returns unclear errors"}]
 
 
+@pytest.mark.parametrize("kind", ["presentation", "behavior", "", "cosmetic"])
+def test_acceptance_review_and_recheck_require_kind(kind):
+    with_kind = table("UX findings", ux.UX_FINDINGS_WITH_KIND, (FINDING[0], kind, *FINDING[1:]))
+    initial = with_kind + "\n\n" + table("Outside web", ux.OUTSIDE_WEB)
+    followup = recheck() + "\n\n" + with_kind
+    if kind in {"presentation", "behavior"}:
+        assert ux.parse_ux_review(initial, acceptance=True, **CONTEXT)[0][0]["kind"] == kind
+        assert ux.parse_ux_recheck(followup, findings=[], rows=[], acceptance=True, **CONTEXT)[1][0]["kind"] == kind
+    else:
+        with pytest.raises(ValueError, match="Kind must be presentation or behavior"):
+            ux.parse_ux_review(initial, acceptance=True, **CONTEXT)
+        with pytest.raises(ValueError, match="Kind must be presentation or behavior"):
+            ux.parse_ux_recheck(followup, findings=[], rows=[], acceptance=True, **CONTEXT)
+
+
+def test_acceptance_review_rejects_legacy_header_and_packets_request_kind():
+    with pytest.raises(ValueError, match="Kind"):
+        ux.parse_ux_review(review(FINDING), acceptance=True, **CONTEXT)
+    text = ux.review_packet("evidence.md", web_url="http://localhost", ax=[], guidance=PurePosixPath("guide.mjs"),
+                            acceptance=True)
+    assert "| UX-n | Kind | Page |" in text and "Behavior proposals go only to the owner" in text
+
+
 @pytest.mark.parametrize(("column", "value", "message"), [
     (0, "AX-1", "unique UX-n"), (0, "UX-0", "unique UX-n"), (1, "login", "unknown page"),
     (2, "SC-2-T1-S2", "not a visit"), (3, "tablet", "desktop or phone"),

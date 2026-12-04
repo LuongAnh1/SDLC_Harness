@@ -185,7 +185,6 @@ def test_plan_approval_exposes_each_stage_and_pins_inputs_and_config(run):
     calls = len(fakes["worker"].calls)
     assert execute("continue-run")["status"] == BASE
     assert len(fakes["worker"].calls) == calls
-
     new_settings = {
         "SDLC_HOC_WORKER": "opencode", "SDLC_HOC_EXECUTION_MODE": "b",
         "SDLC_HOC_CODEX_MODEL": "different", "SDLC_HOC_CODEX_EFFORT": "low",
@@ -207,6 +206,22 @@ def test_plan_approval_exposes_each_stage_and_pins_inputs_and_config(run):
     assert execute("approve-checkpoint", checkpoint_id=report["checkpoint_id"])["status"] == "hoc_execution_approved"
     assert execute("continue-run")["allowed_next_actions"] == ["get_status", "restart_execution", "rerun_qa"]
     assert len(fakes["worker"].calls) == calls
+
+
+@pytest.mark.parametrize(("mode", "flag", "enabled"), [("b", None, True), ("b", "0", False), ("a", None, False)])
+def test_lane_su_default_respects_the_explicit_flag(run, monkeypatch, mode, flag, enabled):
+    execute, store, _, _, _, checkpoint, fakes = run
+    monkeypatch.delenv("SDLC_HOC_UX_ENABLED", raising=False)
+    state = store.read_state(RUN)
+    state["acceptance_lane_config"] = {"target": 3}
+    store.write_state(state)
+    monkeypatch.setattr(flow, "lane_visibility", lambda *a: {"acceptance_lane": {"status": "waiting_sa", "step": 2}})
+    overrides = {"SDLC_HOC_EXECUTION_MODE": mode}
+    if flag is not None:
+        overrides["SDLC_HOC_UX_ENABLED"] = flag
+    assert execute("approve-checkpoint", overrides, checkpoint_id=checkpoint["checkpoint_id"])["status"] == BASE
+    assert store.read_state(RUN)["hoc_execution"]["config"]["ux_enabled"] is enabled
+    assert fakes["contexts"][-1].ux_enabled is enabled
 
 
 def test_budget_stop_offers_adjust_budget_and_resumes_in_place(run):
@@ -243,8 +258,11 @@ def test_budget_stop_offers_adjust_budget_and_resumes_in_place(run):
 
 
 def test_base_pause_off_still_advances_one_stage_per_call(run):
-    execute, _, _, h, _, _, _ = run
+    execute, store, _, h, _, _, fakes = run
     assert execute("approve-checkpoint", {"SDLC_HOC_BASE_REVIEW_PAUSE": "off"})["status"] == RUNNING
+    config = store.read_state(RUN)["hoc_execution"]["config"]
+    assert (config["reviewer_model"], config["reviewer_effort"]) == ("gpt-6-sol", "high")
+    assert fakes["worker_args"][0] == ("gpt-6-luna", "max", "gpt-6-sol", "high")
     assert not (h / "src/a.ts").exists()
     assert execute("continue-run")["status"] == RUNNING
     assert (h / "src/a.ts").is_file()
@@ -486,6 +504,42 @@ def test_sq_pinned_cadence_and_owner_rerun_preserve_h(run, approved):
     assert (audit / "qa_evidence_v1.json").is_file() and (audit / "qa").is_dir()
     assert (audit / "codex_qa_session_v1.json").is_file()
     assert not store.artifact_path(RUN, "hoc_qa_services_fake.log").exists()
+
+
+def test_rerun_qa_starts_a_new_sa_epoch_and_bundles_the_lane(run, monkeypatch):
+    execute, store, _, h, _, _, fakes = run
+    state = store.read_state(RUN)
+    state["acceptance_lane_config"] = {"target": 3}
+    store.write_state(state)
+    root = flow.lane_root(store, RUN)
+    root.mkdir(parents=True)
+    GIT(root, "init", "-b", "main")
+    GIT(root, "-c", "user.name=Harness", "-c", "user.email=harness@example.invalid", "commit", "--allow-empty", "-m", "Step 2")
+    epochs = []
+
+    def acceptance(exec):
+        head = exec._head(exec.h)
+        epochs.append(exec._stage_epoch("SA"))
+        exec.ctx.store._write_json(exec.dir / flow.acceptance.EVIDENCE_JSON,
+                                   {"head": head, "status": "passed", "issues": [], "metrics": {"checks_satisfied": 1}})
+        (exec.dir / flow.acceptance.EVIDENCE_MD).write_text("Acceptance", encoding="utf-8")
+        exec._save(acceptance_head=head)
+
+    monkeypatch.setattr(flow, "lane_visibility", lambda *_: {"acceptance_lane": {"status": "waiting_sa", "step": 2}})
+    monkeypatch.setattr(flow.acceptance, "run_acceptance", acceptance)
+    assert execute("approve-checkpoint", {"SDLC_HOC_UX_ENABLED": "0"})["status"] == BASE
+    assert execute("approve-checkpoint")["status"] == RUNNING
+    assert execute("continue-run")["status"] == RUNNING
+    assert execute("continue-run")["status"] == RUNNING
+    final = execute("continue-run")
+    assert final["status"] == FINAL and "acceptance_evidence_ref" in final["pending_checkpoint"]
+    head = GIT(h, "rev-parse", "HEAD")
+    assert execute("rerun-qa", reason="fresh acceptance measurements")["status"] == FINAL
+    assert epochs == [0, 1] and GIT(h, "rev-parse", "HEAD") == head
+    assert [role for role, *_ in fakes["worker"].calls].count("reviewer-final") == 1
+    audit = store.repo_root / store.read_state(RUN)["recoveries"][-1]["audit_dir"]
+    assert (audit / flow.acceptance.EVIDENCE_JSON).is_file()
+    assert GIT(root, "bundle", "list-heads", str(audit / "acceptance.bundle")).split()[0] == GIT(root, "rev-parse", "HEAD")
 
 
 @pytest.mark.parametrize("blocked", [False, True])

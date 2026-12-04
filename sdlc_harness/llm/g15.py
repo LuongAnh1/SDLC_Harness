@@ -40,6 +40,7 @@ GUIDANCE = {
     "system change": "never change system settings",
     "opaque command": "run programs by their own name, not through variables, Invoke-Expression, encoded commands "
                       "or executables inside the worktree",
+    "acceptance isolation": "the acceptance lane is private to its test roles",
 }
 
 _INLINE_CODE = re.compile(
@@ -84,7 +85,17 @@ class _Context:
     ux: bool
 
 
-def forbidden_command(command: str, *, e2e_config: str | None = None, qa: bool = False, ux: bool = False) -> str | None:
+def names_path(command: str, paths) -> bool:
+    def normalize(text):
+        return re.sub(r"[\\/]+", "/", str(text)).casefold().rstrip("/")
+
+    command = normalize(command)
+    return any(re.search(re.escape(path) + r"""(?=$|[/\s"'`);|])""", command)
+               for path in map(normalize, paths) if path and path != ".")
+
+
+def forbidden_command(command: str, *, e2e_config: str | None = None, qa: bool = False, ux: bool = False,
+                      forbidden_paths=()) -> str | None:
     """The G15 rule a Codex shell command breaks, or None.
 
     `e2e_config` is the Harness-staged Playwright config of a turn whose services the Harness runs: browser tests
@@ -93,7 +104,10 @@ def forbidden_command(command: str, *, e2e_config: str | None = None, qa: bool =
     QA config or on tests/e2e specs with the turn's e2e config (owner 2026-12-01).
     """
 
-    return _code(_unwrap(command), _Context(e2e_config, qa, ux), 0)
+    code = _unwrap(command)
+    if names_path(command, forbidden_paths) or names_path(code, forbidden_paths):
+        return "acceptance isolation"
+    return _code(code, _Context(e2e_config, qa, ux), 0)
 
 
 # The Codex log line ---------------------------------------------------------------------------------------------

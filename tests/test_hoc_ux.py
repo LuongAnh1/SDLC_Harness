@@ -171,6 +171,18 @@ def test_pair_view_keeps_both_sizes_from_both_runs_separate(tmp_path):
     assert (h / ref).read_text(encoding="utf-8") == markdown
 
 
+def test_acceptance_pairs_compare_each_available_viewport(tmp_path):
+    source, h = tmp_path / "source", tmp_path / "H"
+    h.mkdir()
+    before, after = (_view_evidence(source, phase) for phase in ("before", "after"))
+    _, visit = next(ux._web_steps(after))
+    visit["attachments"].pop("screenshot-phone")
+    ref = ux.pair_view(before, after, [visit["id"]], source_root=source, h=h, name="round-1", available_only=True)
+    markdown = (h / ref).read_text(encoding="utf-8")
+    assert "before-desktop.png" in markdown and "after-desktop.png" in markdown
+    assert "phone.png" not in markdown
+
+
 def test_views_refuse_an_escape_from_h_or_from_the_source_root(tmp_path):
     source, h = tmp_path / "source", tmp_path / "H"
     h.mkdir()
