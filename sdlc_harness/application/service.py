@@ -20,7 +20,7 @@ from ..sources.fixtures import source_ref_for
 from ..sources.jira import jira_source_ref_for
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..workspaces.manager import RunWorkspaceManager
-from ..workflows.acceptance_lane import lane_visibility, run_lane
+from ..workflows.acceptance_lane import lane_visibility, pending_checkpoint_view, run_lane
 from ..workflows.approval import CheckpointApprovalWorkflow
 from ..workflows.graph import PHASE_FOUR, PHASE_HOC, PHASE_ONE, PHASE_THREE, PHASE_TWO, node_for
 from ..workflows.hoc_execution import HocExecutionWorkflow
@@ -105,6 +105,7 @@ class ApplicationService:
             "challenge-assumption",
             "approve-checkpoint",
             "answer-clarification",
+            "answer-markdown-questions",
             "adopt-run-workspace",
             "cleanup-run-workspace",
             "rewind-run",
@@ -129,9 +130,8 @@ class ApplicationService:
             state = store.read_state(run_id)
             response = self._execute_unlocked(command, settings=settings)
             response.update(lane_visibility(store, state))
-            pending = response.get("pending_checkpoint")
-            if isinstance(pending, dict) and pending.get("type") == "design_approval":
-                response["pending_checkpoint"] = {**pending, **lane_visibility(store, state, checkpoint=True)}
+            if "pending_checkpoint" in response:
+                response["pending_checkpoint"] = pending_checkpoint_view(store, state, response["pending_checkpoint"])
             if (state.get("status") in {"hoc_executing", "blocked", "waiting_hoc_execution_review", "hoc_execution_approved"}
                     and HocExecutionWorkflow(settings).can_rerun_ux(state)):
                 actions = response.get("allowed_next_actions", [])
@@ -253,7 +253,8 @@ class ApplicationService:
             return run_lane(settings, run_id=self._required_text(command, "run_id"),
                             resume=command.arguments.get("resume", False),
                             reason=self._optional_text(command, "reason"),
-                            restart_step=command.arguments.get("restart_step"))
+                            restart_step=command.arguments.get("restart_step"),
+                            restart_baseline=command.arguments.get("restart_baseline", False))
         if name == "sync-run":
             run_id = self._required_text(command, "run_id")
             phase_one = PhaseOneWorkflow(settings)
@@ -438,6 +439,17 @@ class ApplicationService:
                 run_id=self._required_text(command, "run_id"),
                 question_id=self._required_text(command, "question_id"),
                 answer=self._required_text(command, "answer"),
+                answered_by=self._required_text(command, "answered_by"),
+            )
+        if name == "answer-markdown-questions":
+            answers = command.arguments.get("answers")
+            if not isinstance(answers, dict) or not all(
+                isinstance(question, str) and question and isinstance(answer, str) for question, answer in answers.items()
+            ):
+                raise HarnessError("requirement_answers_invalid", "Expected a mapping from question IDs to answers.")
+            return PhaseOneWorkflow(settings).answer_markdown_questions(
+                run_id=self._required_text(command, "run_id"),
+                answers=answers,
                 answered_by=self._required_text(command, "answered_by"),
             )
         if name == "prepare-target-repo":

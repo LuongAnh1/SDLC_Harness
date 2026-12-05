@@ -80,6 +80,12 @@ def test_two_group_turns_test_then_code_then_merge(workspace, mode):
             t_heads[task] = early.GIT(root, "rev-parse", "HEAD")
             if mode == "b":
                 entered.wait(timeout=25)
+            else:
+                early.WRITE(root, TEST[task], f"tests for {task}\n")
+                early.self_check(root, packet, "DONE", issue="must list exactly")
+                answer = declaration(TEST[task])
+                early.self_check(root, packet, answer)
+                return answer
         elif task in t_heads:
             assert "## Locked unit tests" in packet and TEST[task] in packet
             assert (root / TEST[task]).is_file()
@@ -104,6 +110,52 @@ def test_two_group_turns_test_then_code_then_merge(workspace, mode):
     assert {path for _, path, _ in checked if path} == {TEST["G-1"], TEST["G-2"]}
     assert {tuple(row["groups"]) for row in rows(ctx, "TestFirstSkipped")} == {("base",), ("G-3",)}
     assert len(rows(ctx, "MergeStarted")) == 3
+
+
+def test_split_group_runs_test_first_only_for_the_slice_that_owns_the_test(workspace):
+    test, source = "src/later.test.ts", "src/later.ts"
+    work = []
+
+    def worker(role, root, packet, read_only):
+        if role != "agent-1":
+            return None
+        task = early.task_group(packet)
+        if task == "G-1#1":
+            assert "Test-first step T." not in packet and test not in packet
+            assert not (root / test).exists()
+            early.WRITE(root, "src/a.ts", "first unit\n")
+            work.append("first code")
+            return "DONE"
+        if task == "G-1#2":
+            assert test in packet
+            if "Test-first step T." in packet:
+                assert not (root / source).exists()
+                early.WRITE(root, test, "checks the later unit\n")
+                work.append("second test")
+                return declaration(test)
+            assert f"## Locked unit tests\n\n- `{test}`" in packet
+            early.WRITE(root, source, "second unit\n")
+            work.append("second code")
+            return "DONE"
+        return None
+
+    ctx, checked = rig(workspace, tasks=(), behavior=worker)
+    group = ctx.plan["groups"][0]
+    group["units"].append("U-5")
+    group["files"].append(source)
+    group["slices"] = [["U-2"], ["U-5"]]
+    group["new_tests"] = [test]
+    ctx.plan["units"] = [{"id": "U-2", "files": ["src/a.ts"]}, {"id": "U-5", "files": [source]}]
+    ctx.plan["schedule"]["mode_a"]["agents"][0]["turns"] = [["G-1#1"], ["G-1#2"], ["G-2"], ["G-3"]]
+    ctx.plan["test_intents"] = [{"task": "G-1", "anchor": "U-5", "level": "unit", "path": test,
+                                  "proves": ["AC-1"], "intent": "Checks the later unit"}]
+
+    late.advance(ctx, "base_done", "wave_done")
+    assert work == ["first code", "second test", "second code"]
+    tested, = rows(ctx, "TestFirstChecked")
+    assert tested["groups"] == ["G-1#2"]
+    assert [path for _, path, _ in checked if path] == [test]
+    assert {frozenset(required) for _, _, required in checked if required} == {frozenset({test})}
 
 
 @pytest.mark.parametrize("problem", ["passes", "non_test", "parse_error", "second_miss", "already_holds", "load_error"])
@@ -153,9 +205,14 @@ def test_red_green_declarations_and_one_correction(workspace, problem):
 
 
 @pytest.mark.parametrize("dispute", ["none", "accept", "reject"])
-def test_locked_edit_requires_a_dispute_and_acceptance(workspace, dispute):
+@pytest.mark.parametrize("restore_baseline", [False, True])
+def test_locked_edit_requires_a_dispute_and_acceptance(workspace, dispute, restore_baseline):
     path = TEST["G-1"]
     _, _, h, _ = workspace
+    if restore_baseline:
+        early.WRITE(h, path, "refined test\n")
+        early.GIT(h, "add", path)
+        early.GIT(h, "commit", "-m", "Existing test on the base")
 
     def worker(role, root, packet, read_only):
         if role.startswith("reviewer-scope-"):
@@ -171,7 +228,15 @@ def test_locked_edit_requires_a_dispute_and_acceptance(workspace, dispute):
             return None
         early.WRITE(root, path, "refined test\n")
         early.WRITE(root, PRODUCT["G-1"], "a\n")
-        return f"## Test disputes\n| File | Why |\n| --- | --- |\n| {path} | Removes an incidental constraint |\nDONE" if dispute != "none" else "DONE"
+        if dispute == "none":
+            return "DONE"
+        answer = f"## Test disputes\n| File | Why |\n| --- | --- |\n| {path} | Removes an incidental constraint |\nDONE"
+        if dispute == "accept":
+            early.self_check(root, packet, "DONE", issue="No Test disputes row for the locked test")
+            early.self_check(root, packet, answer.replace("Removes an incidental constraint", ""),
+                             issue="Invalid or duplicate File row")
+            early.self_check(root, packet, answer)
+        return answer
 
     ctx, _ = rig(workspace, behavior=worker)
     late.advance(ctx, "base_done", "wave_done")
@@ -188,6 +253,32 @@ def test_locked_edit_requires_a_dispute_and_acceptance(workspace, dispute):
         assert (h / path).read_text() == "tests for G-1\n"
         assert len(rows(ctx, "TestDisputeRejected")) == int(dispute == "reject")
     assert len(rows(ctx, "TestFirstChecked")) == 1
+
+
+def test_merge_rechecks_a_locked_test_missing_from_the_submitted_diff(workspace):
+    _, _, h, _ = workspace
+    path = TEST["G-1"]
+    early.WRITE(h, path, "baseline\n")
+    early.GIT(h, "add", path)
+    early.GIT(h, "commit", "-m", "Existing test")
+    ctx, _ = rig(workspace)
+    late.advance(ctx, "base_done")
+    run = flow._Execution(ctx)
+    run._sync_agents()
+    actor = run.actors["agent-1"]
+    started, inbox, _ = run._next(actor)
+    run._receive_turn(actor, started, run._turn_job(actor, started, inbox))
+    root = ctx.worktrees.root(1)
+    early.WRITE(root, path, "baseline\n")
+    early.WRITE(root, PRODUCT["G-1"], "implementation\n")
+    early.GIT(root, "add", PRODUCT["G-1"])
+    early.GIT(root, "commit", "-m", "Historical submission missing its locked test")
+    sha = early.GIT(root, "rev-parse", "HEAD")
+    run.events.append({"type": "TurnChecked", "test_first_turn": started["version"], "sha": sha})
+    previous = early.GIT(h, "rev-parse", "HEAD")
+    result = run._integrate(flow.git.Commit(1, actor.id, sha), (), previous)
+    assert result.result == "integration_gate_failed" and path in result.gate.summary
+    assert early.GIT(h, "rev-parse", "HEAD") == previous
 
 
 def test_base_and_final_review_see_green_evidence_and_report(workspace):
@@ -289,7 +380,9 @@ def test_feature_off_keeps_legacy_packet_and_event_protocol(workspace):
     late.advance(ctx, "base_done", "wave_done")
     base_packet = ctx.worker.calls[0][1]
     commands = flow._Execution(ctx).commands
-    assert base_packet == packets.turn_packet(ctx.plan, ["base"], mode="a", role="base", barrels=ctx.barrels,
+    work_packet, _, self_check = base_packet.partition("\n\n## Check your draft answer")
+    assert "turn_check.py -" in self_check
+    assert work_packet == packets.turn_packet(ctx.plan, ["base"], mode="a", role="base", barrels=ctx.barrels,
                                               new_design_files=ctx.new_design_files, typecheck=commands["typecheck"],
                                               unit=commands["unit"])
     assert all(not row["type"].startswith("Test") for row in early.events(ctx))

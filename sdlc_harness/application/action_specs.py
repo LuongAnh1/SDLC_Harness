@@ -12,7 +12,7 @@ ACTION_SPECS: dict[str, dict[str, Any]] = {
     "acceptance_lane": {
         "command": "acceptance-lane",
         "required": set(),
-        "optional": {"resume", "reason", "restart_step"},
+        "optional": {"resume", "reason", "restart_step", "restart_baseline"},
         "overrides": set(),
         "confirmation": "standard",
     },

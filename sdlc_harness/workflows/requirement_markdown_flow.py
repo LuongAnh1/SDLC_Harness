@@ -33,12 +33,14 @@ from ..agents.requirements.trace_v1 import (
 )
 from ..core.config import Settings, phase1_llm_call_options
 from ..core.errors import HarnessError
+from ..events import event_scope, update_current_state
 from ..llm.client import LlmCompletion
 from ..llm.opencode import OpenCodeWorker
 from ..llm.phase_worker import phase_worker
 from ..llm.step_review import ReviewableLlmClient
 from ..sources.fixtures import UseCaseSource
 from ..storage.runtime import RuntimeStore
+from . import phase_self_check
 
 MARKDOWN_FLOW_VERSION = "markdown_first_v3"
 FLOW_RECORD = "requirement_markdown_flow_v1.json"
@@ -70,16 +72,15 @@ class _Stage:
     review_stem: str
     review_template: str
     revise_template: str
-    unresolved: str
 
 
 _DRAFT_STAGE = _Stage(
     "requirement-markdown", "requirement_markdown_draft", "requirement_markdown_review",
-    "requirement_markdown_review.md", "requirement_markdown_revise.md", "requirement_coverage_unresolved",
+    "requirement_markdown_review.md", "requirement_markdown_revise.md",
 )
 _ANSWERED_STAGE = _Stage(
     "requirement-markdown-answered", "requirement_markdown_answered", "requirement_markdown_answered_review",
-    "requirement_markdown_answer_review.md", "requirement_markdown_answer_revise.md", "requirement_answers_unresolved",
+    "requirement_markdown_answer_review.md", "requirement_markdown_answer_revise.md",
 )
 
 
@@ -88,15 +89,18 @@ class MarkdownRequirementResult:
     trace: dict[str, object]
     markdown_artifact: str
     artifacts: dict[str, str]
+    review_limit_reached: dict[str, dict[str, object]]
 
 
 class MarkdownQuestionsPending(Exception):
-    """The reviewed document has owner questions without answers; Phase 1 waits for one batch of answers."""
+    """Phase 1 waits for one batch of owner answers."""
 
-    def __init__(self, questions: list[dict[str, object]], artifacts: dict[str, str]):
+    def __init__(self, questions: list[dict[str, object]], artifacts: dict[str, str],
+                 review_limit_reached: dict[str, dict[str, object]]):
         super().__init__(f"{len(questions)} question(s) wait for the owner.")
         self.questions = questions
         self.artifacts = artifacts
+        self.review_limit_reached = review_limit_reached
 
 
 def label_mismatches(markdown: str, trace: dict[str, object]) -> list[str]:
@@ -310,6 +314,33 @@ def answered_document_issues(markdown: str, answered: str, questions: list[dict[
     return issues
 
 
+def _draft_issues(markdown: str, data: dict, repo_file_exists: Callable[[str], bool]) -> list[str]:
+    issues = frame_issues(parse_markdown_frame(markdown), data["source"], repo_file_exists)
+    if "questions" in data:
+        issues += answered_document_issues(markdown, data.get("answered", markdown), data["questions"])
+    return issues
+
+
+def _json_issues(raw_text: str, check: Callable[[object], list[str]]) -> list[str]:
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        return [f"The file is not valid JSON ({exc.msg} at line {exc.lineno})."]
+    return check(data)
+
+
+def _questions_issues(raw_text: str, data: dict, _repo_file_exists: Callable[[str], bool]) -> list[str]:
+    return _json_issues(raw_text, lambda output: question_file_issues(
+        output.get("questions") if isinstance(output, dict) else None, data["markdown"],
+    ))
+
+
+def _trace_file_issues(raw_text: str, data: dict, repo_file_exists: Callable[[str], bool]) -> list[str]:
+    return _json_issues(raw_text, lambda output: trace_issues(
+        output, data["markdown"], data["source"], repo_file_exists, data["questions"], data["answers"],
+    ))
+
+
 def agent_decisions(
     markdown: str, questions: list[dict[str, object]],
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
@@ -379,11 +410,19 @@ def review_prompt(
         f"The use case is at {source_ref}. The requirements (round {number}) are at {draft_ref}."
     )
     if previous_feedback_ref:
-        prompt += (
-            f" Their author revised them after your feedback at {previous_feedback_ref}; the section "
-            '"Review responses" explains findings the author did not apply. Review the whole revised document '
-            "again, not only those findings."
-        )
+        prompt += f" Their author revised them after your feedback at {previous_feedback_ref}."
+        if template == _DRAFT_STAGE.review_template:
+            prompt += (
+                ' "Review responses" lists the changed items and explains findings the author did not apply. '
+                "Recheck the previous findings, the revised items, and the criteria and questions affected by the edits. "
+                "Report a new finding outside that scope only if you can cite a use-case clause and show how it changes "
+                "an observable outcome or acceptance check in a concrete scenario."
+            )
+        else:
+            prompt += (
+                ' The section "Review responses" explains findings the author did not apply. Review the whole revised '
+                "document again, not only those findings."
+            )
     return prompt
 
 
@@ -408,10 +447,12 @@ def run_markdown_requirement(
     step_review: dict[str, object],
     phase_worker_config: dict[str, str] | None = None,
 ) -> MarkdownRequirementResult:
-    return _MarkdownFlow(
-        settings=settings, store=store, run_id=run_id, model=model, reviewer_model=reviewer_model, source=source,
-        catalog=catalog, step_review=step_review, phase_worker_config=phase_worker_config,
-    ).run()
+    with event_scope(runtime_root=store.runtime_root, command="requirement-markdown", run_id=run_id):
+        update_current_state(phase="requirement_drafting", status="requirement_drafting")
+        return _MarkdownFlow(
+            settings=settings, store=store, run_id=run_id, model=model, reviewer_model=reviewer_model, source=source,
+            catalog=catalog, step_review=step_review, phase_worker_config=phase_worker_config,
+        ).run()
 
 
 class _MarkdownFlow:
@@ -448,29 +489,35 @@ class _MarkdownFlow:
         source_ref = self.worker.stage("source", ".txt", self.source_text)
         draft_ref = self.worker.local_ref(DRAFT_NAME)
         rounds = self.record["rounds"]
+        draft_checks = {"source": self.source_text}
         if not rounds:
-            self._draft(draft_ref)
-        self._review_loop(_DRAFT_STAGE, rounds, source_ref, draft_ref)
+            self._draft(draft_ref, draft_checks)
+        review_limit_reached = {}
+        draft_limit = self._review_loop(_DRAFT_STAGE, rounds, source_ref, draft_ref, draft_checks)
+        if draft_limit:
+            review_limit_reached["draft"] = draft_limit
 
-        reviewed = self._artifact_text(str(rounds[-1]["markdown_artifact"]))
-        questions_artifact = self._questions(draft_ref, reviewed)
+        final_artifact = str(rounds[-1]["markdown_artifact"])
+        draft_text = self._artifact_text(final_artifact)
+        questions_artifact = self._questions(draft_ref, draft_text)
         questions = json.loads(self._artifact_text(questions_artifact))["questions"]
         artifacts = {
             "requirement_markdown_flow": self.store.relative(self.record_path),
             "requirement_markdown_questions": questions_artifact,
+            "requirement_markdown_draft": final_artifact,
         }
         asked = [item for item in questions if item["proposed_disposition"] == "human_required"]
         answers = self._read_answers(asked)
         if asked and answers is None:
-            raise MarkdownQuestionsPending(asked, artifacts)
+            raise MarkdownQuestionsPending(asked, artifacts, review_limit_reached)
         if answers:
             artifacts["requirement_markdown_answers"] = self.store.relative(self.store.artifact_path(self.run_id, ANSWERS_RECORD))
         # Agent defaults are written into the document and recorded as decisions too, so the trace shows every choice.
         applied = [*(answers or []), *agent_defaults(questions)]
-        final_artifact = str(rounds[-1]["markdown_artifact"])
         if applied:
+            answered_checks = {**draft_checks, "questions": questions}
             if "answered" not in self.record:
-                self._apply_answers(draft_ref, reviewed, applied)
+                self._apply_answers(draft_ref, draft_text, applied, answered_checks)
             answered = self.record["answered"]
             answered_rounds = self.record.setdefault(
                 "answered_rounds",
@@ -478,10 +525,12 @@ class _MarkdownFlow:
             )
             baseline = self._artifact_text(str(answered["markdown_artifact"]))
             # The owner was asked once; what the answers leave open the Refiner settles and marks as its own decision.
-            self._review_loop(
+            answered_limit = self._review_loop(
                 _ANSWERED_STAGE, answered_rounds, source_ref, draft_ref,
-                lambda text: answered_document_issues(text, baseline, questions),
+                {**answered_checks, "answered": baseline},
             )
+            if answered_limit:
+                review_limit_reached["answered"] = answered_limit
             final_artifact = str(answered_rounds[-1]["markdown_artifact"])
         final_text = self._artifact_text(final_artifact)
         decided, decided_answers = agent_decisions(final_text, questions)
@@ -489,18 +538,21 @@ class _MarkdownFlow:
             source_ref, draft_ref, final_text, [*questions, *decided], [*applied, *decided_answers],
         )
         artifacts["requirement_markdown_draft"] = final_artifact
-        return MarkdownRequirementResult(trace=trace, markdown_artifact=final_artifact, artifacts=artifacts)
+        return MarkdownRequirementResult(
+            trace=trace, markdown_artifact=final_artifact, artifacts=artifacts, review_limit_reached=review_limit_reached,
+        )
 
     # Markdown rounds -------------------------------------------------------------------------------------------
 
-    def _draft(self, draft_ref: str) -> None:
+    def _draft(self, draft_ref: str, check_input: dict) -> None:
         prompt = f"{_template('requirement_markdown_draft.md')}\n\n## Use case\n\n{self.source_text}"
+        check = phase_self_check.instruction(self.worker, "requirement-self-check", draft_ref, _draft_issues, check_input)
 
         def call(prompt: str) -> tuple[LlmCompletion, dict[str, object], tuple[str, ...]]:
             self.worker.remove(draft_ref)  # A rejected draft is rewritten from scratch.
             task = (
                 f"Write the requirements to {draft_ref}. Use the write tool to create the file and read it once "
-                f"to check it. Then reply with only this relative path: {draft_ref}\n\n{prompt}"
+                f"to check it. Then reply with only this relative path: {draft_ref}\n\n{prompt}{check}"
             )
             completion, _ = self.worker.turn(
                 task=task, timeout=self.refiner_timeout, role="refiner", output_ref=draft_ref, editable_refs=(draft_ref,),
@@ -516,15 +568,15 @@ class _MarkdownFlow:
         rounds: list[dict[str, object]],
         source_ref: str,
         draft_ref: str,
-        extra_issues: Callable[[str], list[str]] | None = None,
-    ) -> None:
-        """Frame check, then the independent review, until the Reviewer accepts (both bounded)."""
+        check_input: dict,
+    ) -> dict[str, object] | None:
+        """Review until acceptance or the last mechanically checked revision."""
 
         while True:
             current = rounds[-1]
             if "frame_issues" not in current:
                 text = self._artifact_text(str(current["markdown_artifact"]))
-                current["frame_issues"] = self._frame_issues(text) + (extra_issues(text) if extra_issues else [])
+                current["frame_issues"] = _draft_issues(text, check_input, self.worker.repo_file_checker())
                 self._write_record()
             if current["frame_issues"]:
                 fixes = 0
@@ -538,21 +590,31 @@ class _MarkdownFlow:
                         "The requirements still break the frame after format fixes: " + "; ".join(current["frame_issues"]),
                         run_id=self.run_id,
                     )
-                self._fix_frame(stage, rounds, current, draft_ref)
+                self._fix_frame(stage, rounds, current, draft_ref, check_input)
                 continue
-            review = current.get("review") or self._review(stage, rounds, current, source_ref, draft_ref)
-            if review["status"] == "ok":
-                return
-            if sum(item.get("kind") == "revise" for item in rounds) >= REVIEW_REPAIR_LIMIT:
-                raise HarnessError(
-                    stage.unresolved,
-                    f"The Reviewer still requires changes after {REVIEW_REPAIR_LIMIT} revisions. "
-                    f"Feedback: {review['feedback_artifact']}.",
-                    run_id=self.run_id,
-                )
-            self._revise(stage, rounds, current, draft_ref)
+            revisions = sum(item.get("kind") == "revise" for item in rounds)
+            review = current.get("review")
+            if not review and revisions < REVIEW_REPAIR_LIMIT:
+                review = self._review(stage, rounds, current, source_ref, draft_ref)
+            if review and review["status"] == "ok":
+                return None
+            if revisions >= REVIEW_REPAIR_LIMIT:
+                feedback = review or next(item["review"] for item in reversed(rounds[:-1]) if item.get("review"))
+                limit = {
+                    "revision": revisions,
+                    "round": current["round"],
+                    "reviewed": bool(review),
+                    "markdown_artifact": current["markdown_artifact"],
+                    "feedback_artifact": feedback["feedback_artifact"],
+                }
+                if current.get("review_limit_reached") != limit:
+                    current["review_limit_reached"] = limit
+                    self._write_record()
+                return limit
+            self._revise(stage, rounds, current, draft_ref, check_input)
 
-    def _fix_frame(self, stage: _Stage, rounds: list[dict[str, object]], current: dict[str, object], draft_ref: str) -> None:
+    def _fix_frame(self, stage: _Stage, rounds: list[dict[str, object]], current: dict[str, object],
+                   draft_ref: str, check_input: dict) -> None:
         number = int(current["round"]) + 1
         prompt = (
             f"The Harness checked the frame of your requirements at {draft_ref} and found these problems:\n"
@@ -562,7 +624,7 @@ class _MarkdownFlow:
         )
         self._edit_draft(
             f"{stage.call}-frame-r{number}", "Requirement Refiner format fix", prompt, draft_ref,
-            self._artifact_text(str(current["markdown_artifact"])),
+            self._artifact_text(str(current["markdown_artifact"])), check_input,
         )
         self._add_round(stage, rounds, number, "frame_fix", draft_ref)
 
@@ -578,6 +640,11 @@ class _MarkdownFlow:
         reviewed = [item for item in rounds if item.get("review")]
         previous_feedback = str(reviewed[-1]["review"]["feedback_ref"]) if reviewed else None
         prompt = review_prompt(number, source_ref, draft_ref, previous_feedback, stage.review_template)
+        draft_limit = self.record["rounds"][-1].get("review_limit_reached")
+        if stage is _ANSWERED_STAGE and draft_limit:
+            feedback = self._artifact_text(str(draft_limit["feedback_artifact"]))
+            ref = self.worker.stage("draft-final-review-feedback", ".md", feedback)
+            prompt += f" Recheck the feedback on the draft before the owner's answers at {ref} against the applied decisions."
 
         def call(prompt: str) -> tuple[LlmCompletion, dict[str, object], tuple[str, ...]]:
             output_ref = self.review_worker.reserve("review", ".md")
@@ -602,7 +669,8 @@ class _MarkdownFlow:
         self._write_record()
         return review
 
-    def _revise(self, stage: _Stage, rounds: list[dict[str, object]], current: dict[str, object], draft_ref: str) -> None:
+    def _revise(self, stage: _Stage, rounds: list[dict[str, object]], current: dict[str, object],
+                draft_ref: str, check_input: dict) -> None:
         number = int(current["round"]) + 1
         prompt = (
             f"{_template(stage.revise_template)}\n\n"
@@ -610,11 +678,11 @@ class _MarkdownFlow:
         )
         self._edit_draft(
             f"{stage.call}-revise-r{number}", "Requirement Refiner Markdown revision", prompt, draft_ref,
-            self._artifact_text(str(current["markdown_artifact"])),
+            self._artifact_text(str(current["markdown_artifact"])), check_input,
         )
         self._add_round(stage, rounds, number, "revise", draft_ref)
 
-    def _apply_answers(self, draft_ref: str, reviewed_text: str, answers: list[dict[str, str]]) -> None:
+    def _apply_answers(self, draft_ref: str, draft_text: str, answers: list[dict[str, str]], check_input: dict) -> None:
         lines = []
         for answer in answers:
             how = (
@@ -628,7 +696,8 @@ class _MarkdownFlow:
             .replace("{{DRAFT_REF}}", draft_ref)
             .replace("{{ANSWERS}}", "\n".join(lines))
         )
-        self._edit_draft("requirement-markdown-answers", "Requirement Refiner answer update", prompt, draft_ref, reviewed_text)
+        self._edit_draft("requirement-markdown-answers", "Requirement Refiner answer update", prompt, draft_ref,
+                         draft_text, check_input)
         text = self.worker.read(draft_ref)
         self.record["answered"] = {
             "markdown_artifact": self._archive("requirement_markdown_draft_answered.md", text),
@@ -636,10 +705,12 @@ class _MarkdownFlow:
         }
         self._write_record()
 
-    def _edit_draft(self, prefix: str, label: str, prompt: str, draft_ref: str, base_text: str) -> None:
+    def _edit_draft(self, prefix: str, label: str, prompt: str, draft_ref: str, base_text: str, check_input: dict) -> None:
+        check = phase_self_check.instruction(self.worker, "requirement-self-check", draft_ref, _draft_issues, check_input)
+
         def call(prompt: str) -> tuple[LlmCompletion, dict[str, object], tuple[str, ...]]:
             self.worker.write(draft_ref, base_text)  # A rejected edit restarts from the accepted text.
-            task = f"{prompt}\n\nAfter editing and checking the document, reply with only this relative path: {draft_ref}"
+            task = f"{prompt}{check}\n\nAfter editing and checking the document, reply with only this relative path: {draft_ref}"
             if prompt.startswith(_REJECTED_PREFIX):
                 # The session remembers the rejected edit, so say plainly that the file no longer contains it.
                 task = (
@@ -665,25 +736,16 @@ class _MarkdownFlow:
         )
         self._write_record()
 
-    def _frame_issues(self, markdown: str) -> list[str]:
-        return frame_issues(parse_markdown_frame(markdown), self.source_text, self.worker.repo_file_checker())
-
     # JSON files ------------------------------------------------------------------------------------------------
 
-    def _questions(self, draft_ref: str, reviewed: str) -> str:
+    def _questions(self, draft_ref: str, draft_text: str) -> str:
         prompt = _template("requirement_markdown_questions.md").replace("{{DRAFT_REF}}", draft_ref)
-
-        def check(raw_text: str) -> list[str]:
-            try:
-                data = json.loads(raw_text)
-            except json.JSONDecodeError as exc:
-                return [f"The file is not valid JSON ({exc.msg} at line {exc.lineno})."]
-            return question_file_issues(data.get("questions") if isinstance(data, dict) else None, reviewed)
 
         attempts = self._json_file(
             key="questions", prefix="requirement-markdown-questions", label="Requirement Refiner questions file",
             file_prefix="questions", artifact_stem="requirement_markdown_questions", first_prompt=prompt,
-            draft_ref=draft_ref, check=check, error_code="requirement_questions_invalid",
+            draft_ref=draft_ref, checker=_questions_issues, check_input={"markdown": draft_text},
+            error_code="requirement_questions_invalid",
         )
         return str(attempts[-1]["artifact"])
 
@@ -700,22 +762,15 @@ class _MarkdownFlow:
             .replace("{{DRAFT_REF}}", draft_ref)
             .replace("{{SOURCE_REF}}", source_ref)
         )
-        repo_file_exists = self.worker.repo_file_checker()
-
-        def check(raw_text: str) -> list[str]:
-            try:
-                data = json.loads(raw_text)
-            except json.JSONDecodeError as exc:
-                return [f"The file is not valid JSON ({exc.msg} at line {exc.lineno})."]
-            return trace_issues(data, markdown, self.source_text, repo_file_exists, questions, answers)
+        check_input = {"source": self.source_text, "markdown": markdown, "questions": questions, "answers": answers}
 
         attempts = self._json_file(
             key="conversion", prefix="requirement-json-conversion", label="Requirement Refiner trace conversion",
             file_prefix="trace", artifact_stem="requirement_markdown_conversion", first_prompt=prompt,
-            draft_ref=draft_ref, check=check, error_code="requirement_trace_invalid",
+            draft_ref=draft_ref, checker=_trace_file_issues, check_input=check_input, error_code="requirement_trace_invalid",
         )
         accepted = json.loads(self._artifact_text(str(attempts[-1]["artifact"])))
-        if check(json.dumps(accepted)):
+        if _trace_file_issues(json.dumps(accepted), check_input, self.worker.repo_file_checker()):
             raise HarnessError("requirement_trace_invalid", "The accepted trace no longer passes its checks.", run_id=self.run_id)
         return complete_trace(accepted, questions, answers)
 
@@ -729,7 +784,8 @@ class _MarkdownFlow:
         artifact_stem: str,
         first_prompt: str,
         draft_ref: str,
-        check: Callable[[str], list[str]],
+        checker: phase_self_check.Checker,
+        check_input: dict,
         error_code: str,
     ) -> list[dict[str, object]]:
         """One JSON file written by the Refiner, checked by the Harness and sent back with its issues (bounded)."""
@@ -757,10 +813,11 @@ class _MarkdownFlow:
 
             def call(prompt: str) -> tuple[LlmCompletion, dict[str, object], tuple[str, ...]]:
                 output_ref = self.worker.reserve(file_prefix, ".json")
+                check = phase_self_check.instruction(self.worker, f"{file_prefix}-self-check", output_ref, checker, check_input)
                 task = (
                     f"Write the JSON object to {output_ref}. Use the write tool, read the file back and fix any syntax "
                     "error. Put a single JSON object in the file, with no Markdown fences. "
-                    f"Then reply with only this relative path: {output_ref}\n\n{prompt}"
+                    f"Then reply with only this relative path: {output_ref}\n\n{prompt}{check}"
                 )
                 completion, _ = self.worker.turn(
                     task=task, timeout=self.refiner_timeout, role="refiner", output_ref=output_ref,
@@ -772,7 +829,8 @@ class _MarkdownFlow:
             json_ref = str(receipt["json"])
             raw_text = self.worker.read(json_ref)
             artifact = self._archive(f"{artifact_stem}_a{number}.json", raw_text)
-            attempts.append({"attempt": number, "json_ref": json_ref, "artifact": artifact, "issues": check(raw_text)})
+            issues = checker(raw_text, check_input, self.worker.repo_file_checker())
+            attempts.append({"attempt": number, "json_ref": json_ref, "artifact": artifact, "issues": issues})
             self._write_record()
         return attempts
 

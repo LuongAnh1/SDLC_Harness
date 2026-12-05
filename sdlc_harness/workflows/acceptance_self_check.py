@@ -21,7 +21,8 @@ _TOKEN = re.compile(
     r"|`(?:\\.|[^`\\])*`|(?:[^\W\d]|[$])[\w$]*|\?\.|=>|\.\.\.|.",
     re.DOTALL,
 )
-_IMPORTS = {"./harness": {"test", "expect", "qaStep", "uniqueName", "reseed"}, "./adapter": {"app"}}
+_ADAPTER_TEMPLATE_TOKEN = re.compile(r"\.\s*test\b|\b(?:expect|assert|qaStep|test|import)\b")
+_IMPORTS = {"./harness": {"test", "expect", "qaStep", "uniqueName", "reseed", "requireValue"}, "./adapter": {"app"}}
 _CLOSE = {"(": ")", "[": "]", "{": "}"}
 CHECK_INPUT = "self-check-input.json"
 _CHECK_VERDICT = ("Check", "Verdict", "Problem")
@@ -50,7 +51,13 @@ def _source(root: Path, name: str) -> str:
     return _source_file(root, name).read_text(encoding="utf-8-sig")
 
 
-def _lex(text: str, newlines: set[int] | None = None) -> list[str]:
+class _TokenError(ValueError):
+    def __init__(self, message: str, index: int):
+        super().__init__(message)
+        self.index = index
+
+
+def _lex(text: str, newlines: set[int] | None = None, *, offsets: list[int] | None = None) -> list[str]:
     tokens, end = [], 0
     for match in _TOKEN.finditer(text):
         word = match[0]
@@ -59,9 +66,12 @@ def _lex(text: str, newlines: set[int] | None = None) -> list[str]:
         if newlines is not None and "\n" in text[end:match.start()]:
             newlines.add(len(tokens))
         end = match.end()
+        if offsets is not None:
+            offsets.append(match.start())
         tokens.append(word)
-    if any(word in {"'", '"', "`"} for word in tokens):
-        raise ValueError("Unterminated string literal")
+    invalid = next((index for index, word in enumerate(tokens) if word in {"'", '"', "`"}), None)
+    if invalid is not None:
+        raise _TokenError("Unterminated string literal", invalid)
     return tokens
 
 
@@ -72,10 +82,10 @@ def _pairs(tokens: list[str]) -> dict[int, int]:
             stack.append(index)
         elif token in _CLOSE.values():
             if not stack or _CLOSE[tokens[stack[-1]]] != token:
-                raise ValueError(f"Unbalanced delimiter {token}")
+                raise _TokenError(f"Unbalanced delimiter {token}", index)
             pairs[stack.pop()] = index
     if stack:
-        raise ValueError("Unclosed delimiter")
+        raise _TokenError("Unclosed delimiter", stack[-1])
     return pairs
 
 
@@ -98,7 +108,24 @@ def _literal(token: str) -> str | None:
     return None
 
 
-def _adapter(text: str) -> set[str]:
+def case_check_ids(text: str) -> dict[int, set[str]]:
+    """Bind a Playwright test's source line to its literal qaStep IDs for baseline diagnostics."""
+    offsets = []
+    tokens = _lex(text, offsets=offsets)
+    pairs = _pairs(tokens)
+    cases = {}
+    for i, token in enumerate(tokens[:-1]):
+        if token != "test" or tokens[i + 1] != "(":
+            continue
+        ids = set()
+        for j in range(i + 2, pairs[i + 1]):
+            if tokens[j:j + 3] == ["qaStep", "(", "["]:
+                ids.update(_literal(word) for word in tokens[j + 3:pairs[j + 2]:2])
+        cases.setdefault(text.count("\n", 0, offsets[i]) + 1, set()).update(ids)
+    return cases
+
+
+def _adapter(text: str, declared_web: set[str] | None = None) -> set[str]:
     newlines: set[int] = set()
     tokens = _lex(text, newlines)
     pairs = _pairs(tokens)
@@ -152,6 +179,8 @@ def _adapter(text: str) -> set[str]:
             if not typed:
                 raise ValueError(f"AcceptanceApp action {token} needs an explicit result type")
             actions.add(token)
+            if declared_web is not None and re.search(r"(?<!\w)@web\b", doc):
+                declared_web.add(token)
             boundary = False
         if token == "<":
             angle += 1
@@ -162,11 +191,12 @@ def _adapter(text: str) -> set[str]:
 
 
 def _test(text: str, path: str, checks: dict[str, dict], actions: set[str], api_actions: set[str],
-          web_actions: set[str]) -> set[str]:
-    tokens = _lex(text)
+          web_actions: set[str], declared_web: set[str], strict_steps: bool) -> set[str]:
+    offsets = []
+    tokens = _lex(text, offsets=offsets)
     pairs = _pairs(tokens)
     imported, covered, end_of_import = set(), set(), -1
-    web_until = -1
+    step_start, step_end, layer = -1, -1, None
     for i, word in enumerate(tokens):
         if i <= end_of_import:
             continue
@@ -194,10 +224,19 @@ def _test(text: str, path: str, checks: dict[str, dict], actions: set[str], api_
             end_of_import = close + 2
         elif word == "export" and look[:1] in (["*"], ["{"]):
             raise ValueError(f"{path}: re-exporting modules is outside the test contract")
-        elif word == "app":
+        elif word in {"app", "expect", "requireValue"}:
+            inside = step_start <= i < step_end
+            line = text.count("\n", 0, offsets[i]) + 1
+            if strict_steps and not inside:
+                raise ValueError(f"{path}:{line}: use {word} inside the corresponding qaStep callback, including setup")
+            if word != "app":
+                continue
             if "app" not in imported or look[:1] not in (["."], ["?."]) or len(look) < 2 or look[1] not in actions:
                 raise ValueError(f"{path}: undeclared app action {''.join([word, *look[:2]])}")
-            (api_actions if i > web_until else web_actions).add(look[1])
+            in_web = inside and layer == "web"
+            if look[1] in declared_web and not in_web:
+                raise ValueError(f"{path}:{line}: call @web action {look[1]} inside a web qaStep callback")
+            (web_actions if in_web else api_actions).add(look[1])
         elif word == "qaStep" and look[:1] == ["("]:
             arguments = _split(tokens, pairs, i + 2, pairs[i + 1])
             if ("qaStep" not in imported or len(arguments) != 4 or not all(arguments)
@@ -205,8 +244,10 @@ def _test(text: str, path: str, checks: dict[str, dict], actions: set[str], api_
                 raise ValueError(f"{path}: expected qaStep([literal check IDs], layer, title, fn)")
             ids = arguments[0][1:-1:2]
             layer = _literal(arguments[1][0])
-            if layer == "web":
-                web_until = pairs[i + 1]
+            if i < step_end:
+                raise ValueError(f"{path}: run each qaStep separately, outside another qaStep")
+            step_end = pairs[i + 1]
+            step_start = step_end - len(arguments[-1])
             if not ids or any(token != "," for token in arguments[0][2:-1:2]):
                 raise ValueError(f"{path}: qaStep needs a non-empty array of literal check IDs")
             for token in ids:
@@ -222,7 +263,7 @@ def _test(text: str, path: str, checks: dict[str, dict], actions: set[str], api_
 
 
 def check_tests(root: Path, checks: list[dict], *, extra_writes=(), check_scope: bool = True,
-                web: bool = False) -> set[str]:
+                web: bool = False, strict_steps: bool = False) -> set[str]:
     outputs = output_paths(checks)
     if check_scope and (root / ".git").is_dir():
         outside = {row[3:] for row in git._paths(git._status(root))} - outputs - set(extra_writes)
@@ -235,13 +276,17 @@ def check_tests(root: Path, checks: list[dict], *, extra_writes=(), check_scope:
     actual = {path.relative_to(root).as_posix() for path in folder.iterdir()}
     if expected != actual:
         raise ValueError(f"Expected one file per AC. Missing: {sorted(expected - actual)}. Extra: {sorted(actual - expected)}.")
-    actions = _adapter(_source(root, "adapter.d.ts"))
+    declared_web = set()
+    actions = _adapter(_source(root, "adapter.d.ts"), declared_web)
     by_id = {row["id"]: row for row in checks}
     covered, api_actions, web_actions = set(), set(), set()
     for path in sorted(expected):
-        covered.update(_test(_source(root, path), path, by_id, actions, api_actions, web_actions))
+        covered.update(_test(_source(root, path), path, by_id, actions, api_actions, web_actions, declared_web,
+                             strict_steps))
     if by_id.keys() - covered:
         raise ValueError("Missing qaStep coverage for " + ", ".join(sorted(by_id.keys() - covered)))
+    if strict_steps and (untagged := web_actions - api_actions - declared_web):
+        raise ValueError("adapter.d.ts: mark browser-only actions with @web: " + ", ".join(sorted(untagged)))
     return web_actions if web else api_actions
 
 
@@ -263,12 +308,16 @@ def parse_review_answer(mode: str, answer: str, arguments):
     return parser(answer, *arguments)
 
 
-def main(root: Path, argv=(), *, extra_writes=()) -> int:
+def main(root: Path, argv=(), *, extra_writes=(), strict_steps=False, modules=None) -> int:
     utf8_console()
     try:
         mode = argv[0] if argv else "tests"
         if mode == "tests" and len(argv) <= 1:
-            check_tests(root, json.loads(_source(root, "checks.json"))["checks"], extra_writes=extra_writes)
+            checks = json.loads(_source(root, "checks.json"))["checks"]
+            check_tests(root, checks, extra_writes=extra_writes, strict_steps=strict_steps)
+            if modules:
+                from .acceptance_runtime import typecheck_blind_tests
+                typecheck_blind_tests(root, checks, Path(modules))
         else:
             context = json.loads(_source(root, CHECK_INPUT))
             if context["mode"] != mode:
@@ -299,32 +348,57 @@ def check_adapter(root: Path, checks: list[dict], layer: str, *, full: bool = Fa
     """Check direct declarations and imports before running the temporary TypeScript project."""
     permitted = {"adapter/api.ts", "adapter/web.ts"} if full else {"adapter/api.ts"}
     required = check_tests(root, checks, extra_writes=permitted, web=layer == "web")
-    tokens = _lex(_source(root, f"adapter/{layer}.ts"))
-    pairs = _pairs(tokens)
+    path = f"adapter/{layer}.ts"
+    source = _source(root, path)
+    offsets: list[int] = []
+
+    def issue_at(index: int, message: str, *, within_token: int = 0) -> ValueError:
+        line = source.count("\n", 0, offsets[index] + within_token) + 1
+        return ValueError(f"{path}:{line}: {message}")
+
+    try:
+        tokens = _lex(source, offsets=offsets)
+        pairs = _pairs(tokens)
+    except _TokenError as exc:
+        raise issue_at(exc.index, str(exc)) from exc
     allowed_modules = {"../adapter-contract", "../transport"}
+    if layer == "web":
+        allowed_modules.add("../web-transport")
     for i, word in enumerate(tokens):
         look = tokens[i + 1:i + 3]
-        if word in {"expect", "assert", "qaStep", *QA_DENIED_NAMES} or (word == "test" and look[:1] == ["("]):
-            raise ValueError(f"Adapter may not use {word}")
+        member = i > 0 and tokens[i - 1] in {".", "?."}
+        test_call = word == "test" and not member and (look[:1] == ["("] or look == ["?.", "("])
+        if word in {"expect", "assert", "qaStep", *QA_DENIED_NAMES} or test_call:
+            raise issue_at(i, f"Adapter may not use {word}")
         if word == "import" or (word == "export" and look[:1] in (["*"], ["{"])):
             begin = i + (2 if look[:1] == ["type"] else 1)
             end = pairs.get(begin)
             if (word != "import" or tokens[begin:begin + 1] != ["{"] or end is None
                     or tokens[end + 1:end + 2] != ["from"] or end + 2 >= len(tokens)
                     or _literal(tokens[end + 2]) not in allowed_modules):
-                raise ValueError("Adapter imports must use the contract or transport, outside test files")
+                raise issue_at(i, "Adapter imports must use the contract or transport, outside test files")
+            if layer == "web" and _literal(tokens[end + 2]) != "../adapter-contract":
+                bindings = {binding[0] for binding in _split(tokens, pairs, begin + 1, end) if binding}
+                if unsupported := bindings - {"browserPage", "reseed"}:
+                    raise issue_at(i, "Only browserPage and reseed may be imported from the web transport; "
+                                   "unsupported: " + ", ".join(sorted(unsupported)))
         if word.startswith("`") and "${" in word:
-            if re.search(r"\b(?:expect|assert|qaStep|test|import)\b", word):
-                raise ValueError("Adapter may not execute test or import code in template expressions")
-    starts = [i + 3 for i in range(len(tokens) - 2) if tokens[i:i + 3] == ["export", "const", layer]]
-    if len(starts) != 1:
-        raise ValueError(f"Export one {layer} object with the implemented domain actions")
-    cursor, = starts
+            forbidden = next((match for match in _ADAPTER_TEMPLATE_TOKEN.finditer(word) if not match[0].startswith(".")), None)
+            if forbidden is not None:
+                raise issue_at(i, "Adapter may not execute test or import code in template expressions",
+                               within_token=forbidden.start())
+    declarations = [i for i in range(len(tokens) - 2) if tokens[i:i + 3] == ["export", "const", layer]]
+    if not declarations:
+        raise ValueError(f"{path}: Export one {layer} object with the implemented domain actions")
+    if len(declarations) > 1:
+        raise issue_at(declarations[1], f"Export one {layer} object with the implemented domain actions")
+    declaration, = declarations
+    cursor = declaration + 3
     while cursor < len(tokens) and tokens[cursor] not in {"=", ";"}:
         cursor += 1
     begin = cursor + 1
     if tokens[cursor:begin + 1] != ["=", "{"]:
-        raise ValueError(f"Export {layer} as an object literal")
+        raise issue_at(declaration, f"Export {layer} as an object literal")
     implemented = set()
     for member in _split(tokens, pairs, begin + 1, pairs[begin]):
         if member[:1] == ["async"]:
@@ -332,5 +406,6 @@ def check_adapter(root: Path, checks: list[dict], layer: str, *, full: bool = Fa
         if len(member) >= 2 and _IDENT.fullmatch(member[0]) and member[1] in {"(", ":"}:
             implemented.add(member[0])
     if required - implemented:
-        raise ValueError(f"Missing {'web' if layer == 'web' else 'API/data'} actions: " + ", ".join(sorted(required - implemented)))
+        label = "web" if layer == "web" else "API/data"
+        raise issue_at(declaration, f"Missing {label} actions: " + ", ".join(sorted(required - implemented)))
     return implemented

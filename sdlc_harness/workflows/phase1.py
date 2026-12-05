@@ -121,6 +121,7 @@ ALLOWED_REQUIREMENT_CLARIFICATION_ACTIONS = [
 ]
 ALLOWED_REQUIREMENT_DRAFTING_ACTIONS = ["continue_run", "get_status", "cancel_run"]
 ALLOWED_MARKDOWN_QUESTION_ACTIONS = ["answer_markdown_questions", "get_status", "cancel_run"]
+_MARKDOWN_REVIEW_LIMIT_SUMMARY = " Đã dùng hết lượt sửa và qua kiểm tra bằng máy. Xem phản hồi reviewer kèm checkpoint."
 INTERPRETATION_REPAIR_LIMIT = 2
 ALLOWED_REQUIREMENT_CLARIFICATION_CONTINUE_ACTIONS = [
     "clarify_more",
@@ -610,11 +611,13 @@ class PhaseOneWorkflow:
                     "pending_checkpoint": {
                         "checkpoint": "requirement_markdown_questions",
                         "questions": pending.questions,
+                        **({"review_limit_reached": pending.review_limit_reached} if pending.review_limit_reached else {}),
                     },
                     "allowed_next_actions": list(ALLOWED_MARKDOWN_QUESTION_ACTIONS),
                     "summary_for_user": (
                         f"Requirement có {len(pending.questions)} câu hỏi cần anh trả lời một lượt "
                         "(answer_markdown_questions); câu bỏ trống lấy phương án đề xuất."
+                        + (_MARKDOWN_REVIEW_LIMIT_SUMMARY if pending.review_limit_reached else "")
                     ),
                 }
             )
@@ -764,10 +767,12 @@ class PhaseOneWorkflow:
                         for key in ("uc_clauses", "acceptance_criteria", "implied_obligations", "questions", "decisions")
                     },
                     "open_questions": open_questions,
+                    **({"review_limit_reached": markdown.review_limit_reached} if markdown.review_limit_reached else {}),
                 },
                 "allowed_next_actions": ["approve_checkpoint", "get_status", "cancel_run"],
                 "summary_for_user": (
                     "Requirement (Markdown + trace) đã sẵn sàng để anh xem; duyệt thì Design Markdown (H-OC) bắt đầu."
+                    + (_MARKDOWN_REVIEW_LIMIT_SUMMARY if markdown.review_limit_reached else "")
                 ),
             }
         )

@@ -5,6 +5,9 @@ from __future__ import annotations
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -247,6 +250,36 @@ class PlanWiringTests(FlowCase):
             self._approve_planner_steps()
         self.assertEqual(calls, [("planner", "pinned-planner", "high", 0), ("planner", "pinned-planner", "high", 1)])
         self.assertEqual(self.store.read_state(RUN_ID)["phase_worker_config"], state["phase_worker_config"])
+
+    def test_pinned_codex_planner_self_checks_before_its_first_submission(self) -> None:
+        state = self.store.read_state(RUN_ID)
+        state["phase_worker_config"] = {**pin_phase_worker(self.settings), "worker": "codex"}
+        self.store.write_state(state)
+
+        def script(root, task, role, model):
+            command = re.search(r"`python -B (docs/sdlc-local/[^`]+\.py)`", task)
+            self.assertIsNotNone(command, task)
+            output = f"docs/sdlc-local/{flow.pp.PLANNER_OUTPUT_NAME}"
+            argv = [sys.executable, "-B", command[1]]
+            (root / output).write_text(MISSING_ONE, encoding="utf-8")
+            failed = subprocess.run(argv, cwd=root, capture_output=True, encoding="utf-8")
+            self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+            candidates = json.loads(self.store.artifact_path(RUN_ID, flow.CANDIDATES_ARTIFACT).read_bytes())
+            expected = flow.pp.planner_issues(flow.pp.parse_planner(MISSING_ONE), candidates,
+                                              flow.pp.requirement_items(REQUIREMENT))
+            self.assertEqual([line[2:] for line in failed.stdout.splitlines() if line.startswith("- ")], expected)
+            (root / output).write_text(GOOD, encoding="utf-8")
+            passed = subprocess.run(argv, cwd=root, capture_output=True, encoding="utf-8")
+            self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+            self.assertIn("OK", passed.stdout)
+            return output, [output]
+
+        with phase_worktree(FakeWorker.root), phase_runner(script) as calls:
+            response = CheckpointApprovalWorkflow(self.settings).approve_checkpoint(run_id=RUN_ID)
+        self.assertEqual(response["status"], "waiting_implementation_plan_review")
+        self.assertEqual(len(calls), 1)
+        record = json.loads(self.store.artifact_path(RUN_ID, flow.FLOW_RECORD).read_bytes())
+        self.assertEqual([attempt["issues"] for attempt in record["planner"]], [[]])
 
     def test_a_transport_failure_stays_resumable(self) -> None:
         with patch.object(FakeWorker, "turn", side_effect=HarnessError("llm_transport_failed", "down")):

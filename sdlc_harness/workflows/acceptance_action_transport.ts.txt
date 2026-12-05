@@ -1,0 +1,16 @@
+// Used only in the adapter author's disposable probe. Keep an independent snapshot before the adapter maps it.
+import * as real from "./harness";
+import { printable } from "./baseline-trace";
+export { printable };
+export { readData, reseed } from "./harness";
+
+export const http: object[] = [];
+
+export async function requestApi(...args: Parameters<typeof real.requestApi>) {
+  const [method, path] = args;
+  const call = { method, path: path.split(/[?#]/, 1)[0] };
+  http.push(call);
+  const response = await real.requestApi(...args);
+  Object.assign(call, {status: response.status, body: printable(response.body)});
+  return response;
+}

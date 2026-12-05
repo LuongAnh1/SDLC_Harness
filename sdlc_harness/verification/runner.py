@@ -21,7 +21,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from typing import Any
+from typing import Any, Callable
 
 from ..core.errors import HarnessError
 from ..events import emit_current
@@ -2118,6 +2118,7 @@ def _run_bounded(
     cwd: str,
     env: dict[str, str],
     timeout: int,
+    on_start: Callable[[int], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """``subprocess.run`` whose timeout also ends the command's descendants.
 
@@ -2140,6 +2141,8 @@ def _run_bounded(
         start_new_session=os.name != "nt",
     )
     try:
+        if on_start is not None:
+            on_start(process.pid)
         stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         _kill_process_tree(process)

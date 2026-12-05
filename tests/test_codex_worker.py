@@ -351,6 +351,29 @@ def test_touched_paths_are_audited_but_system_temp_is_exempt(worker, monkeypatch
 SHELL = '"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '
 
 
+@pytest.mark.parametrize(("last_command", "rule"), [
+    ("rtk git status --short", None),
+    ("docker ps", "container"),
+])
+def test_g15_decodes_quotes_in_powershell_review_logged_by_codex(last_command, rule):
+    # Adjacent quoted fragments match the command envelope emitted by Codex for a multiline review.
+    logged_argument = r"""'$reviewPath = '"'docs/sdlc-local/design-review-r1-g1.md'
+"'$review = Get-Content -LiteralPath $reviewPath -Encoding UTF8
+$requirementRows = @($review | Where-Object { $_ -match '"'"'^'"\\| AC-\\d+ \\|' })
+"'$actualACs = ($requirementRows | ForEach-Object { ($_ -split '"'\\|')[1].Trim() }) -join ','
+"'$expectedACs = '"'AC-1,AC-2,AC-3,AC-4,AC-5,AC-6,AC-7,AC-13'
+if ("'$review[0] -ne '"'## Group 1 (SC-1, SC-2, SC-3)' -or "'$actualACs -ne $expectedACs -or '"'Findings:' -notin "'$review) { throw '"'Invalid review format' }
+"'$definedIds = @($review | ForEach-Object { if ($_ -match '"'"'^'"\\d+\\. \\*\\*(G1-\\d+)') { "'$Matches[1] } })
+$verdictIds = @([regex]::Matches(($requirementRows -join [Environment]::NewLine), '"'G1-\\d+') | ForEach-Object Value | Sort-Object -Unique)
+if (Compare-Object "'$definedIds $verdictIds) { throw '"'Finding references do not match finding definitions' }
+"'$sourcePaths = [regex]::Matches(($review -join [Environment]::NewLine), '"'\\x60((?:apps|packages)/["'^:'"\\x60]+)(?::\\d+)?\\x60') | ForEach-Object { "'$_.Groups[1].Value } | Sort-Object -Unique
+$badPaths = @($sourcePaths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+if ($badPaths.Count) { throw "Invalid source paths: $badPaths" }
+'"'{0} AC rows, {1} findings, {2} repository source paths verified' -f "'$requirementRows.Count, $definedIds.Count, $sourcePaths.Count
+""" + last_command + "'"
+    assert codex.forbidden_command(SHELL + logged_argument) == rule
+
+
 @pytest.mark.parametrize("command", [  # commands the r4 agents really ran (2026-11-28), plus a path restore
     SHELL + '"rtk git status --short; rtk git diff --stat; rtk proxy git diff --check"',
     "Get-Content 'docs/sdlc-local/design.md' | Select-Object -First 40",

@@ -12,6 +12,7 @@ from sdlc_harness.agents.developer.hoc_packets import (
     ScopeVerdict,
     TurnEnd,
     classify_outside_files,
+    parse_existing_check_review,
     parse_out_of_scope,
     parse_product_fixes,
     parse_scope_review,
@@ -224,13 +225,36 @@ def test_test_first_code_packet_keeps_locked_tests_and_routes_disputes(plan):
     assert "Test-first step T" not in packet
 
 
-def test_slice_scope_limits_design_files_to_its_units(plan):
+def test_slice_scope_and_packet_assign_each_test_file_once(plan):
     group = plan["groups"][0]
     group["slices"] = [group["units"][:1], group["units"][1:]]
-    scope = write_scope(plan, ["G-1#1"], barrels=())
-    assert "packages/db/src/slugfy.ts" in scope
-    assert "packages/db/src/article/articleCreatePrisma.ts" not in scope
-    assert set(group["tests"] + group["new_tests"]) <= scope
+    first_new, = group["new_tests"]
+    shared, second_existing = group["tests"]
+    next(item for item in plan["tests"] if item["path"] == shared)["units"].append(group["units"][0])
+    legacy = "src/legacy.test.ts"
+    group["tests"].append(legacy)
+    plan["tests"].append({"path": legacy, "task": "G-1"})
+    plan["test_intents"].append({"task": "G-1", "path": legacy, "level": "unit",
+                                 "proves": ["AC-1"], "intent": "Legacy test without an anchor"})
+    agent = next(row for row in plan["schedule"]["mode_b"]["agents"] if "G-1" in row["groups"])
+    agent["turns"] = [["G-1#1"], ["G-1#2"]]
+    first = write_scope(plan, ["G-1#1"], barrels=())
+    second = write_scope(plan, ["G-1#2"], barrels=())
+    assert "packages/db/src/slugfy.ts" in first
+    assert "packages/db/src/article/articleCreatePrisma.ts" not in first
+    assert first_new in first and first_new not in second
+    later_tests = {shared, second_existing, legacy}
+    assert later_tests <= second and not later_tests & first
+    assert first | second == write_scope(plan, ["G-1"], barrels=())
+
+    def shown(task):
+        packet = turn_packet(plan, [task], mode="b", role=agent["agent_id"], barrels=(),
+                             new_design_files=(), typecheck=["tsc"], unit=["vitest", "run"])
+        return packet.split("## Test intents", 1)[1].split("## Allowed commands", 1)[0]
+
+    first_intents, second_intents = shown("G-1#1"), shown("G-1#2")
+    assert first_new in first_intents and not any(path in first_intents for path in later_tests)
+    assert first_new not in second_intents and all(path in second_intents for path in later_tests)
 
 
 @pytest.mark.parametrize(("fix", "details"), [
@@ -479,6 +503,25 @@ def test_parse_scope_review_requires_one_verdict_per_file():
 def test_parse_scope_review_rejects_invalid_verdicts_or_files(rows):
     with pytest.raises(ValueError):
         parse_scope_review(_REVIEW + rows, {"src/one.ts", "src/two.ts"})
+
+
+@pytest.mark.parametrize(("verdict", "ref", "allowed"), [
+    ("preserved", "none", True),
+    ("justified", "DD-8", True),
+    ("justified", "AC-1.2", False),  # approved but absent from the writer's statement
+    ("justified", "R-999", False),  # cited by the writer but absent from the approved artifacts
+    ("justified", "none", False),
+])
+def test_existing_check_review_requires_a_valid_cited_id_for_a_justified_change(verdict, ref, allowed):
+    path = "src/one.test.ts"
+    answer = ("| File | Verdict | Approved ID | Evidence |\n| --- | --- | --- | --- |\n"
+              f"| {path} | {verdict} | {ref} | Concrete evidence from the test. |")
+    args = {"reasons": {path: "DD-8 and R-999 change this expectation."}, "known_ids": {"DD-8", "AC-1.2"}}
+    if allowed:
+        assert parse_existing_check_review(answer, {path}, **args)[path]["verdict"] == verdict
+    else:
+        with pytest.raises(ValueError, match="needs approved IDs"):
+            parse_existing_check_review(answer, {path}, **args)
 
 
 def test_parse_done_and_blocked_with_new_repo_path():

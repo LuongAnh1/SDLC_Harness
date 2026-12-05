@@ -3,25 +3,32 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
-import ctypes
 from hashlib import sha256
+from itertools import count
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from time import monotonic
 
 from ..agents.developer import hoc_merge_queue as git
 from ..core.config import Settings
 from ..core.errors import HarnessError
+from ..events import event_scope, update_current_state
 from ..llm.codex import CodexWorker
 from ..llm.g15 import names_path
 from ..storage import RuntimeActionLock, RuntimeStore
 from ..storage.runtime import utc_now_iso
 from .acceptance_checks import AC_ID, append_only, parse_check_draft
-from .acceptance_runtime import API_FILE, API_ORIGIN, BASELINE_ROOT, baseline_session, classify_report
+from .acceptance_repair_check import REPORT_DIR, SCRIPT as REPAIR_CHECK, repair_tool
+from .acceptance_tester_report import observations, validate_claims
+from .acceptance_runtime import (
+    API_FILE, API_ORIGIN, BASELINE_ROOT, baseline_session, classify_report, collect_baseline_facts, complete_report, process_alive,
+    typecheck_blind_tests,
+)
 from .acceptance_self_check import CHECK_INPUT, check_api_adapter, check_tests, output_paths, parse_review_answer, review_command
 
 _FILES = ("requirement.md", "checks.md", "checks.json", "addendum.md")
@@ -29,11 +36,28 @@ _WRITABLE = frozenset({"checks.md", "addendum.md"})
 _SELF_CHECK = "self_check.py"
 _DESIGN = "approved-design.md"
 _ADAPTER_CHECK, _PROBE = "adapter_check.py", "adapter_probe.py"
+_ACTION_PROBE = "adapter_action.py"
 _EVIDENCE = "baseline-evidence.json"
+_FACTS = "baseline-facts.json"
 _LOCAL = ("journal.jsonl", "status.json", "lane.log", _SELF_CHECK, _DESIGN, _ADAPTER_CHECK, _PROBE, _EVIDENCE,
-          CHECK_INPUT, "review-checks.json", "review-evidence.json", "review_check.py")
+          _FACTS, CHECK_INPUT, REPAIR_CHECK, _ACTION_PROBE, "review-checks.json", "review-evidence.json", "review_check.py")
 _COMMITS = ("Acceptance step 0: approved AC checks", "Acceptance step 1: tests from checks",
             "Acceptance step 2: API adapter")
+_TIMING_STEP_RULE = (
+    "For a [timing] check, run the concurrent actions inside one qaStep callback, for example with Promise.all. "
+    "Await that qaStep before starting the next one. Never run multiple qaStep calls in parallel. "
+)
+_STEP_INPUT_RULE = (
+    "When a successful API response is itself required by the check, assert its documented success status before "
+    "inspecting the payload. For setup-only actions guard the required value so the blocked check stays observable. "
+    "Put all app calls (including setup), assertions and prerequisite guards inside the literal qaStep callback "
+    "for their layer. Mark every browser action with @web in its adapter.d.ts doc comment. "
+    "Use independent setup where possible. A failed or skipped qaStep returns undefined, including all baseline web "
+    "steps. Never make an API/data check depend on web. When a dependency is unavoidable, inside the dependent "
+    "callback use requireValue(previous?.field, 'AC-n.k: required field') from './harness'. It returns the "
+    "non-null value or records the missing prerequisite and lets later callbacks run. Never fabricate a fallback, "
+    "silently skip the check, or use a non-null assertion to disguise an absent prerequisite. "
+)
 
 
 def lane_root(store: RuntimeStore, run_id: str) -> Path:
@@ -57,7 +81,7 @@ def _input_path(store: RuntimeStore, run_id: str, ref: str) -> Path:
     return path
 
 
-def pin_lane(settings: Settings, store: RuntimeStore, run_id: str, approved: dict) -> dict:
+def pin_lane(settings: Settings, store: RuntimeStore, run_id: str, approved: dict, *, base_sha: str | None = None) -> dict:
     return {
         "target": 3,
         "model": settings.acceptance_codex_model,
@@ -66,6 +90,7 @@ def pin_lane(settings: Settings, store: RuntimeStore, run_id: str, approved: dic
         "reviewer_effort": settings.acceptance_reviewer_effort,
         "turn_timeout": settings.acceptance_turn_timeout,
         "independence_paths": [str(settings.target_repo_path), str(settings.target_worktree_root)],
+        **({"baseline_facts_commit": base_sha} if base_sha else {}),
         "inputs": {key: {"ref": approved[key], "sha256": sha256(_input_path(store, run_id, approved[key]).read_bytes()).hexdigest()}
                    for key in ("requirement_markdown", "requirement_trace")},
     }
@@ -89,33 +114,6 @@ def spawn_lane(store: RuntimeStore, run_id: str) -> int:
             cwd=store.repo_root, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **detach,
         )
     return process.pid
-
-
-def process_alive(pid: int | None) -> bool:
-    if type(pid) is not int or pid <= 0:
-        return False
-    if os.name == "nt":
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.OpenProcess.restype = ctypes.c_void_p
-        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return ctypes.get_last_error() == 5  # Access denied is not evidence of exit.
-        try:
-            code = ctypes.c_ulong()
-            return not kernel.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)) or code.value == 259
-        finally:
-            kernel.CloseHandle(ctypes.c_void_p(handle))
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    stat = Path(f"/proc/{pid}/stat")
-    try:
-        return stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except (OSError, IndexError):
-        return True
 
 
 def pin_design_input(store: RuntimeStore, state: dict, approval_commit: str) -> None:
@@ -152,7 +150,9 @@ def _visible(rows: list[dict]) -> list[dict]:
     """The rows the lane still uses: an owner restart of step n sets every earlier row of step n or later aside
     (owner 2026-12-03, r5); nothing is deleted."""
     restarts = [row for row in rows if row["type"] == "StepRestarted"]
-    return [row for row in rows if not any(row["version"] < restart["version"] and row.get("step", -1) >= restart["step"]
+    discarded = {version for row in rows if row["type"] == "BaselineRestarted" for version in row["set_aside"]}
+    return [row for row in rows if row["version"] not in discarded
+            and not any(row["version"] < restart["version"] and row.get("step", -1) >= restart["step"]
                                            for restart in restarts)]
 
 
@@ -161,8 +161,20 @@ def _latest(rows: list[dict], kind: str, **fields) -> dict | None:
                  and all(row.get(key) == value for key, value in fields.items())), None)
 
 
+def _baseline_adapter_repair(row: dict | None) -> bool:
+    if not row:
+        return False
+    if "source" in row:
+        return row["source"] == "baseline"
+    # Older journals stored the baseline status on execution errors and a verdict on honesty findings.
+    return bool(row["findings"]) and all("verdict" not in f and
+                                         (f.get("status") in {"error", "outside_error"} or "problem" in f)
+                                         for f in row["findings"])
+
+
 def _active_block(rows: list[dict]) -> dict | None:
-    blocked, resumed = _latest(rows, "LaneBlocked"), _latest(rows, "LaneResumed")
+    blocked = _latest(rows, "LaneBlocked")
+    resumed = next((row for row in reversed(rows) if row["type"] in {"LaneResumed", "BaselineRestarted"}), None)
     return blocked if blocked and (not resumed or blocked["version"] > resumed["version"]) else None
 
 
@@ -197,12 +209,19 @@ def lane_visibility(store: RuntimeStore, state: dict, *, checkpoint: bool = Fals
                 **progress,
                 "checks_ref": store.relative(_lane_file(root, "checks.md")) if draft else None,
                 "addendum": draft["decisions"] if draft else [],
+                "accepted_check_findings": (_latest(rows, "AcceptedWithFindings", step=0) or {}).get("findings", []),
                 "accepted_test_findings": (_latest(rows, "AcceptedWithFindings", step=1) or {}).get("findings", []),
             }
         return result
     except (OSError, ValueError, KeyError) as exc:
         return {"acceptance_lane": lane_state("blocked", last_error={"error_code": "acceptance_storage_invalid",
                                                                      "message": str(exc)})}
+
+
+def pending_checkpoint_view(store: RuntimeStore, state: dict, checkpoint: object) -> object:
+    if isinstance(checkpoint, dict) and checkpoint.get("type") == "design_approval":
+        return {**checkpoint, **lane_visibility(store, state, checkpoint=True)}
+    return checkpoint
 
 
 def design_addendum(store: RuntimeStore, run_id: str) -> str:
@@ -216,9 +235,15 @@ def design_addendum(store: RuntimeStore, run_id: str) -> str:
 
 
 def run_lane(settings: Settings, *, run_id: str, resume: bool = False, reason: str | None = None,
-             restart_step: int | None = None) -> dict:
+             restart_step: int | None = None, restart_baseline: bool = False) -> dict:
     reason = (reason or "").strip()
-    if restart_step is not None:
+    if type(restart_baseline) is not bool:
+        raise HarnessError("acceptance_restart_not_applicable", "restart_baseline must be boolean.", run_id=run_id)
+    if restart_baseline:
+        if resume or restart_step is not None or not reason:
+            raise HarnessError("acceptance_restart_reason_required",
+                               "Use --restart-baseline with a reason and without other recovery options.", run_id=run_id)
+    elif restart_step is not None:
         if resume or not reason:
             raise HarnessError("acceptance_restart_reason_required",
                                "Use --restart-step with a non-empty --reason and without --resume.", run_id=run_id)
@@ -230,9 +255,14 @@ def run_lane(settings: Settings, *, run_id: str, resume: bool = False, reason: s
     pins = state.get("acceptance_lane_config")
     if not pins or not state.get("acceptance_lane"):
         raise HarnessError("acceptance_lane_disabled", "Acceptance was not enabled at Requirement approval.", run_id=run_id)
-    with RuntimeActionLock(store.runtime_root / "locks" / f"acceptance-{run_id}.lock", run_id=run_id,
-                           error_code="acceptance_lane_locked"):
+    with (
+        event_scope(runtime_root=store.runtime_root, command="acceptance-lane", run_id=run_id),
+        RuntimeActionLock(store.runtime_root / "locks" / f"acceptance-{run_id}.lock", run_id=run_id,
+                          error_code="acceptance_lane_locked"),
+    ):
         lane = _Lane(settings, store, run_id, pins)
+        if restart_baseline:
+            return {"ok": True, "run_id": run_id, "acceptance_lane": lane.run(baseline_reason=reason)}
         if restart_step is not None:
             return {"ok": True, "run_id": run_id, "acceptance_lane": lane.run(restart=(restart_step, reason))}
         return {"ok": True, "run_id": run_id, "acceptance_lane": lane.run(resume_reason=reason)}
@@ -259,6 +289,7 @@ class _Lane:
     def _set_status(self, status: str, **fields) -> dict:
         progress = lane_state(status, step=self.step, **fields)
         self.store._write_json(_lane_file(self.root, "status.json"), progress)
+        update_current_state(phase="acceptance_lane", status=status)
         return progress
 
     def _load(self) -> None:
@@ -275,29 +306,128 @@ class _Lane:
         self.rows.append(row)
 
     def _restart(self, step: int, reason: str) -> None:
-        """Owner action (2026-12-03, r5): run step 2 again from scratch. Its rows are set aside, the adapter draft and
-        the adapter/reviewer Codex sessions move to audit/, steps 0-1 and their locked tests stay."""
-        if step != 2:
-            raise HarnessError("acceptance_restart_step_unsupported", "Only step 2 (the API adapter) can be restarted.",
+        """Archive the unfinished draft and sessions before restarting the requested step."""
+        if step not in (0, 1, 2):
+            raise HarnessError("acceptance_restart_step_unsupported", "Only acceptance steps 0, 1 and 2 can restart.",
                                run_id=self.run_id)
-        if not _latest(self.rows, "StepFinished", step=1) or _latest(self.rows, "StepFinished", step=2):
-            raise HarnessError("acceptance_restart_not_applicable",
-                               "Step 2 can be restarted only after step 1 and before step 2 finished.", run_id=self.run_id)
+        if step == 0:
+            blocked = _active_block(self.rows)
+            if (not blocked or blocked["step"] != 0 or _latest(self.rows, "StepFinished", step=0)
+                    or ((self.root / ".git").is_dir() and self._head())):
+                raise HarnessError("acceptance_restart_not_applicable", "Only an uncommitted blocked step 0 can restart.",
+                                   run_id=self.run_id)
+            files = ("checks.md", "checks.json", "addendum.md")
+            author_session = "codex_acceptance_session_v1.json"
+        else:
+            if not _latest(self.rows, "StepFinished", step=1) or _latest(self.rows, "StepFinished", step=2):
+                raise HarnessError("acceptance_restart_not_applicable",
+                                   "Step 2 can be restarted only after step 1 and before step 2 finished.", run_id=self.run_id)
+            files = (API_FILE, _EVIDENCE)
+            author_session = "codex_acceptance_adapter_session_v1.json"
+        sessions = [author_session, "codex_acceptance_reviewer_session_v1.json"]
         stamp = utc_now_iso().replace(":", "").replace("-", "").replace(".", "")
-        audit = self.store.run_dir(self.run_id) / "audit" / f"acceptance_step2_restart_{stamp}"
-        moves = [(_lane_file(self.root, name), audit / "lane" / name) for name in (API_FILE, _EVIDENCE)]
+        if step == 1:
+            old = _latest(self.rows, "StepFinished", step=1)["sha"]
+            base = _latest(self.rows, "StepFinished", step=0)["sha"]
+            blocked = _active_block(self.rows)
+            branch = f"acceptance-step1-restart-{len(self.journal) + 1}"
+            switched = self._head() == base and git._git(self.root, "branch", "--show-current").stdout.decode().strip() == branch
+            dirty = git._paths(git._git(self.root, "status", "--porcelain", "-z", "-uall").stdout)
+            if (not blocked or blocked["step"] != 2 or (self._head() != old and not switched)
+                    or dirty - {f"?? {API_FILE}"} or git._git(self.root, "rev-parse", f"{old}^").stdout.decode().strip() != base):
+                raise HarnessError("acceptance_restart_not_applicable", "Restart tests only from a blocked step 2 "
+                                   "with the locked step 1 snapshot intact.", run_id=self.run_id)
+            files = (API_FILE, _EVIDENCE, _DESIGN, _ADAPTER_CHECK, _PROBE, _ACTION_PROBE, _FACTS, CHECK_INPUT)
+            sessions.append("codex_acceptance_session_v1.json")
+            # A fresh branch keeps the old test commit reachable. A retry after an interruption reuses this audit.
+            stamp = str(len(self.journal) + 1)
+            if not switched:
+                git._git(self.root, "switch", "-c", branch, base)
+        audit = self.store.run_dir(self.run_id) / "audit" / f"acceptance_step{step}_restart_{stamp}"
+        moves = [(_lane_file(self.root, name), audit / "lane" / name) for name in files]
         moves += [(self.store.artifact_path(self.run_id, name), audit / "artifacts" / name)
-                  for name in ("codex_acceptance_adapter_session_v1.json", "codex_acceptance_reviewer_session_v1.json")]
+                  for name in sessions]
         moved = []
         for source, target in moves:
             if source.is_file():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(source, target)
                 moved.append(self.store.relative(target))
+            elif target.is_file():
+                moved.append(self.store.relative(target))
         self.step = step
         self._append("StepRestarted", reason=reason, audit_ref=self.store.relative(audit), moved=moved,
                      set_aside=[row["version"] for row in self.rows if row.get("step", -1) >= step])
         self.rows = _visible(self.journal)
+
+    def _restart_baseline(self, reason: str) -> None:
+        blocked = _active_block(self.rows)
+        status_path = _lane_file(self.root, "status.json")
+        progress = json.loads(status_path.read_bytes()) if status_path.is_file() else {}
+        stopped = (progress.get("step") == 2 and progress.get("status") == "running"
+                   and type(progress.get("pid")) is int and progress["pid"] > 0 and not process_alive(progress["pid"]))
+        parent = _latest(self.rows, "StepFinished", step=1)
+        adapter = _latest(self.rows, "AcceptanceAdapterChecked")
+        if (not ((blocked and blocked["step"] == 2) or stopped) or not parent or not adapter
+                or _latest(self.rows, "StepFinished", step=2) or _latest(self.rows, "AcceptanceLocked")):
+            raise HarnessError("acceptance_restart_not_applicable",
+                               "Baseline restart requires a blocked or interrupted step 2 and a checked adapter.",
+                               run_id=self.run_id)
+        gate = next((r for r in self.rows if r["version"] > adapter["version"] and r.get("step") == 2
+                     and r.get("revision") == adapter["revision"] and
+                     (r["type"] in {"AcceptedWithFindings", "AcceptanceAdapterReviewSkipped"} or
+                      (r["type"] == "AcceptanceAdapterReviewed" and not r["findings"]))), None)
+        # A completed control also proves the gate ran (some legacy final revisions had no findings to record).
+        gate = gate or _latest(self.rows, "AcceptanceBaseline", revision=adapter["revision"])
+        if not gate or self._head() != parent["sha"] or sha256(self._read(API_FILE)).hexdigest() != adapter["sha256"]:
+            raise HarnessError("acceptance_restart_not_applicable", "The accepted adapter or step 1 HEAD is unavailable.",
+                               run_id=self.run_id)
+        files = _latest(self.rows, "DraftChecked", step=1)["files"]
+        if set(files) != output_paths(_latest(self.rows, "DraftChecked", step=0)["checks"]):
+            raise ValueError("Invalid step 1 test snapshot")
+        self._check_restart_tree(parent["sha"], files, adapter["sha256"])
+        folder = self.store.run_dir(self.run_id) / "audit"
+        folder.mkdir(exist_ok=True)
+        audit = Path(tempfile.mkdtemp(prefix="acceptance_baseline_restart_", dir=folder))
+        for name in [*files, _EVIDENCE]:
+            path = _lane_file(self.root, name)
+            if path.is_file():
+                destination = audit / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(path.read_bytes())
+        self.step = 2
+        self._append("BaselineRestarted", reason=reason, revision=adapter["revision"], adapter_sha256=adapter["sha256"],
+                     parent=parent["sha"], audit_ref=self.store.relative(audit),
+                     set_aside=[r["version"] for r in self.rows if r.get("step") == 2 and
+                                r["version"] > adapter["version"] and r["type"] not in
+                                {"AcceptanceAdapterReviewed", "AcceptanceAdapterReviewSkipped", "AcceptedWithFindings"}])
+        self.rows = _visible(self.journal)
+
+    def _check_restart_tree(self, parent, files, adapter_hash):
+        if self._head() != parent or sha256(self._read(API_FILE)).hexdigest() != adapter_hash:
+            raise ValueError("Baseline restart inputs changed")
+        dirty = git._paths(git._status(self.root))
+        allowed = {f" M {name}" for name in files} | {f" D {name}" for name in files} | {f"?? {API_FILE}"}
+        if dirty - allowed or sha256(self._read("adapter.d.ts")).hexdigest() != files["adapter.d.ts"]:
+            raise ValueError("Unexpected changes in the acceptance worktree or index")
+        for name, digest in files.items():
+            if sha256(git._git(self.root, "show", f"{parent}:{name}").stdout).hexdigest() != digest:
+                raise ValueError(f"The locked step 1 snapshot differs for {name}")
+
+    def _restore_baseline_inputs(self, marker, files):
+        self._check_restart_tree(marker["parent"], files, marker["adapter_sha256"])
+        audit = self.store.repo_root / marker["audit_ref"]
+        for name, digest in files.items():
+            path = _lane_file(self.root, name)
+            saved = audit / name
+            current = path.read_bytes() if path.exists() else None
+            if current is not None and sha256(current).hexdigest() == digest:
+                continue
+            if current != (saved.read_bytes() if saved.exists() else None):
+                raise ValueError(f"{name} changed since it was archived")
+        git._git(self.root, "restore", "--worktree", f"--source={marker['parent']}", "--", *sorted(files))
+        _lane_file(self.root, _EVIDENCE).unlink(missing_ok=True)
+        self._append("BaselineInputsRestored", restart_version=marker["version"])
 
     def _read(self, name: str, default: bytes | None = None) -> bytes:
         path = _lane_file(self.root, name)
@@ -313,6 +443,7 @@ class _Lane:
         return data
 
     def _initialize(self) -> None:
+        _lane_file(self.root, REPAIR_CHECK).unlink(missing_ok=True)
         if type(self.target) is not int or self.target < 0:
             raise ValueError("Unsupported acceptance lane target")
         repo = self.root / ".git"
@@ -344,12 +475,14 @@ class _Lane:
         _lane_file(self.root, "addendum.md").touch(exist_ok=True)
         self._stage_self_check()
 
-    def _stage_self_check(self, *, extra_writes=()):
+    def _stage_self_check(self, *, extra_writes=(), strict_steps=False):
         source = str(Path(__file__).resolve().parents[2])
+        modules = self.root.parent / "acceptance-tools/node_modules"
         _lane_file(self.root, _SELF_CHECK).write_text(
             f"from pathlib import Path\nimport sys\nsys.path.insert(0, {source!r})\n"
             "from sdlc_harness.workflows.acceptance_self_check import main\n"
-            f"raise SystemExit(main(Path(__file__).resolve().parent, sys.argv[1:], extra_writes={tuple(extra_writes)!r}))\n",
+            f"raise SystemExit(main(Path(__file__).resolve().parent, sys.argv[1:], extra_writes={tuple(extra_writes)!r}, "
+            f"strict_steps={strict_steps!r}, modules={str(modules) if modules.is_dir() and strict_steps else None!r}))\n",
             encoding="utf-8",
         )
 
@@ -486,16 +619,28 @@ class _Lane:
         return self._draft(revision, findings, prompt, "checks", validate)
 
     def _draft_tests(self, revision: int, findings: list[dict]) -> dict:
+        facts_context = (
+            f"Read {_FACTS} for setup context: old database tables and keys, seed accounts and declared routes. "
+            "Use it to identify existing entities and fixtures. Missing baseline facts may belong to the new feature. "
+            "Take assertions and expected outcomes from the approved checks. "
+        ) if self.pins.get("baseline_facts_commit") else ""
         prompt = (
             "# Acceptance step 1\n"
-            "Use the approved checks.md and addendum.md as your complete inputs. Stay in this acceptance repo. "
+            "Use the approved checks.md and addendum.md for expected behavior. Stay in this acceptance repo. "
+            "Work from the staged inputs only. Do not inspect prior branches, Git history, journal or run artifacts. "
+            f"{facts_context}"
             "Write adapter.d.ts and exactly one tests/<ac-n>.acc.ts (lowercase name) per AC. "
             "Export the AcceptanceApp interface with only the domain actions the tests need, and export "
             "declare const app: AcceptanceApp. Document each action with a meaningful /** doc comment */ and an explicit "
             "result type. A result is what an observer sees, never a verdict: an API action returns the HTTP status "
             "and the response fields the checks talk about (for example { httpStatus: number; article?: Article; "
-            "errors?: Record<string, string[]> }); a page action returns the visible text, the controls with their "
-            "enabled state and the listed items. No result field answers a check for the test (not isHidden, not "
+            "errors?: Record<string, string[]> }). Use separate result types for web actions: visible text, "
+            "controls and their enabled state, displayed list entries and the current URL. Give actor-dependent "
+            "actions an explicit user or visitor input when needed. Web results must not contain HTTP responses, "
+            "database fields or values the page does not show. When a check compares a private draft address "
+            "with a public address after publishing, capture the visible addresses before and after as distinct "
+            "observations. Do not reuse a field whose meaning changes from draft ID to public slug or infer a "
+            "hidden draft ID from the public URL. No result field answers a check for the test (not isHidden, not "
             "clearlyUnpublished): the test decides. "
             # r5 P19: a required `state` made the adapter fill it in on the old code, where the API has no such field.
             "Declare every observed field optional (field?: T) except httpStatus: the old code and a broken product "
@@ -503,10 +648,10 @@ class _Lane:
             "is present before a later step uses it (expect(result.article).toBeDefined()), so a missing feature "
             "fails as an assertion. To load the demo data again call reseed() from './harness'. "
             "Keep routes, request formats and UI selectors out of the interface. "
-            "In tests, use only named imports test, expect, qaStep, uniqueName and reseed from './harness' "
+            "In tests, use only named imports test, expect, qaStep, requireValue, uniqueName and reseed from './harness' "
             "and app from './adapter'. The Harness provides './harness' when it runs the tests; its whole API is: "
             "test and expect from @playwright/test; qaStep<T>(ids: string[], layer: \"api\" | \"data\" | \"web\", "
-            "title: string, fn: () => T | Promise<T>): Promise<T>; uniqueName(prefix: string): string (prefix plus a "
+            "title: string, fn: () => T | Promise<T>): Promise<T | undefined>; uniqueName(prefix: string): string (prefix plus a "
             "random suffix); reseed(): Promise<void> (loads the seed again). Do not look for it elsewhere. "
             "Call app actions by name using app.action(...). "
             "Cover every check with qaStep([literal check IDs], literal layer, title, fn) in its own AC file and layer. "
@@ -517,19 +662,24 @@ class _Lane:
             "second page) so an empty or unfiltered result fails; when the check leaves wording, layout or element "
             "open, accept any form it allows (match the meaning, not one phrase or one element); assert only the "
             "order, timing and precision the check states (two saves may share a timestamp). "
-            "For Allowed, accept exactly the listed outcomes and fail on any other. For [timing], start the actions "
-            "concurrently, for example with Promise.all; the runner will repeat them. "
+            "For Allowed, accept exactly the listed outcomes and fail on any other. "
+            f"{_STEP_INPUT_RULE}{_TIMING_STEP_RULE}The runner repeats [timing] checks. "
             "Run python self_check.py and fix the reported issues before answering DONE."
         )
 
         def validate():
-            check_tests(self.root, self.checks)
-            return {"files": {path: sha256(self._read(path)).hexdigest() for path in sorted(self.tests)}}
+            check_tests(self.root, self.checks, strict_steps=True)
+            modules = self.root.parent / "acceptance-tools/node_modules"
+            if modules.is_dir():
+                typecheck_blind_tests(self.root, self.checks, modules)
+            return {"strict_steps": True, "files": {path: sha256(self._read(path)).hexdigest() for path in sorted(self.tests)}}
 
         return self._draft(revision, findings, prompt, "tests", validate)
 
     def _draft(self, revision, findings, prompt, noun, validate):
         earlier = next((row for row in reversed(self.rows) if row["type"] in {"DraftChecked", "DraftInvalid"}), None)
+        if self.step == 1 and earlier and earlier["step"] == 0 and _latest(self.rows, "StepRestarted", step=1):
+            earlier = None  # The author starts a fresh blind session, including when step 0 used the same role.
         invalid = _latest(self.rows, "DraftInvalid", step=self.step, revision=revision)
         if findings:
             prompt += f"\n\n## Revise the {noun}\nFix the reviewer findings:\n" + json.dumps(findings, ensure_ascii=False)
@@ -575,14 +725,36 @@ class _Lane:
             raise ValueError("The checked acceptance tests changed")
 
     def _review_tests(self, revision: int, draft: dict) -> list[dict]:
+        facts_context = (
+            f"Use {_FACTS} for setup context only. Judge expected behavior against the approved checks. "
+            if self.pins.get("baseline_facts_commit") else ""
+        )
         prompt = ("## Review again\nReview the revised tests from scratch.\n\n" if revision else "") + (
-            "Read checks.md, addendum.md, adapter.d.ts and the tests in read-only mode. Judge every check, including "
-            "coverage of every Allowed outcome and concurrency for [timing]. Check that the adapter contains only "
-            "domain declarations. Return | Check | Verdict | Problem | with one row per check and verdict tested, "
+            "Read checks.md, addendum.md, adapter.d.ts and the tests in read-only mode. "
+            f"{facts_context}{_STEP_INPUT_RULE}Judge every check, including coverage of every Allowed outcome. "
+            f"Verify this timing rule in the tests: {_TIMING_STEP_RULE}Check that the adapter contains only "
+            "domain declarations. For web checks, expect distinct web result types with only UI observations, "
+            "including separate private draft and public addresses when relevant. Mark assertions that require "
+            "an API response, hidden data or a control the check expects to be absent as over_specified for web. "
+            "Return | Check | Verdict | Problem | with one row per check and verdict tested, "
             "weak, over_specified or missing. Explain every finding. Mark raw product text, HTTP status codes, "
             "specific UI elements or other details as over_specified when the check leaves them open."
         )
         return self._review_table("tests-review", prompt, {row["id"] for row in self.checks})
+
+    def _stage_baseline_facts(self) -> None:
+        base_sha = self.pins.get("baseline_facts_commit")
+        if not base_sha:  # Runs pinned before P22 keep their original inputs.
+            return
+        prepared = _latest(self.rows, "BaselineFactsPrepared", step=1)
+        if prepared:
+            if prepared["base_sha"] != base_sha or sha256(self._read(_FACTS, b"")).hexdigest() != prepared["sha256"]:
+                raise ValueError("The prepared baseline facts changed")
+            return
+        state = self.store.read_state(self.run_id)
+        facts = collect_baseline_facts(self.settings, self.store, self.run_id, state, base_sha)
+        self.store._write_json(_lane_file(self.root, _FACTS), facts)
+        self._append("BaselineFactsPrepared", base_sha=base_sha, sha256=sha256(self._read(_FACTS)).hexdigest())
 
     def _finish(self, parent: str, paths) -> None:
         commit = _COMMITS[self.step]
@@ -609,22 +781,18 @@ class _Lane:
         for revision in range(limit + 1):
             draft = _latest(self.rows, "DraftChecked", step=self.step, revision=revision) or draft_step(revision, findings)
             review = _latest(self.rows, "Reviewed", step=self.step, revision=revision)
-            # Owner 2026-12-03 (r5 P10), as Design: the second test revision gets mechanical checks only; the earlier
-            # weak/over_specified findings are recorded, not blocking; SA triage routes an over-specified red to `test`.
-            final_tests = self.step == 1 and revision >= 2
+            # Apply the mechanical-only limit to a fresh revision, including when an older review is replayed on resume.
+            final_revision = revision >= 2 and review is None
             if review:
                 findings = review["findings"]
-            elif final_tests:
-                verify(draft)
-            else:
+            elif not final_revision:
                 verify(draft)
                 findings = review_step(revision, draft)
                 self._append("Reviewed", revision=revision, findings=findings)
-            if findings and final_tests:
-                self._append("AcceptedWithFindings", revision=revision, findings=findings, not_rereviewed=not review)
-                findings = []
-            if not findings:
+            if not findings or final_revision:
                 verify(draft)
+                if findings and not _latest(self.rows, "AcceptedWithFindings", step=self.step, revision=revision):
+                    self._append("AcceptedWithFindings", revision=revision, findings=findings, not_rereviewed=True)
                 self._finish(parent, paths)
                 return
         raise ValueError("Acceptance review still has findings after two revisions")
@@ -637,6 +805,7 @@ class _Lane:
         _lane_file(self.root, _DESIGN).write_bytes(approved)
         source = str(Path(__file__).resolve().parents[2])
         for name, entry, argument in ((_ADAPTER_CHECK, "adapter_self_check", "Path(__file__).resolve().parent"),
+                                      (_ACTION_PROBE, "adapter_action", "Path(__file__).resolve().parent, sys.argv[1:]"),
                                       (_PROBE, "probe", "sys.argv[1:]")):
             _lane_file(self.root, name).write_text(
                 f"from pathlib import Path\nimport sys\nsys.path.insert(0, {source!r})\n"
@@ -662,6 +831,9 @@ class _Lane:
             "response into an empty success. Each action sends the request approved-design.md names for it; never "
             "read the database first to pick another route. "
             "You may probe only the baseline using python adapter_probe.py METHOD /path [JSON body] [Authorization]. "
+            "Use python adapter_action.py ACTION - with a JSON array of positional arguments on stdin to run your "
+            "actual API/data action on this turn's disposable baseline. Compare its HTTP responses with the returned "
+            "value or exception. A 404 on the old code may be expected. Test changed mappings this way. "
             f"You may read the old source at {baseline.root} (the repository before this feature) read-only, to learn "
             "existing tables, columns, authentication and response shapes; never write there. New behavior follows "
             "approved-design.md. "
@@ -676,7 +848,9 @@ class _Lane:
             with ExitStack() as stack:
                 env = {BASELINE_ROOT: str(baseline.root), API_ORIGIN: ""}
                 try:
-                    env[API_ORIGIN], _, _ = stack.enter_context(baseline.application())
+                    services, _ = stack.enter_context(baseline.control_environment())
+                    env.update(services)
+                    env[API_ORIGIN] = services["SDLC_QA_API_URL"]
                 except (OSError, ValueError, HarnessError, subprocess.TimeoutExpired) as exc:
                     correction += f"\n\nThe baseline probe is unavailable: {exc}"
                 reply, bad = self._turn(
@@ -711,23 +885,81 @@ class _Lane:
         )
         return self._review_table("adapter-honesty", prompt, draft["actions"])
 
-    def _revise_weak_tests(self, feedback) -> dict:
+    def _revise_tests(self, feedback, baseline) -> dict:
         prompt = (
-            "Revise only the tests to strengthen the reviewer-identified weak checks. Read checks.md, addendum.md "
+            "Revise only the tests to fix the listed test setup/coverage issues or strengthen weak checks. "
+            f"{_STEP_INPUT_RULE}Read checks.md, addendum.md "
             "and adapter.d.ts. Keep that interface and all approved outcomes unchanged. Run python self_check.py "
             "before answering DONE.\n" + json.dumps(feedback, ensure_ascii=False)
         )
         paths = self.tests - {"adapter.d.ts"}
         prior = _latest(self.rows, "DraftChecked", step=1)
-        reply, bad = self._turn("acceptance", prompt, writable=paths)
+        strict = prior.get("strict_steps", False)
+        self._stage_self_check(extra_writes=self.outputs, strict_steps=strict)
+        control = _latest(self.rows, "AcceptanceBaseline")
+        diagnosis = _latest(self.rows, "AcceptanceBaselineDiagnosed", control_version=control["version"])
+        outcomes = (diagnosis or control)["outcomes"]
+        repairing_error = any((outcome := outcomes.get(row["check"], {})).get("repair_owner") in {"test", "diagnosis"}
+                              or any(issue.get("repair_owner") == "test" for issue in outcome.get("outside_errors", []))
+                              for row in feedback)
+        tester_report = None
+        with ExitStack() as stack:
+            env = None
+            if repairing_error:
+                allowed = {row["id"] for row in self.checks if row["layer"] in {"api", "data"}}
+                adapter = _latest(self.rows, "AcceptanceAdapterChecked")
+                env = stack.enter_context(repair_tool(_lane_file(self.root, REPAIR_CHECK), baseline, allowed,
+                                                      adapter["sha256"], prior["files"]["adapter.d.ts"],
+                                                      assigned={r["check"] for r in feedback}))
+                prompt += ("\nBefore editing, run python repair_check.py --all once on the current tests to reproduce "
+                           "every listed check in one run. Use each result and its step or prerequisite to decide "
+                           "whether a test correction is warranted. Keep the test and report the check ID and missing "
+                           "prerequisite when the required behavior is absent on the old code. "
+                           "Run python repair_check.py AC-n.k for any approved API/data check, including checks "
+                           "outside the findings, or python repair_check.py --all for the entire old-code control. "
+                           "A single check runs its AC file; --all runs all files together on a fresh database and "
+                           "reports each API/data result. The old-code control skips web steps. "
+                           "Use its step and line to distinguish setup errors from an assertion measuring the approved "
+                           "behavior. An old-code assertion failure is expected when that behavior is missing. "
+                           "Do not replace a missing prerequisite with a failing setup assertion to make a check red. "
+                           "After your final edits rerun --all. Use python repair_check.py --evidence for the compact "
+                           "list of observed setup actions and associated check IDs. Before DONE, submit the checks "
+                           "you personally verified are blocked only by missing OLD product behavior: pipe a JSON "
+                           "array into python repair_check.py --report -. Each group is an object with checks (an "
+                           "explicit array of reported check IDs), evidence (the ID printed by the tool), field "
+                           "(the dot path needed from that action's normalized return), and reason (what was invoked, "
+                           "why it was correct, what was missing and why the dependent check cannot run). Group checks "
+                           "only when the same evidence, field and reason apply. Confirm the arguments and field from "
+                           "the test and adapter.d.ts; a status code alone is insufficient. Leave uncertain cases "
+                           "out. If no cases qualify submit []. A partial report lists unresolved execution errors. "
+                           "Address those errors in this turn, rerun --all after edits and submit --report again. "
+                           "For a matcher on an undefined API payload, check the actual response and assert the "
+                           "required success status before inspecting its fields. Answer DONE only when --report "
+                           "confirms no unresolved execution errors; otherwise identify the remaining blockers.")
+            reply, bad = self._turn("acceptance", prompt, writable=paths, env=env)
+            if repairing_error:
+                submitted = Path(env[REPORT_DIR]) / "tester-report.json"
+                if submitted.is_file():
+                    tester_report = json.loads(submitted.read_bytes())
         if bad or reply.session_id != prior["session_id"]:
             raise ValueError("The single test revision exceeded scope or changed its session")
-        check_tests(self.root, self.checks, extra_writes=self.outputs)
+        check_tests(self.root, self.checks, extra_writes=self.outputs, strict_steps=strict)
+        modules = self.root.parent / "acceptance-tools/node_modules"
+        if strict and modules.is_dir():
+            typecheck_blind_tests(self.root, self.checks, modules)
         snapshot = {"files": {path: sha256(self._read(path)).hexdigest() for path in self.tests}}
-        findings = self._review_tests(1, snapshot)
-        if findings:
+        # Execution findings carry a check and a problem. A semantic repair carries the reviewer's too_weak verdict.
+        runtime_repair = bool(feedback) and all("verdict" not in row for row in feedback)
+        if runtime_repair:
+            baseline.typecheck(self.root, self.checks)
+        elif self._review_tests(1, snapshot):
             raise ValueError("The single acceptance test revision has unresolved reviewer findings")
-        self._append("AcceptanceTestsRevised", **snapshot)
+        if tester_report and (tester_report["files"] != snapshot["files"] or tester_report["adapter"] != adapter["sha256"]
+                              or set(tester_report["claims"]) - {r["check"] for r in feedback}):
+            raise ValueError("Tester report does not match the final tests, assigned checks or adapter")
+        self._append("AcceptanceTestsRevised", reviewed=not runtime_repair, **snapshot,
+                     **({"tester_report": tester_report} if tester_report else {}))
+        self._stage_self_check(extra_writes=self.outputs)
         return self.rows[-1]
 
     def _red_control(self, baseline, revision, test_version):
@@ -765,6 +997,39 @@ class _Lane:
                 evidence[ref] = json.loads(path.read_bytes())
         self.store._write_json(_lane_file(self.root, _EVIDENCE), {"outcomes": outcomes, "evidence": evidence})
 
+    def _apply_tester_report(self, control, tests, adapter):
+        cached = _latest(self.rows, "AcceptanceBaselineDiagnosed", control_version=control["version"])
+        if cached:
+            return {**control, "outcomes": cached["outcomes"]}
+        report = tests.get("tester_report", {})
+        if not report.get("claims") or report.get("adapter") != adapter["sha256"] or report["files"] != tests["files"]:
+            return control
+        outcomes = dict(control["outcomes"])
+        packets = {}
+        for check, claim in report["claims"].items():
+            row = outcomes[check]
+            if row["status"] != "error" or row.get("repair_owner") != "diagnosis" or row.get("outside_errors"):
+                continue
+            ref = row["evidence_ref"]
+            if ref not in packets:
+                path = (self.store.repo_root / ref).resolve()
+                if not path.is_relative_to(self.store.run_dir(self.run_id) / "artifacts"):
+                    raise ValueError("Invalid official baseline evidence path")
+                raw = json.loads(path.read_bytes())["report"]
+                packets[ref] = observations(raw) if complete_report(raw) else None
+            if packets[ref] is None:
+                continue
+            try:
+                verified = validate_claims([{**claim, "checks": [check]}], packets[ref], {check})[check]
+            except ValueError:
+                continue  # The official run did not reproduce the tester's evidence.
+            if verified["guards"] == claim["guards"]:
+                outcomes[check] = {**row, "status": "blocked_on_baseline", "tester_finding": verified}
+                outcomes[check].pop("repair_owner")
+        self._append("AcceptanceBaselineDiagnosed", control_version=control["version"], outcomes=outcomes,
+                     source="tester", test_version=tests["version"])
+        return {**control, "outcomes": outcomes}
+
     def _passing_findings(self, control):
         prior = _latest(self.rows, "AcceptancePassingReviewed", control_version=control["version"])
         if prior:
@@ -800,6 +1065,9 @@ class _Lane:
     def _run_adapter(self, state, parent):
         self.outputs = {API_FILE}
         self._stage_adapter_inputs(state)
+        restart = _latest(self.rows, "BaselineRestarted")
+        if restart and not _latest(self.rows, "BaselineInputsRestored", restart_version=restart["version"]):
+            self._restore_baseline_inputs(restart, _latest(self.rows, "DraftChecked", step=1)["files"])
         if locked := _latest(self.rows, "AcceptanceLocked"):
             adapter = _latest(self.rows, "AcceptanceAdapterChecked")
             if sha256(self._read(API_FILE)).hexdigest() != locked["adapter_sha256"]:
@@ -812,22 +1080,27 @@ class _Lane:
             # the test writer still may not.
             self.baseline_path = baseline.root
             self.baseline_root = self._normalized(str(baseline.root))
-            prior = next((row for row in reversed(self.rows) if row["type"] == "AcceptanceAdapterChecked"
-                          and row["version"] < self.resume_version), None)
-            limit = (prior["revision"] if prior else 0) + 2
+            first = restart["revision"] if restart else 0
             feedback = []
-            for revision in range(limit + 1):
+            baseline_repairs = 0
+            for revision in count(first):
+                checked = _latest(self.rows, "AcceptanceAdapterChecked", revision=revision)
+                from_baseline = revision > first and _baseline_adapter_repair(
+                    _latest(self.rows, "AcceptanceAdapterRepair", revision=revision - 1))
+                if from_baseline:
+                    baseline_repairs += 1
+                    # Replay checked revisions from legacy journals. A normal resume cannot grant a new repair.
+                    if baseline_repairs > 2 and not checked:
+                        raise ValueError("Acceptance adapter still has control errors after two baseline repairs")
                 if repair := _latest(self.rows, "AcceptanceAdapterRepair", revision=revision):
                     feedback = self._still_errors(repair["findings"])
                     continue
                 revised = _latest(self.rows, "AcceptanceTestsRevised")
                 tests = revised or _latest(self.rows, "DraftChecked", step=1)
                 if not revised and (started := _latest(self.rows, "AcceptanceTestRevisionStarted")):
-                    tests = revised = self._revise_weak_tests(started["findings"])
+                    tests = revised = self._revise_tests(started["findings"], baseline)
                 self._verify_tests(tests)
-                adapter = _latest(self.rows, "AcceptanceAdapterChecked", revision=revision) or self._draft_adapter(
-                    baseline, revision, feedback,
-                )
+                adapter = checked or self._draft_adapter(baseline, revision, feedback)
                 # A newer checked draft owns the mutable file; earlier decisions still replay from the journal.
                 latest = _latest(self.rows, "AcceptanceAdapterChecked")
                 if latest["revision"] == revision and sha256(self._read(API_FILE)).hexdigest() != adapter["sha256"]:
@@ -836,8 +1109,14 @@ class _Lane:
                 # Owner 2026-12-03 (r5), as Design: the second adapter revision gets the mechanical checks and the red
                 # control only; the earlier honesty findings are recorded for the owner, not blocking.
                 final = revision >= 2
-                if review:
+                if restart and revision == first:
+                    feedback = []  # This adapter passed the gate before the owner restarted its baseline.
+                elif review:
                     feedback = review["findings"]
+                elif from_baseline:
+                    if not _latest(self.rows, "AcceptanceAdapterReviewSkipped", revision=revision):
+                        self._append("AcceptanceAdapterReviewSkipped", revision=revision, reason="baseline_repair")
+                    feedback = []
                 elif not final:
                     feedback = self._review_adapter(adapter)
                     self._append("AcceptanceAdapterReviewed", revision=revision, findings=feedback)
@@ -850,7 +1129,7 @@ class _Lane:
                     self._append("AcceptedWithFindings", revision=revision, findings=feedback, not_rereviewed=False)
                     feedback = []
                 if feedback:
-                    self._append("AcceptanceAdapterRepair", revision=revision, findings=feedback)
+                    self._append("AcceptanceAdapterRepair", revision=revision, findings=feedback, source="review")
                     continue
                 while True:
                     test_version = tests["version"]
@@ -864,10 +1143,39 @@ class _Lane:
                             raise ValueError("Cannot replay an older adapter revision without its error evidence")
                         break
                     control = self._red_control(baseline, revision, test_version)
+                    control = self._apply_tester_report(control, tests, adapter)
                     feedback = [{"check": check, **row} for check, row in control["outcomes"].items()
                                 if row["status"] == "error"]
+                    feedback.extend({"check": check, "status": "outside_error", **issue, "evidence_ref": row["evidence_ref"]}
+                                    for check, row in control["outcomes"].items() for issue in row.get("outside_errors", []))
                     if feedback:
                         self._stage_baseline_evidence(control["outcomes"])
+                        adapter_errors = [row for row in feedback if row.get("repair_owner") == "adapter"]
+                        if adapter_errors:
+                            feedback = adapter_errors
+                            for row in feedback:
+                                row["problem"] = "Fix the adapter error using its raw response in baseline-evidence.json."
+                            break
+                        test_errors = [row for row in feedback if row.get("repair_owner") in {"test", "diagnosis"}]
+                        if test_errors:
+                            if revised:
+                                raise ValueError("Baseline test/setup errors remain after the single test revision. "
+                                                 "See baseline-evidence.json.")
+                            # Give the blind author only their check IDs, source locations and prerequisite names.
+                            findings = []
+                            for row in test_errors:
+                                why = row.get("reason", "")
+                                locations = row.get("test_locations") or sorted(set(re.findall(r"\bac-\d+\.acc\.ts:\d+\b", why)))
+                                problem = ("Check was blocked: " + why[:200] if why.startswith("Error: Missing acceptance prerequisite:")
+                                           else "Check its setup and missing evidence at " + (", ".join(locations) or "its qaStep"))
+                                findings.append({"check": row["check"], "problem": problem})
+                            self._append("AcceptanceTestRevisionStarted", findings=findings)
+                            tests = revised = self._revise_tests(findings, baseline)
+                            continue
+                        uncertain = [r["check"] for r in feedback if r.get("repair_owner") == "inconclusive"]
+                        if uncertain:
+                            raise ValueError("Inconclusive baseline prerequisites: " + ", ".join(uncertain)
+                                             + ". See baseline-evidence.json.")
                         for row in feedback:
                             row["problem"] = "Baseline execution error. Read baseline-evidence.json."
                         break
@@ -879,21 +1187,22 @@ class _Lane:
                     if revised:
                         raise ValueError("Baseline check remains too_weak after the single test revision")
                     self._append("AcceptanceTestRevisionStarted", findings=weak)
-                    tests = revised = self._revise_weak_tests(weak)
+                    tests = revised = self._revise_tests(weak, baseline)
                     try:
                         check_api_adapter(self.root, self.checks)
                         baseline.typecheck(self.root, self.checks)
                     except (OSError, ValueError, HarnessError, git._GitError) as exc:
                         feedback = [{"problem": str(exc)}]
                         break
-                self._append("AcceptanceAdapterRepair", revision=revision, findings=feedback)
-            raise ValueError("Acceptance adapter still has findings or control errors after two revisions")
+                self._append("AcceptanceAdapterRepair", revision=revision, findings=feedback, source="baseline")
 
-    def run(self, *, resume_reason: str = "", restart: tuple[int, str] | None = None) -> dict:
+    def run(self, *, resume_reason: str = "", restart: tuple[int, str] | None = None, baseline_reason: str = "") -> dict:
         self.root.mkdir(parents=True, exist_ok=True)
         self._load()
         if restart is not None:
             self._restart(*restart)
+        if baseline_reason:
+            self._restart_baseline(baseline_reason)
         step_zero = _latest(self.rows, "StepFinished", step=0)
         step_one = _latest(self.rows, "StepFinished", step=1)
         preparatory_target = min(self.target, 2)
@@ -934,6 +1243,8 @@ class _Lane:
                 resumed = _latest(self.rows, "LaneResumed", step=1)
                 self.resume_version = resumed["version"] if resumed else 0
                 self._set_status("running", pid=os.getpid())
+                self._stage_baseline_facts()
+                self._stage_self_check(strict_steps=True)
                 self._run_step(self._draft_tests, self._verify_tests, self._review_tests, step_zero["sha"], sorted(self.tests))
                 step_one = _latest(self.rows, "StepFinished", step=1)
             if self.target >= 2:

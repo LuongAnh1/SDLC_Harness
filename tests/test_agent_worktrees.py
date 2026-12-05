@@ -310,6 +310,25 @@ def test_gate_reports_failed_stage_and_rejects_unapproved_extras(tmp_path, monke
         make_merge_gate(store=store, run_id=RUN, verification_policy=policy, extra_stage_ids=("browser_e2e",))(tmp_path)
 
 
+@pytest.mark.parametrize("passed", [True, False])
+def test_typecheck_only_gate_keeps_the_compiler_log_without_running_unit(tmp_path, monkeypatch, passed):
+    store = RuntimeStore(repo_root=tmp_path, runtime_root=tmp_path / "runtime")
+    policy = build_verification_stage_policy_version(project=PROJECT, policy_version=BROWSER_STAGE_POLICY_VERSION)
+    write(tmp_path, "package.json", json.dumps({"scripts": {"typecheck": "fake"}}))
+
+    def run(argv, **options):
+        assert argv[2] == "typecheck"
+        return subprocess.CompletedProcess(argv, int(not passed), "compiler output", "")
+
+    monkeypatch.setattr(verification.shutil, "which", lambda tool, **options: f"fake-{tool}")
+    monkeypatch.setattr(verification, "_run_bounded", run)
+    result = make_merge_gate(store=store, run_id=RUN, verification_policy=policy, typecheck_only=True)(tmp_path)
+    assert result.ok is passed and result.stage == "typecheck"
+    assert ("compiler output" in result.summary) == (not passed)
+    log = json.loads((tmp_path / result.log_ref).read_bytes())
+    assert log["executed_stage_ids"] == ["typecheck"] and log["stage_results"][0]["stdout"] == "compiler output"
+
+
 def test_gate_lock_is_shared_by_different_gate_instances(tmp_path, monkeypatch):
     policy = build_verification_stage_policy(project=PROJECT)
     store = RuntimeStore(repo_root=tmp_path, runtime_root=tmp_path / "runtime")

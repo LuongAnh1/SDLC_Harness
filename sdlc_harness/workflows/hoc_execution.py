@@ -20,6 +20,7 @@ from ..storage import RuntimeActionLock
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..workspaces.agent_worktrees import AgentWorktrees, make_merge_gate
 from .acceptance_lane import lane_root
+from .acceptance_runtime import cleanup_staged_sources
 from .acceptance_stage import EVIDENCE_JSON as SA_JSON, EVIDENCE_MD as SA_MD
 from .hoc_e2e import integration_e2e_session
 from .hoc_qa_runtime import calibrate_browser, qa_group_session, qa_session
@@ -227,6 +228,8 @@ class HocExecutionWorkflow:
                 raise HarnessError("ux_rerun_unavailable", "UX rerun needs a mode B run with passing SQ and a "
                                    "final checkpoint or an interrupted SU.", run_id=run_id)
             h = worktrees.root(None)
+            if _uses_sa(state):
+                cleanup_staged_sources(h)
             marker = state.get("hoc_ux_rerun")
             if marker is None:
                 sq = self._sq_head(execution, run_id, acceptance=_uses_sa(state))
@@ -358,6 +361,8 @@ class HocExecutionWorkflow:
                 raise HarnessError("qa_rerun_unavailable", "The run has no finished or stopped SQ stage to rerun.",
                                    run_id=run_id)
             h = worktrees.root(None)
+            if sa:
+                cleanup_staged_sources(h)
             marker = state.get("hoc_qa_rerun")
             if not marker:
                 if not (record.get("execution_ready") or stopped_in_sq):

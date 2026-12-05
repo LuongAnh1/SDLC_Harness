@@ -6,8 +6,8 @@ inside arguments, strings or comments (r4 SQ 2026-11-29: `codegraph explore "...
 that read a URL out of JSON and `python -c "<read>"; npx playwright test <exact>` each stopped a whole run).
 
 How a command is read:
-- the Codex log line is a Windows command line (`"...powershell.exe" -Command "<code>"`, `\\"` is a quote); its
-  `-Command` argument is PowerShell code;
+- the Codex log line wraps PowerShell code in a `-Command` argument, using Windows quoting or adjacent shell-quoted
+  fragments;
 - the code splits into commands at `;`, `|`, `&&`, `||` and line breaks outside quotes; `$( )`, `( )` and `{ }`
   hold code that runs too and are read the same way; nested `powershell -Command`, `cmd /c`, `bash -c` likewise;
 - a command's program is its first word without `&`, `rtk` / `rtk proxy`, its path and its extension; `npx X`,
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+import shlex
 
 QA_CONFIG = "docs/sdlc-local/qa/playwright.qa.config.ts"
 
@@ -117,6 +118,7 @@ _WRAPPER = re.compile(
     r"""-Command\s+(?P<arg>.*?)\s*$""",
     re.IGNORECASE | re.DOTALL,
 )
+_SHELL_QUOTED_ARGUMENT = re.compile(r"""'[^']*'(?:"(?:[^"\\]|\\.)*"'[^']*')*""", re.DOTALL)
 
 
 def _unwrap(command: str) -> str:
@@ -127,6 +129,9 @@ def _unwrap(command: str) -> str:
         return command
     arg = wrapped["arg"]
     if len(arg) >= 2 and arg[0] == arg[-1] == "'":
+        # Codex can render one argument as alternating single- and double-quoted fragments.
+        if _SHELL_QUOTED_ARGUMENT.fullmatch(arg):
+            return shlex.split(arg)[0]
         return arg[1:-1]
     if arg.startswith('"'):
         return " ".join(_argv(arg))

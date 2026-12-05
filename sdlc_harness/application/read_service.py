@@ -18,6 +18,7 @@ from ..core.errors import HarnessError
 from ..events import DEFAULT_EVENT_LIMIT, EventStore
 from ..profiles import profile_status_metadata, public_allowed_actions, public_run_summary
 from ..storage.runtime import RuntimeStore, utc_now_iso
+from ..workflows.acceptance_lane import pending_checkpoint_view
 
 
 DEFAULT_RUN_LIMIT = 50
@@ -320,7 +321,7 @@ class ApplicationReadService:
 
     def _run_summary(self, state: dict[str, object]) -> dict[str, object]:
         run_id = str(state.get("run_id") or "")
-        checkpoint = state.get("pending_checkpoint")
+        checkpoint = pending_checkpoint_view(self.store, state, state.get("pending_checkpoint"))
         last_error = state.get("last_error")
         summary = {
             "run_id": run_id,

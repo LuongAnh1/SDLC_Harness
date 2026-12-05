@@ -71,6 +71,24 @@ def parse_turn_end(answer: str) -> TurnEnd:
     raise ValueError("Turn protocol error: expected DONE or BLOCKED: <repo-relative file> <why>")
 
 
+def _slice_tests(plan: Mapping[str, object], group: Mapping[str, object], number: int) -> dict[str, list[str]]:
+    """Assign each file to the last slice that implements a unit it tests."""
+    slices = group["slices"]
+    unit_slice = {unit: index for index, units in enumerate(slices, 1) for unit in units}
+    test_slice: dict[str, int] = {}
+    for test in plan.get("tests", ()):
+        path = clean_path(test["path"])
+        last = max((unit_slice.get(unit, 0) for unit in test.get("units") or ()), default=0)
+        test_slice[path] = max(test_slice.get(path, 0), last)
+    for intent in plan.get("test_intents", ()):
+        if intent["task"] == group["group_id"] and (anchor_slice := unit_slice.get(intent.get("anchor"))):
+            path = clean_path(intent["path"])
+            test_slice[path] = max(test_slice.get(path, 0), anchor_slice)
+    # An older plan may have a file but no unit reference. Run it once after the group has implemented its units.
+    return {key: [path for path in group[key] if (test_slice.get(clean_path(path)) or len(slices)) == number]
+            for key in ("tests", "new_tests")}
+
+
 def _tasks(plan: Mapping[str, object], tasks: Sequence[str]) -> list[Mapping[str, object]]:
     if not tasks:
         raise ValueError("A turn must name at least one Plan task")
@@ -85,11 +103,28 @@ def _tasks(plan: Mapping[str, object], tasks: Sequence[str]) -> list[Mapping[str
         if marker:
             if not re.fullmatch(r"[1-9][0-9]*", number) or int(number) > len(group["slices"]):
                 raise ValueError(f"Unknown Plan slice {task}")
-            units = group["slices"][int(number) - 1]
+            index = int(number)
+            units = group["slices"][index - 1]
             files = [path for unit in plan["units"] if unit["id"] in units for path in unit["files"]]
-            group = {**group, "units": units, "files": files}
+            group = {**group, "units": units, "files": files, **_slice_tests(plan, group, index)}
         selected.append(group)
     return selected
+
+
+def turn_test_intents(
+    plan: Mapping[str, object], tasks: Sequence[str], *, selected: Sequence[Mapping[str, object]] | None = None,
+) -> list[Mapping[str, object]]:
+    """Use the same Plan slices for intent delivery and the write scope."""
+    whole_tasks = set()
+    sliced_files = set()
+    for task, part in zip(tasks, _tasks(plan, tasks) if selected is None else selected):
+        parent, marker, _ = task.partition("#")
+        if marker:
+            sliced_files.update((parent, clean_path(path)) for key in ("tests", "new_tests") for path in part[key])
+        else:
+            whole_tasks.add(parent)
+    return [intent for intent in plan["test_intents"] if intent["task"] in whole_tasks
+            or (intent["task"], clean_path(intent["path"])) in sliced_files]
 
 
 def _task_files(task: Mapping[str, object]) -> set[str]:
@@ -189,7 +224,7 @@ def _path_table(lines: Sequence[str], header: tuple[str, ...]) -> dict[str, tupl
     return _unique_rows(_table_rows(lines, header), header[0])
 
 
-def parse_out_of_scope(answer: str) -> dict[str, str]:
+def parse_out_of_scope(answer: str, *, files: Collection[str] | None = None) -> dict[str, str]:
     """Read file reasons from the Out of scope section before the turn's status line."""
 
     parse_turn_end(answer)
@@ -199,7 +234,10 @@ def parse_out_of_scope(answer: str) -> dict[str, str]:
         raise ValueError("Expected one ## Out of scope section before the turn status")
     section = lines[headings[0] + 1:]
     end = next((i for i, line in enumerate(section) if re.match(r"#{1,6} ", line.strip())), len(section))
-    return {path: values[0] for path, values in _path_table(section[:end], ("File", "Why")).items()}
+    reasons = {path: values[0] for path, values in _path_table(section[:end], ("File", "Why")).items()}
+    if files is not None and reasons.keys() != set(files):
+        raise ValueError("Out of scope reasons do not match the actual changed files. List exactly: " + ", ".join(sorted(files)))
+    return reasons
 
 
 def parse_scope_review(answer: str, files: Collection[str]) -> dict[str, ScopeVerdict]:
@@ -214,6 +252,45 @@ def parse_scope_review(answer: str, files: Collection[str]) -> dict[str, ScopeVe
             raise ValueError(f"Invalid scope review verdict for {path!r}: {verdict!r}")
         result[path] = ScopeVerdict(verdict, reason)
     return result
+
+
+_EXISTING_CHECK_REVIEW = ("File", "Verdict", "Approved ID", "Evidence")
+
+
+def parse_existing_check_review(answer, files, *, reasons, known_ids):
+    rows = _path_table(_answer_lines(answer), _EXISTING_CHECK_REVIEW)
+    if rows.keys() != set(files):
+        raise ValueError("Existing check review must cover every requested file")
+    for path, (verdict, refs, _) in rows.items():
+        if verdict == "justified":
+            ids = {ref.strip().strip("`") for ref in refs.split(",")}
+            cited = set(re.findall(r"\b[A-Z]+-\d+(?:\.\d+)*\b", reasons.get(path, "")))
+            if not ids <= set(known_ids) & cited:
+                raise ValueError(f"Justified change to {path} needs approved IDs cited in Test disputes")
+        elif verdict not in {"preserved", "weakened"} or refs != "none":
+            raise ValueError(f"Invalid verdict or ID for existing check {path}")
+    return {path: dict(verdict=verdict, approved_ids=refs, evidence=evidence)
+            for path, (verdict, refs, evidence) in rows.items()}
+
+
+def reviewer_existing_checks_packet(files, *, reasons, diff):
+    return "\n".join([
+        "# reviewer-scope existing checks", "", "Read-only review. Do not change any file.",
+        "Read the approved Requirement and Design in `docs/sdlc-local/`. Review each changed pre-existing check "
+        "regardless of file ownership. Compare the old and new behavior, including removed cases, weaker expected "
+        "results, skipped execution and changes to setup that no longer exercise the same behavior.",
+        "Use `preserved` when the old checks still prove the same behavior, including equivalent replacements. "
+        "Use `justified` only when the writer's Test disputes explanation cites approved Requirement or Design IDs "
+        "that explicitly change every dropped or weakened expectation in the scenario it tested. A condition for "
+        "reruns does not change what holds on a fresh database. Use `weakened` otherwise when coverage is lost.",
+        "", "## Files and writer explanations", "",
+        *(f"- `{path}`: {reasons.get(path, 'No Test disputes row')}" for path in sorted(files)),
+        "", "## Diff", "", "```diff", diff.rstrip(), "```", "",
+        "Return only the table below with one row per file. Give concrete evidence from the old and new check and, "
+        "for `justified`, explain exactly what the cited text changes. Use comma-separated IDs for `justified` and "
+        "`none` for the other verdicts.",
+        "| " + " | ".join(_EXISTING_CHECK_REVIEW) + " |", "| --- | --- | --- | --- |", "",
+    ])
 
 
 def reasons_only_packet(files: Iterable[str]) -> str:
@@ -239,12 +316,16 @@ def reviewer_scope_packet(
     reasons: Mapping[str, str],
     diff: str,
     test_first_evidence: Mapping[str, Mapping[str, str]] | None = None,
+    repair_requests: Sequence[Mapping[str, str]] = (),
 ) -> str:
     """Render a read-only review request for scope extensions and locked test edits."""
 
     if not outside or outside.keys() != reasons.keys():
         raise ValueError("Scope review requires reasons for exactly the outside files")
-    if any(file.kind not in {"shared", "unowned", "test_first_locked"} for file in outside.values()):
+    kinds = {"shared", "unowned", "test_first_locked"}
+    if repair_requests:
+        kinds.add("parallel")
+    if any(file.kind not in kinds for file in outside.values()):
         raise ValueError("Only shared or unowned files and locked test disputes can be reviewed")
     evidence = test_first_evidence or {}
     if evidence.keys() != {path for path, file in outside.items() if file.kind == "test_first_locked"}:
@@ -258,6 +339,12 @@ def reviewer_scope_packet(
     for path, file in sorted(outside.items()):
         cells = (path, file.kind, ", ".join(file.tasks) or "none", reasons[path])
         lines.append("| " + " | ".join(cell.replace("|", r"\|").replace("\n", "<br>") for cell in cells) + " |")
+    if repair_requests:
+        lines += ["", "## S4 product repair", *_request_lines(repair_requests),
+                  "Review this diff for the routed failure and its impact on the owning tasks. "
+                  "Acceptance permits this edit for this turn only."]
+        lines.extend(f"- {path} is assigned to {', '.join(file.agents)}."
+                     for path, file in outside.items() if file.agents)
     if evidence:
         lines += ["", "## Test-first evidence", "", "| File | Expect | T log ref | Why |", "| --- | --- | --- | --- |"]
         for path, row in sorted(evidence.items()):
@@ -477,7 +564,7 @@ def parse_test_first(
 
 
 def parse_test_disputes(answer: str) -> dict[str, str]:
-    """Read the optional reasons for changing locked test files."""
+    """Read the optional reasons for changing existing or locked test files."""
     return {path: values[0] for path, values in _test_first_rows(answer, "## Test disputes", ("File", "Why")).items()}
 
 
@@ -524,7 +611,11 @@ def finding_tests_packet(findings, *, correction, locked, unit_dirs=()):
         "This commit may contain only browser specs under the e2e roots or unit test files.",
         "A reproduced test locks its relative imports through the run. Use a package import for product code "
         "the fix needs to edit.",
-        "The named test must fail on current H. Report a raw repo-relative spec path or path:line and level api or ui.",
+        "For a product defect, the named test must fail on current H for the reported reason. Report a raw "
+        "repo-relative spec path or path:line and level api or ui.",
+        "For a finding about missing coverage, keep and name the new test even when it passes on current H. "
+        "Add a `## Coverage additions` section with `| F-n | Evidence |` rows explaining the missing case the "
+        "test now proves. The Harness runs it and reviewer-final checks the test diff and result.",
         "For path:line, use the line where the test( call starts. Do not use an assertion or failure-report line. "
         "Omit :line to select every test in the file.",
         "If the finding cannot be tested, leave Test and Level blank and explain in Untestable reason.",
@@ -533,8 +624,7 @@ def finding_tests_packet(findings, *, correction, locked, unit_dirs=()):
     if unit_dirs:
         lines += [
             "For a unit row, create a new unit test file containing only that finding's test(s).",
-            "It must fail on current H for the finding's reason and nothing else. Report the file with level unit "
-            "and no :line.",
+            "Report the file with level unit and no :line. The same product defect and coverage rules apply.",
             "Unit test directories: " + ", ".join(sorted(unit_dirs)),
         ]
     else:
@@ -544,8 +634,10 @@ def finding_tests_packet(findings, *, correction, locked, unit_dirs=()):
     for item in findings:
         lines.append(_finding_line(item))
         if correction:
-            message = ("Your test passes on current H; it must reproduce this finding."
-                       if item["status"] == "passed" else "Your selector matched no test; correct the selector or spec.")
+            message = item.get("coverage_feedback") or (
+                "Your test passes on current H; reproduce the defect or show that this finding is missing coverage."
+                if item["status"] == "passed" else "Your selector matched no test; correct the selector or spec."
+            )
             lines.append(f"  - {item['test']} · {message}")
     lines += [
         "", "Return exactly one row per listed finding, then DONE after any other required sections.",
@@ -555,12 +647,15 @@ def finding_tests_packet(findings, *, correction, locked, unit_dirs=()):
     return "\n".join(lines)
 
 
-def parse_finding_tests(answer, ids, scope, roots, *, new_unit_paths=(), correction=False):
+def parse_finding_tests(answer, ids, scope, roots, *, new_unit_paths=(), changed_paths=(), correction=False):
     rows = _unique_rows(_optional_turn_table(
         answer, "## Finding tests", ("F-n", "Test", "Level", "Untestable reason"), allow_empty_cells=True,
     ), "F-n")
     if rows.keys() != set(ids):
         raise ValueError("## Finding tests must list each requested F-n exactly once")
+    coverage = _unique_rows(_optional_turn_table(answer, "## Coverage additions", ("F-n", "Evidence")), "F-n")
+    if coverage.keys() - rows.keys():
+        raise ValueError("## Coverage additions cites a finding outside this turn")
     selections = []
     unit_paths = set()
     for finding_id, (test, level, reason) in rows.items():
@@ -575,8 +670,11 @@ def parse_finding_tests(answer, ids, scope, roots, *, new_unit_paths=(), correct
                 raise ValueError(f"Invalid browser test for {finding_id}: {test!r}")
         elif not reason or level or correction:
             raise ValueError(f"Expected a test or an untestable reason for {finding_id}")
+        if finding_id in coverage and (not test or path not in changed_paths):
+            raise ValueError(f"Coverage addition for {finding_id} must name a test file changed in this turn")
         selections.append({"finding_id": finding_id, "test": test or None, "path": path or None,
-                           "line": int(line) if line else None, "level": level or None, "untestable_reason": reason or None})
+                           "line": int(line) if line else None, "level": level or None, "untestable_reason": reason or None,
+                           **({"coverage_evidence": coverage[finding_id][0]} if finding_id in coverage else {})})
     return selections
 
 
@@ -594,17 +692,54 @@ def is_unit_test(path: str, rules: Mapping[str, object]) -> bool:
     )
 
 
-def finding_recheck_packet(findings, fixes):
+_RECHECK_TABLE = (
+    "", "Return exactly one row per finding with Verdict ok or not_ok and evidence.",
+    "| F-n | Verdict | Evidence |", "| --- | --- | --- |", "",
+)
+
+
+def reviewer_base_recheck_packet(findings, *, before: str, head: str, diff_ref: str) -> str:
+    return "\n".join([
+        f"## Review again: base repair at H {head}", "", "Read-only review. Do not change any file.",
+        f"Read `{diff_ref}`, the complete base repair diff from {before} to {head}, and the approved Requirement and Design.",
+        "Check whether the repair addresses each finding below. Use this repair diff and the current files for evidence. "
+        "Do not report new findings or reuse your earlier findings table.",
+        "", *(_finding_line(item) for item in findings), *_RECHECK_TABLE,
+    ])
+
+
+def finding_recheck_packet(findings, fixes, *, rejections, coverage):
     lines = [
         "# reviewer-final recheck", "", "Read-only review. Do not change any file.",
-        "Check whether each fix implements the approved Requirement or Design. Read each listed git show diff.",
+        "Read the approved Requirement and Design in `docs/sdlc-local/` and the evidence listed for each finding.",
+        "Check every repair, rejection and coverage addition below. Return ok only when all evidence for that "
+        "finding supports resolving it. For not_ok, identify whose evidence is inadequate and what is missing.",
     ]
     for item in findings:
         finding_id = item["finding_id"]
         lines.append(_finding_line(item))
-        lines.extend(f"  - {fix['agent_id']} · {fix['sha']} · {fix['diff_ref']}" for fix in fixes[finding_id])
-    return "\n".join([*lines, "", "Return exactly one row per finding with Verdict ok or not_ok and evidence.",
-                       "| F-n | Verdict | Evidence |", "| --- | --- | --- |", ""])
+        lines.extend(f"  - Diff by {fix['agent_id']} · {fix['sha']} · {fix['diff_ref']}" for fix in fixes[finding_id])
+        lines.extend(f"  - Rejection by {row['agent_id']} ({', '.join(row['units'])}): {row['evidence']}"
+                     for row in rejections.get(finding_id, ()))
+        if rejections.get(finding_id):
+            lines.append("  - Check the rejection against the original finding, current code and any test evidence.")
+            if item.get("red_ref"):
+                lines.append(f"  - Harness-recorded failing test: {item['test']} ({item['red_ref']}).")
+            elif item.get("not_reproduced"):
+                lines.append(f"  - The selected test {item['test']} did not reproduce the finding on H.")
+            elif item.get("untestable_reason"):
+                lines.append(f"  - Integration reported this as untestable: {item['untestable_reason']}")
+        if finding_id in coverage:
+            row = coverage[finding_id]
+            if row.get("local_log_ref"):
+                lines.append(f"  - Read the selected test result in `{row['local_log_ref']}`.")
+            lines += [
+                f"  - Coverage addition {row['test']} passed on {row['head']} ({row['log_ref']}). "
+                f"Writer's evidence: {row['coverage_evidence']}",
+                "  - Confirm the finding was about missing or weak test coverage and the new assertions exercise "
+                "the exact missing scenario. A passing run alone is insufficient.",
+            ]
+    return "\n".join([*lines, *_RECHECK_TABLE])
 
 
 def parse_finding_recheck(answer, ids):
@@ -614,7 +749,11 @@ def parse_finding_recheck(answer, ids):
     return rows
 
 
-def _fix_lines(fix: Mapping[str, object]) -> list[str]:
+def _request_lines(requests):
+    return [f"- {item['unit']} · {item['failing_check']} · {item['evidence']}" for item in requests]
+
+
+def _fix_lines(fix: Mapping[str, object], *, s4_repair=False) -> list[str]:
     kind = fix["kind"]
     if kind == "scope_rejected":
         lines = [
@@ -631,7 +770,14 @@ def _fix_lines(fix: Mapping[str, object]) -> list[str]:
             lines.append("- Outside-scope files " + ", ".join(f"`{path}`" for path in fix["files"]))
         if fix.get("conflict_markers"):
             lines.append("- Resolve the remaining conflict markers in " + ", ".join(fix["conflict_markers"]) + ".")
-            lines.append("- Undo any other out-of-scope edit or return `BLOCKED: <file> <why>`.")
+            lines.append("- Explain any necessary out-of-scope resolution for review."
+                         if s4_repair else "- Undo any other out-of-scope edit or return `BLOCKED: <file> <why>`.")
+        elif s4_repair and fix.get("repair_scope_rejected"):
+            lines.append("- Use the reviewer's feedback above to revise the edit and its Out of scope reason, "
+                         "or restore the file and fix the defect within scope. A second refusal blocks this repair.")
+        elif s4_repair and any(cause["cause"] == "parallel" for cause in fix.get("causes", ())):
+            lines.append("- Files previously rejected as parallel can now be submitted for S4 scope review. "
+                         "Keep the necessary edits, explain each in Out of scope, and correct any other rejection.")
         else:
             lines.append("- Undo your changes to those files or return `BLOCKED: <file> <why>`.")
         return lines
@@ -642,11 +788,15 @@ def _fix_lines(fix: Mapping[str, object]) -> list[str]:
     elif fix.get("merged_latest", True):
         lines.append("- The Harness already merged the latest H into your branch.")
     if kind in {"own_gate_failed", "integration_gate_failed"}:
-        lines.append(f"- Gate log `{fix['log_ref']}`")
+        if fix.get("log_ref"):
+            lines.append(f"- Gate log `{fix['log_ref']}`")
         if fix.get("summary"):
             lines.append(f"- {fix['summary']}")
     if kind == "integration_gate_failed":
         lines.append("- Suspect commits " + (", ".join(fix["suspects"]) or "none"))
+        if proof := fix.get("preexisting_gate"):
+            lines.append(f"- G11 was already present on H `{proof['head']}` in {', '.join(proof['files'])}. "
+                         "This repair uses no fix attempt.")
     elif kind == "merge_conflict":
         lines.append("- Conflicting files " + ", ".join(f"`{path}`" for path in fix["files"]))
     elif kind == "reviewer":
@@ -681,7 +831,7 @@ def _fix_lines(fix: Mapping[str, object]) -> list[str]:
         lines.append(f"- Reviewer finding `{finding}`")
     elif kind == "integration":
         if fix.get("requests"):
-            lines += [f"- {item['unit']} · {item['failing_check']} · {item['evidence']}" for item in fix["requests"]]
+            lines += _request_lines(fix["requests"])
         else:
             lines.append(f"- Pipeline failed at `{fix['stage']}`. Read the log at `{fix['log_ref']}`.")
             if fix.get("failures"):
@@ -721,6 +871,7 @@ def turn_packet(
     protected_paths: Collection[str] = (),
     test_first_step: Mapping[str, object] | None = None,
     test_first_locked: Collection[str] = (),
+    repair_requests: Sequence[Mapping[str, str]] = (),
 ) -> str:
     """Render a normal, fix, or test-first turn.
 
@@ -762,8 +913,18 @@ def turn_packet(
         if plan["base"]["units"]:
             lines.append(f"Base units: {', '.join(plan['base']['units'])}.")
     if fix is not None:
-        lines += ["", "## Fix", "", *_fix_lines(fix)]
+        lines += ["", "## Fix", "", *_fix_lines(fix, s4_repair=bool(repair_requests))]
+        if repair_requests and not fix.get("requests"):
+            lines += ["", "## Routed failure", *_request_lines(repair_requests)]
     if role == "integration":
+        lines += [
+            "", "Keep the behavior checked by existing repository tests and smoke checks. A failing check for behavior "
+                "that still applies is a product defect. Keep its assertions and report it through `## Product fixes` "
+                "during regular integration or a pipeline repair, using `| Unit | Failing check | Evidence |` rows.",
+            "Before removing or weakening an existing check, give its path, the approved Requirement or Design ID, "
+            "and why that text changes the exact behavior and conditions asserted in a `## Test disputes` table "
+            "with columns `| File | Why |`. The reviewer checks the diff and these citations before commit.",
+        ]
         if integration_pass is not None:
             lines += ["", "Work on check files and non-UI intents." if integration_pass == 1 else "Work on UI intents."]
         if integration_facts:
@@ -775,7 +936,7 @@ def turn_packet(
                 "for this turn. Run the browser specs you write or change, as often as you need, with exactly:",
                 f"`{e2e_command}`",
                 "Any other browser-test command stops the run.",
-                "Use the command to verify that the selected finding tests reproduce the findings on current H."
+                "Use the command to run the selected finding tests on current H and check the expected outcome."
                 if expect_red else "Make every spec you changed pass before DONE; the Harness still runs its own checks.",
             ]
             if not expect_red:
@@ -796,8 +957,8 @@ def turn_packet(
     scope = write_scope(plan, tasks, barrels=barrels) | extended
     tests = {clean_path(path) for task in selected for path in task["tests"]}
     intents = [
-        intent for intent in plan["test_intents"] if intent["task"] in parents
-        and (integration_pass is None or (intent["level"] == "ui") == (integration_pass == 2))
+        intent for intent in turn_test_intents(plan, tasks, selected=selected)
+        if integration_pass is None or (intent["level"] == "ui") == (integration_pass == 2)
     ]
     if test_step:
         intents = test_first_step["intents"]
@@ -844,6 +1005,8 @@ def turn_packet(
             "", "If you need to edit outside the write scope, keep the changes and add a `## Out of scope` table "
             "with columns `| File | Why |` before the last line. List each outside file and its reason using plain paths.",
             "A reviewer decides before anything is committed. " + (
+                "For this S4 repair, explain necessary edits to other agents' files for review of this turn's diff."
+                if repair_requests else
                 "No agent has started yet: the gate runs typecheck and unit tests on the whole repository, so you may "
                 "edit a later task's file only as far as your base change breaks it (for example a type or a test "
                 "fixture), never to do that task's own work."

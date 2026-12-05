@@ -59,7 +59,7 @@ from .repo_discovery import (
     RepoDiscoveryWorkflow,
 )
 from ..core.coerce import dict_copies as _dict_items, dict_value as _dict_value
-from .acceptance_lane import lane_state, lane_visibility, pin_lane, spawn_lane
+from .acceptance_lane import lane_state, lane_visibility, pending_checkpoint_view, pin_lane, spawn_lane
 from .design_markdown_flow import DESIGN_FLOW_VERSION, TRACE_ARTIFACT as HOC_DESIGN_TRACE, run_markdown_design
 
 # H-OC (OpenCode) runs: these statuses mean the Markdown design flow may resume from its record.
@@ -1348,7 +1348,9 @@ class PhaseTwoWorkflow:
         )
         if self.settings.acceptance_lane:
             try:
-                state["acceptance_lane_config"] = pin_lane(self.settings, self.store, run_id, state["approved_artifacts"])
+                base_sha = _dict_value(state.get("profile_snapshot")).get("base_sha")
+                state["acceptance_lane_config"] = pin_lane(self.settings, self.store, run_id, state["approved_artifacts"],
+                                                           base_sha=base_sha)
                 state["acceptance_lane"] = lane_state("queued")
                 self.store.write_state(state)  # The child can start as soon as Popen returns.
                 state["acceptance_lane"] = lane_state("queued", pid=spawn_lane(self.store, run_id))
@@ -1449,9 +1451,8 @@ class PhaseTwoWorkflow:
                     },
                     "open_findings": result.open_findings,
                     "unreviewed_revision": unreviewed,
-                    **lane_visibility(self.store, state, checkpoint=True),
                 },
-                "allowed_next_actions": ["get_status", "cancel_run"],
+                "allowed_next_actions": ["approve_checkpoint", "get_status", "cancel_run"],
                 "summary_for_user": summary,
             }
         )
@@ -1485,7 +1486,7 @@ class PhaseTwoWorkflow:
             "current_phase": state.get("current_phase"),
             "status": state.get("status"),
             "latest_artifacts": state.get("latest_artifacts", {}),
-            "pending_checkpoint": state.get("pending_checkpoint"),
+            "pending_checkpoint": pending_checkpoint_view(self.store, state, state.get("pending_checkpoint")),
             "allowed_next_actions": state.get("allowed_next_actions", []),
             "last_sync": state.get("last_sync"),
             "last_error": state.get("last_error"),

@@ -30,7 +30,7 @@ from ..core.errors import HarnessError
 from ..events import emit_current
 from ..llm.codex import CodexMcp, CodexTurn
 from ..profiles import VerificationStagePolicy, get_project_profile
-from ..repo_context.plan_facts import package_of
+from ..repo_context.plan_facts import package_of, stage_entry_files
 from ..repo_context.providers import relative_import_closure
 from ..repo_context.runtime_config import _workspaces
 from ..storage.runtime import RuntimeStore
@@ -38,11 +38,12 @@ from ..verification.registry import resolve_verification_preparation_specs, reso
 from ..verification.runner import HARNESS_LANE_STAGES, MAX_OUTPUT_CHARS, VerificationRunner, missing_new_module
 from ..workspaces.agent_worktrees import AgentWorktrees
 from .acceptance_lane import lane_root, lane_visibility, process_alive, spawn_lane
+from .acceptance_runtime import cleanup_staged_sources
 from . import acceptance_stage as acceptance
 from .hoc_e2e import AGENT_CONFIG, SelectedTestRunner, e2e_command, fresh_run_database, run_selected_tests
 from .hoc_execution_report import execution_metrics, is_finding_repair_round, test_first_report
 from .hoc_ux_report import evidence_html
-from . import hoc_qa, hoc_resources, hoc_ux
+from . import hoc_qa, hoc_resources, hoc_turn_selfcheck, hoc_ux
 from .hoc_qa_runtime import OUTPUT as QA_OUTPUT, check_sources as check_qa_sources, run_evidence as run_qa_evidence
 from .hoc_qa_runtime import staged_qa_files
 
@@ -58,6 +59,7 @@ _MIN_COPY_MB = 100  # floor for a measured copy cost (free RAM is noisy; a delta
 _DEFAULT_SHARE = 0.08  # share of time a QA agent runs Playwright before a run measured its own (r4 epoch 4: 4-9 %)
 _QUEUE_RISK = 0.05  # chance that a browser run waits in the queue that the start sizing accepts
 _DB_STAGES = ("database_ready", "migrate_and_seed")
+_CHECK_STAGES = {"typecheck", "unit", "api_database_integration", "service_health", "browser_e2e", "repository_e2e"}
 _INTERRUPT = "Your previous turn was interrupted; the worktree may already hold part of the work."
 _FAILURES = {"own_gate_failed", "merge_conflict", "integration_gate_failed"}
 _FLOW_EVENTS = {
@@ -573,7 +575,18 @@ class _Execution:
         return self._finding_locks(red["path"], self._repo_blobs(red["head"]))
 
     def _locked_tests(self) -> set[str]:
-        return {file for red in self._red_findings().values() for file in self._recorded_locks(red)}
+        return ({file for red in self._red_findings().values() for file in self._recorded_locks(red)}
+                | {row["coverage_path"] for row in self._coverage_additions().values()})
+
+    def _coverage_additions(self):
+        return {row["finding_id"]: row for row in self.events
+                if row["type"] == "FindingDisposition" and row["result"] == "coverage_added"}
+
+    def _audit_coverage_additions(self, head):
+        for row in self._coverage_additions().values():
+            path = row["coverage_path"]
+            if git._git(self.h, "diff", "--quiet", row["sha"], head, "--", f":(literal){path}", check=False).returncode:
+                raise _Stopped(f"Reviewed coverage test {path} changed after {row['finding_id']} was resolved")
 
     def _audit_finding_locks(self, head: str, reds: Collection[Mapping[str, object]]) -> None:
         if not reds:
@@ -757,6 +770,8 @@ class _Execution:
                     return self._result("stopped")
             self._guard(base, self._stage_inputs, base)
             if not self.stop.is_set():
+                self._guard(base, self._prepare, base)
+            if not self.stop.is_set():
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     setup = pool.submit(self._guard, base, self._create_agents)
                     self._guard(base, self._base, base)
@@ -918,6 +933,13 @@ class _Execution:
         if required_green_unit_files:
             options["required_green_unit_files"] = required_green_unit_files
         return self.ctx.gate_factory(extra_stage_ids=extras, **options)(root)
+
+    def _base_barrel_gate(self, root: Path) -> git.GateResult | None:
+        if not self.barrels:
+            return None
+        # A repair may leave a failed base commit in HEAD's ancestry. Check the complete base delta.
+        changed = git._changed(root, self.record["approval_commit"], "HEAD")
+        return git.barrel_gate(root, changed & self.barrels)
 
     def _actor_events(self, actor: _Actor, kind: str) -> list[dict[str, object]]:
         return [event for event in self.events if event["type"] == kind and event["agent_id"] == actor.id]
@@ -1167,7 +1189,7 @@ class _Execution:
                 raise _Stopped(f"G14 BLOCKED cited a path inside the turn scope: {status.path}")
             raise _Stopped(f"BLOCKED: {status.path} {status.reason}")
 
-    def _review_scope(self, actor, tasks, root, files, answer, scope, parent):
+    def _review_scope(self, actor, tasks, root, files, answer, scope, parent, repair_requests):
         outside = packets.classify_outside_files(
             self.ctx.plan, files, mode=self.ctx.mode, agent_id=actor.id, barrels=self.barrels,
             claims=self._on_main(self._claims),
@@ -1177,34 +1199,41 @@ class _Execution:
             raise _Stopped("A shared barrel was unexpectedly rejected by the scope check")
         strict = tuple(self._parallel(path, item.tasks, item.agents) for path, item in outside.items()
                        if item.kind == "parallel")
-        if strict:
-            return strict
+        if strict and not repair_requests:
+            return strict, {}
 
         def reasons(text):
-            result = packets.parse_out_of_scope(text)
-            if result.keys() != outside.keys():
-                raise ValueError("Out of scope reasons do not match the actual changed files")
-            return result
+            return packets.parse_out_of_scope(text, files=outside.keys())
 
         try:
             why = reasons(answer)
         except ValueError:
-            report = self._call(actor, actor.id, root, "reasons", packets.reasons_only_packet(files), format_only=True)
+            self_check = hoc_turn_selfcheck.stage(self.ctx.worktrees, actor.number, scope=sorted(scope),
+                                                 outside_files=sorted(files))
+            report = self._call(actor, actor.id, root, "reasons", packets.reasons_only_packet(files) + self_check,
+                                format_only=True)
             self._check_blocked(packets.parse_turn_end(report.completion.content), scope)
             why = reasons(report.completion.content)
         diff = git.worktree_diff(root, files, against=parent or "HEAD")
-        task = packets.reviewer_scope_packet(self.ctx.plan, tasks, outside=outside, reasons=why, diff=diff)
+        task = packets.reviewer_scope_packet(self.ctx.plan, tasks, outside=outside, reasons=why, diff=diff,
+                                             repair_requests=repair_requests)
         _, verdicts = self._formatted(
             actor, f"reviewer-scope-{actor.id}", root, "reviewer-scope", task,
             lambda text: packets.parse_scope_review(text, files), read_only=True,
         )
         rejected = tuple({"file": path, "cause": "review_rejected", "detail": item.reason}
                          for path, item in verdicts.items() if item.verdict == "reject")
-        if rejected:
-            return rejected
         evidence = {path: {"class": outside[path].kind, "why": why[path], "reason": item.reason}
                     for path, item in verdicts.items()}
-        return self._on_main(self._accept, actor, tasks, files, evidence)
+        if repair_requests:
+            for path, item in verdicts.items():
+                evidence[path].update(verdict=item.verdict, agents=outside[path].agents, tasks=outside[path].tasks)
+            if not rejected and git.worktree_diff(root, files, against=parent or "HEAD") != diff:
+                raise _Stopped("The S4 repair diff changed during scope review")
+            return rejected, evidence
+        if rejected:
+            return rejected, {}
+        return self._on_main(self._accept, actor, tasks, files, evidence), {}
 
     def _start(self, actor, tasks, kind, *, fix=None, fixes=None, sync_head=None, step=None,
                route_id=None, integration_pass=None, count_fix=True, finding_tests=None, test_first=None):
@@ -1229,8 +1258,7 @@ class _Execution:
         return states.undelivered({"agent_id": actor.id, "delivered_version": after}, earlier)
 
     def _unit_intents(self, tasks):
-        parents = {task.partition("#")[0] for task in tasks}
-        return [row for row in self.ctx.plan["test_intents"] if row["level"] == "unit" and row["task"] in parents]
+        return [row for row in packets.turn_test_intents(self.ctx.plan, tasks) if row["level"] == "unit"]
 
     def _start_code(self, actor, tasks, kind):
         if not self.ctx.test_first:
@@ -1280,20 +1308,12 @@ class _Execution:
         if not locks:
             return
         blobs = self._repo_blobs(self._head(self.h))
-        changed = [path for path, lock in locks.items()
-                   if path not in blobs or not blobs[path][0].startswith("100") or blobs[path][1] != lock["blob"]]
+        changed = self._mismatched_test_blobs(blobs, {path: lock["blob"] for path, lock in locks.items()})
         if changed:
             raise _Stopped("H does not contain the locked test-first blobs: " + ", ".join(sorted(changed)))
 
-    def _test_blob(self, root, path, *, write=False):
-        file = root / path
-        if not file.is_file() or file.is_symlink() or file.resolve() != file:
-            return None
-        options = ("-w",) if write else ()
-        return git._git(root, "hash-object", *options, f"--path={path}", "--", path).stdout.decode().strip()
-
     def _check_test_first_blobs(self, root, checked):
-        changed = [row["path"] for row in checked["files"] if self._test_blob(root, row["path"]) != row["blob"]]
+        changed = [row["path"] for row in checked["files"] if git.worktree_blob(root, row["path"]) != row["blob"]]
         if changed:
             raise _Stopped("Test-first files changed before step C: " + ", ".join(changed))
 
@@ -1309,6 +1329,8 @@ class _Execution:
         prior = next((row for row in corrections if row["turn_version"] == version), None)
         correction = prior["problems"] if prior else []
         session_id = prior["session_id"] if prior else None
+        self_check = hoc_turn_selfcheck.stage(self.ctx.worktrees, actor.number, scope=sorted(test_scope),
+                                             intent_files=sorted(intent_files))
         while True:
             if self._head(root) != started["start_head"] or self._merge_head(root):
                 raise _Stopped("Test-first turn changed the Harness-owned Git state")
@@ -1317,7 +1339,7 @@ class _Execution:
                 new_design_files=self.ctx.new_design_files, typecheck=self.commands["typecheck"],
                 unit=self.commands["unit"], events=inbox, extensions=extensions, protected_paths=self.protected_paths,
                 test_first_step={"intents": intents, "existing_tests": existing, "correction": correction},
-            )
+            ) + self_check
             if interrupted:
                 packet = _INTERRUPT + "\n\n" + packet
             reply = self._call(actor, actor.id, root, "test_first", packet, continuation=packet if interrupted else None)
@@ -1354,7 +1376,7 @@ class _Execution:
         locks = self._on_main(self._test_first_locks)
         rows = []
         for path, row in tests.items():
-            blob = self._test_blob(root, path, write=True) if path in scope else None
+            blob = git.worktree_blob(root, path, write=True) if path in scope else None
             if not blob:
                 problems.append({"file": path, "problem": "missing, unsafe or outside the unit test scope"})
                 continue
@@ -1377,7 +1399,7 @@ class _Execution:
                 problems.append({"file": path, "problem": problem if gate.log_ref else "unit gate did not retain a log"})
         if self._head(root) != started["start_head"] or self._merge_head(root) or (
             changed != {row[3:] for row in git._paths(git._status(root))}
-        ) or any(self._test_blob(root, row["path"]) != row["blob"] for row in rows):
+        ) or any(git.worktree_blob(root, row["path"]) != row["blob"] for row in rows):
             raise _Stopped("The unit gate changed the test-first snapshot")
         return rows, problems
 
@@ -1390,7 +1412,7 @@ class _Execution:
                      turn_version=started["version"], session_id=checked.session_id, received_at=_now())
         self._snapshot(actor, local=True)
 
-    def _test_first_edits(self, root, parent=None, files=None):
+    def _test_first_edits(self, root, parent=None, files=None, required=()):
         locks = self._test_first_locks()
         if not locks:
             return {}
@@ -1401,16 +1423,7 @@ class _Execution:
                                                 parent, "--", env=env).stdout)
             else:
                 files = {row[3:] for row in git._paths(git._status(root))}
-        keys = {os.path.normcase(path): path for path in locks}
-        edits = {}
-        for path in sorted(files):
-            locked = keys.get(os.path.normcase(path))
-            if locked is None:
-                continue
-            new = self._test_blob(root, path, write=True) if locked == path else None
-            if new != locks[locked]["blob"]:
-                edits[path] = (locks[locked], new)
-        return edits
+        return git.locked_test_edits(root, locks, set(files).union(required), write=True)
 
     def _test_first_rejection(self, path, reason):
         return {"file": path, "cause": "test_first_locked", "detail": reason}
@@ -1460,8 +1473,56 @@ class _Execution:
     def _append_test_dispute(self, actor, kind, fields):
         self._append(actor, kind, **fields)
 
-    def _check_test_first_commit(self, actor, root, parent, editable_head, reviewed, check, allowed, message):
-        edits = self._test_first_edits(root, parent)
+    def _existing_integration_checks(self, root, changed):
+        if not changed:
+            return set()
+        baseline = self.record["approval_commit"]
+        existing = git._paths(git._git(
+            root, "ls-tree", "-r", "-z", "--name-only", baseline, "--", *(f":(literal){path}" for path in changed),
+        ).stdout)
+        if not existing:
+            return set()
+
+        def read_manifest(path):
+            return git._git(root, "show", f"{baseline}:{path}", check=False).stdout
+
+        names = {}
+        for directory in self.record["package_dirs"]:
+            path = (PurePosixPath(directory) / "package.json").as_posix()
+            try:
+                manifest = json.loads(read_manifest(path))
+            except ValueError:
+                continue
+            if isinstance(manifest, dict) and isinstance(manifest.get("name"), str):
+                names[manifest["name"]] = directory
+        commands = [(argv, stage.cwd)
+                    for stage in resolve_verification_stage_specs(self.ctx.verification_policy, run_id=self.ctx.run_id)
+                    if stage.stage_id in _CHECK_STAGES
+                    for argv in (stage.argv, *stage.additional_argv)]
+        entries = stage_entry_files(commands, names, read_manifest=read_manifest)
+        planned = {row["path"] for row in self.ctx.plan.get("tests", ())}
+        suffixes = tuple(self.test_rules.get("test_suffixes", ()))
+        roots = self.test_rules.get("e2e_roots", ())
+        return {path for path in existing if path in entries or path in planned or path.endswith(suffixes)
+                or packets.is_e2e_spec(path, roots)}
+
+    def _review_existing_integration_checks(self, actor, root, answer, *, excluded):
+        changed = {row[3:] for row in git._paths(git._status(root))}
+        files = self._existing_integration_checks(root, changed - excluded)
+        if not files:
+            return {}
+        reasons = packets.parse_test_disputes(answer)
+        diff = git.worktree_diff(root, sorted(files))
+        task = packets.reviewer_existing_checks_packet(files, reasons=reasons, diff=diff)
+        _, verdicts = self._formatted(
+            actor, "reviewer-scope-integration", root, "reviewer-scope", task,
+            lambda text: packets.parse_existing_check_review(text, files, reasons=reasons, known_ids=self.ctx.known_ids),
+            read_only=True,
+        )
+        return verdicts
+
+    def _check_test_first_commit(self, actor, root, parent, editable_head, reviewed, check, allowed, message, required):
+        edits = self._test_first_edits(root, parent, required=required)
         causes = tuple(self._test_first_rejection(path, "The locked test or its reviewed edit changed")
                        for path, (lock, new) in edits.items()
                        if path not in reviewed or (lock["blob"], new) != (reviewed[path]["old_blob"], reviewed[path]["new_blob"]))
@@ -1472,6 +1533,13 @@ class _Execution:
         # Serialize the check, commit and lock journal update. Run the real gate back on the worker.
         result = check(root, scope=allowed, barrels=(), gate=lambda _: git.GateResult(True, "scope", "", ""), message=message)
         if result.sha:
+            if required or edits:
+                locks = self._test_first_locks()
+                expected = {path: locks[path]["blob"] for path in required}
+                expected.update({path: new for path, (_, new) in edits.items()})
+                changed = self._mismatched_test_blobs(self._repo_blobs(result.sha), expected)
+                if changed:
+                    raise _Stopped("Submitted commit differs from the checked tests: " + ", ".join(sorted(changed)))
             for path in edits:
                 self._append(actor, "TestDispute", sha=result.sha, **reviewed[path])
         return result, ()
@@ -1506,8 +1574,18 @@ class _Execution:
                                                                   "--diff-filter=U", "--").stdout)))
         scope_tasks = list(actor.units) if parent else tasks
         scope, extensions = self._on_main(self._scope, actor, scope_tasks)
-        if set(pending) - scope:
-            raise _Stopped("Merge conflicts outside total agent scope: " + ", ".join(sorted(set(pending) - scope)))
+        route_id = started.get("route_id")
+        route = self._on_main(self._routed_request, actor, route_id) if route_id else None
+        repair_requests = (route["requests"] if route and route["kind"] == "integration"
+                           and self.record.get("wave_done") and not self.record.get("integration_done") else ())
+        outside_conflicts = set(pending) - scope
+        if repair_requests and outside_conflicts:
+            locked_findings = self._on_main(self._locked_tests)
+            outside_conflicts = {path for path in outside_conflicts if path in locked_findings or self._qa_reserved(path)
+                                 or packets.is_protected_path(path, self.protected_paths)
+                                 or path.casefold().startswith("docs/sdlc-local/")}
+        if outside_conflicts:
+            raise _Stopped("Merge conflicts outside total agent scope: " + ", ".join(sorted(outside_conflicts)))
         if fix is not None:
             fix.update(merged_latest=bool(sync and not parent), pending_conflicts=pending)
         finding_tests = started.get("finding_tests")
@@ -1515,6 +1593,7 @@ class _Execution:
         test_first_locks = self._on_main(self._test_first_locks)
         test_first = next((row for row in reversed(self.events) if row["type"] == "TestFirstChecked"
                            and row["agent_id"] == actor.id and row["groups"] == tasks), None) if self.ctx.test_first else None
+        required_tests = frozenset(row["path"] for row in test_first["files"]) if test_first else frozenset()
         packet = packets.turn_packet(
             self.ctx.plan, tasks, mode=self.ctx.mode, role=actor.id, barrels=self.barrels,
             new_design_files=self.ctx.new_design_files, typecheck=self.commands["typecheck"], unit=self.commands["unit"],
@@ -1523,6 +1602,7 @@ class _Execution:
             e2e_command=e2e_command() if self._runs_specs(actor.id, kind) else None,
             expect_red=finding_tests is not None, protected_paths=self.protected_paths,
             test_first_locked=test_first_locks.keys(),
+            repair_requests=repair_requests,
         )
         if locked and not finding_tests:
             packet += "\nFinding tests locked for the rest of the run: " + ", ".join(sorted(locked)) + "\n"
@@ -1533,10 +1613,20 @@ class _Execution:
             )
         declared = packets.write_scope(self.ctx.plan, tasks, barrels=self.barrels) | extensions
         if parent:
-            packet += "\nA Git merge is pending. Resolve it within your total agent scope.\n"
+            packet += ("\nA Git merge is pending. Explain any necessary resolution outside these files for review.\n"
+                       if repair_requests else "\nA Git merge is pending. Resolve it within your total agent scope.\n")
             packet += "\n".join(f"- {path}" for path in sorted(scope))
         if declared - scope and not parent:
             packet += "\nThese files are outside your current write scope: " + ", ".join(sorted(declared - scope))
+        ids = {item["finding_id"] for item in route["findings"]} if route and route["kind"] == "reviewer" else None
+        answer_findings = ids if ids is not None else {item["finding_id"] for item in (fix or {}).get("findings", ())}
+        packet += hoc_turn_selfcheck.stage(
+            self.ctx.worktrees, actor.number, scope=sorted(scope), units=sorted(self.unit_owners), findings=sorted(answer_findings),
+            # The merge gate compares a staged preview against MERGE_HEAD. Check table shape here without staging it.
+            check_worktree=parent is None and not finding_tests,
+            locked_tests={path: {"blob": lock["blob"]} for path, lock in test_first_locks.items()},
+            required_locked_tests=sorted(required_tests),
+        )
         if interrupted:
             packet = _INTERRUPT + "\n\n" + packet
         message = f"H-OC {actor.id} {kind}: {', '.join(tasks)}"
@@ -1547,7 +1637,7 @@ class _Execution:
             return packets.is_e2e_spec(path, roots) or packets.is_unit_test(path, self.test_rules)
 
         origin = None
-        if finding_tests and self.unit_dirs:
+        if finding_tests:
             starts = self._on_main(self._actor_events, actor, "TurnStarted")
             origin = next(row["start_head"] for row in starts if row.get("step") == started["step"])
 
@@ -1558,10 +1648,10 @@ class _Execution:
             changed = {record[3:] for record in git._paths(git._status(root))}
             if any(not is_test(path) for path in changed):
                 return status, None  # The test-only scope rejection takes precedence over the table.
+            turn_files = (changed | git._changed(root, origin, editable_head)) - locked
             new_unit_paths = set()
-            if origin:
-                candidates = (changed | git._changed(root, origin, editable_head)) - locked
-                for path in candidates:
+            if self.unit_dirs:
+                for path in turn_files:
                     file = root / path
                     if (packets.is_unit_test(path, self.test_rules) and PurePosixPath(path).parent.as_posix() in self.unit_dirs
                             and file.is_file() and file.resolve() == file
@@ -1569,7 +1659,7 @@ class _Execution:
                         new_unit_paths.add(path)
             selection = packets.parse_finding_tests(
                 text, [item["finding_id"] for item in finding_tests["findings"]], scope | (changed - locked) | (locked & declared),
-                roots, new_unit_paths=new_unit_paths, correction=finding_tests["correction"],
+                roots, new_unit_paths=new_unit_paths, changed_paths=turn_files, correction=finding_tests["correction"],
             )
             return status, selection
 
@@ -1581,27 +1671,28 @@ class _Execution:
         details = {"finding_tests": selection} if selection is not None else {}
         if test_first:
             details["test_first_turn"] = test_first["turn_version"]
-        route_id = started.get("route_id")
-        route = self._on_main(self._routed_request, actor, route_id) if route_id else None
-        if route and route["kind"] == "reviewer":
-            ids = {item["finding_id"] for item in route["findings"]}
+        if ids is not None:
             details["rejections"] = packets.parse_rejected_findings(answer, ids)
-        if actor.id == "integration" and route_id is None and (started.get("step") or "").startswith("pipeline-repair-"):
+        if actor.id == "integration" and route_id is None and (
+            started.get("integration_pass") is not None or (started.get("step") or "").startswith("pipeline-repair-")
+        ):
             details["product_fixes"] = packets.parse_product_fixes(answer, self.unit_owners.keys())
         before = editable_head if actor.number is None and not finding_tests else None
         check = git.check_merge_resolution if parent else git.check_turn
         unit_files = frozenset(row["path"] for row in (selection or ()) if row["level"] == "unit")
-        scope_only = (actor.id == "integration" and not finding_tests and not route_id
-                      and not self._on_main(self._allowed_red_unit_files))
+        typecheck_only = (actor.id == "integration" and not finding_tests and not route_id
+                          and not self._on_main(self._allowed_red_unit_files))
 
         def gate(path):
-            if scope_only:
-                return git.GateResult(True, "scope", "Pipeline follows the integration turn.", "")
-            required = frozenset(row["path"] for row in test_first["files"]) if test_first else frozenset()
-            return self._gate(path, before, finding_unit_files=unit_files, required_green_unit_files=required)
+            if typecheck_only:
+                return self.ctx.gate_factory(typecheck_only=True)(path)
+            if actor.id == "base" and "base_commit" not in self.record:
+                if failed := self._base_barrel_gate(path):
+                    return failed
+            return self._gate(path, before, finding_unit_files=unit_files, required_green_unit_files=required_tests)
 
         lock_keys = {os.path.normcase(path) for path in locked}
-        edits = self._on_main(self._test_first_edits, root, parent) if self.ctx.test_first else {}
+        edits = self._on_main(self._test_first_edits, root, parent, None, required_tests) if self.ctx.test_first else {}
         reviewable = {path: edit for path, edit in edits.items()
                       if os.path.normcase(path) not in lock_keys and not packets.is_protected_path(path, self.protected_paths)
                       and not self._qa_reserved(path) and (not finding_tests or is_test(path))}
@@ -1611,18 +1702,30 @@ class _Execution:
         if dispute_causes:
             return _Checked(git.QueueResult("scope_rejected", files=tuple(row["file"] for row in dispute_causes)),
                             answer, reply.session_id, dispute_causes, details)
+        if actor.id == "integration":
+            verdicts = self._review_existing_integration_checks(actor, root, answer, excluded=locked)
+            if verdicts:
+                details["existing_check_review"] = verdicts
+            rejected = tuple({"file": path, "cause": "review_rejected", "detail": (
+                f"{row['evidence']} Restore the existing checks. During integration or a pipeline repair, report a product "
+                "defect in Product fixes if the restored check fails.")}
+                for path, row in verdicts.items() if row["verdict"] == "weakened")
+            if rejected:
+                return _Checked(git.QueueResult("scope_rejected", files=tuple(row["file"] for row in rejected)),
+                                answer, reply.session_id, rejected, details)
 
-        def checked():
+        def checked(repair_files=()):
             if self._head(root) != editable_head or self._merge_head(root) != parent:
                 raise _Stopped("A worker changed the Harness-owned Git state")
             allowed, _ = self._on_main(self._scope, actor, scope_tasks)
-            allowed = {path for path in allowed | unit_files | reviewed.keys() if os.path.normcase(path) not in lock_keys
+            allowed = {path for path in allowed.union(unit_files, reviewed, repair_files)
+                       if os.path.normcase(path) not in lock_keys
                        and not packets.is_protected_path(path, self.protected_paths) and not self._qa_reserved(path)
                        and (not finding_tests or is_test(path))}
             if not self.ctx.test_first:
                 return check(root, scope=allowed, barrels=(), gate=gate, message=message), ()
             result, causes = self._on_main(self._check_test_first_commit, actor, root, parent, editable_head,
-                                           reviewed, check, allowed, message)
+                                           reviewed, check, allowed, message, required_tests)
             if result.sha:
                 outcome = gate(root)
                 result = git.QueueResult("queued" if outcome.ok else "own_gate_failed", gate=outcome, sha=result.sha)
@@ -1642,14 +1745,17 @@ class _Execution:
         if result.result == "scope_rejected" and not result.conflict_markers and not causes:
             if any(path.casefold().split("/")[:2] == ["docs", "sdlc-local"] for path in result.files):
                 raise _Stopped("A read-only local snapshot would enter Git")
-            causes = self._review_scope(actor, tasks, root, result.files, answer, scope, parent)
+            causes, repair_review = self._review_scope(actor, tasks, root, result.files, answer, scope, parent,
+                                                       repair_requests)
+            if repair_review:
+                details["repair_scope_review"] = repair_review
             if not causes:
-                result, causes = checked()
+                result, causes = checked(repair_review)
         if result.result == "git_error":
             raise _Stopped(result.error)
         if result.result == "no_changes" and actor.number is None:
             result = git.QueueResult("no_changes", gate=gate(root))
-        if result.result == "no_changes" and route and route["kind"] == "reviewer":
+        if result.result == "no_changes" and ids is not None:
             previous = self._on_main(self._route_rejections, actor, route_id)
             if ids != set(previous) | details["rejections"].keys():
                 raise _Stopped("A finding must have a repair commit or a rejection with evidence")
@@ -1750,15 +1856,53 @@ class _Execution:
             disposition = {"result": latest["result"], "sha": latest.get("sha"), "answer": review_checks[0]["review_answer"],
                            "finding_ids": [item["finding_id"] for item in findings]}
             self._save(base_disposition=disposition)
+        # A replay can reach this boundary with a base gate result written before G11 checked the base.
+        if failed := self._base_barrel_gate(self.h):
+            raise _Stopped(f"{failed.stage}: {failed.summary}")
         tip = self._head(self.h)
+        recheck = self._recheck_base_repair(actor, findings, tip) if disposition is not None else None
         diff_stat = git._git(self.h, "diff", "--stat", previous, tip, "--").stdout.decode("utf-8", errors="replace")
         self.ctx.store._write_json(self.report_path, {
             "schema": "hoc_base_report_v1", "approval_commit": previous, "base_commit": tip, "diff_stat": diff_stat,
             "gate_results": [event["gate"] for event in self._actor_events(actor, "TurnChecked") if "gate" in event],
-            "findings": findings, "disposition": disposition,
+            "findings": findings, "disposition": disposition, "recheck": recheck,
         })
         self._save(base_commit=tip)
         self._stage_finish("S2")
+
+    def _recheck_base_repair(self, actor, findings, head: str) -> dict[str, object] | None:
+        repaired = next((row["sha"] for row in reversed(self._actor_events(actor, "TurnChecked"))
+                         if row.get("step") == "base-review" and row.get("sha")), None)
+        if repaired is None:
+            return None
+        before = next((row["start_head"] for row in self._actor_events(actor, "TurnStarted")
+                       if row.get("step") == "base-review"), None)
+        if before is None or repaired != head or git._clean_head(self.h) != head:
+            raise _Stopped("H does not match the recorded base repair")
+
+        ids = [item["finding_id"] for item in findings]
+        if saved := self.record.get("base_recheck"):
+            if (saved["before"] != before or saved["head"] != head
+                    or {row["finding_id"] for row in saved["verdicts"]} != set(ids)):
+                raise _Stopped("Saved base recheck does not match the repair and findings")
+            return saved
+
+        diff = git._git(self.h, "diff", "--no-ext-diff", before, head, "--").stdout.decode("utf-8", errors="replace")
+        ref = self.ctx.worktrees.stage_local_file(None, name="base-repair.diff", text=diff)
+        self_check = hoc_turn_selfcheck.stage(self.ctx.worktrees, actor.number, recheck_findings=ids)
+        _, verdicts = self._formatted(
+            actor, "reviewer-base", self.h, "base_recheck",
+            packets.reviewer_base_recheck_packet(findings, before=before, head=head, diff_ref=ref) + self_check,
+            lambda text: packets.parse_finding_recheck(text, ids), read_only=True,
+        )
+        if git._clean_head(self.h) != head:
+            raise _Stopped("The read-only base recheck changed H")
+        review = {"before": before, "head": head, "verdicts": [
+            {"finding_id": finding_id, "verdict": verdicts[finding_id][0], "evidence": verdicts[finding_id][1]}
+            for finding_id in ids
+        ]}
+        self._save(base_recheck=review)
+        return review
 
     def _fix_packet(self, event: Mapping[str, object]) -> dict[str, object]:
         result = event["result"]
@@ -1766,10 +1910,22 @@ class _Execution:
         if result == "scope_rejected":
             packet["causes"] = event.get("causes", ())
             packet["conflict_markers"] = event.get("conflict_markers", ())
+            if states.repair_scope_rejected(event):
+                since = (self._last_resume() or {}).get("version", 0)
+                refusals = [row for row in self._actor_events(self.actors[event["agent_id"]], "TurnChecked")
+                            if since < row["version"] <= event["version"] and row.get("route_id") == event["route_id"]
+                            and states.repair_scope_rejected(row)]
+                if len(refusals) >= 2:
+                    reasons = ", ".join(f"{path}: {item['reason']}" for path, item in event["repair_scope_review"].items()
+                                        if item["verdict"] == "reject")
+                    raise _Stopped(f"S4 scope reviewer rejected the repair twice for {event['route_id']}: {reasons}")
+                packet["repair_scope_rejected"] = True
         if result in {"own_gate_failed", "integration_gate_failed"}:
             gate = event.get("gate") or {}
             packet["log_ref"] = gate.get("log_ref", "")
             packet["summary"] = gate.get("summary", "")
+        if proof := event.get("preexisting_gate"):
+            packet["preexisting_gate"] = proof
         return packet
 
     def _next(self, actor: _Actor) -> tuple[dict, list, bool] | None:
@@ -1787,7 +1943,7 @@ class _Execution:
             last = checked[-1]
             if last["result"] == "scope_rejected":
                 return (*self._start(actor, last["groups"], "fix", fix=self._fix_packet(last), fixes=last.get("fixes"),
-                                     route_id=last.get("route_id")),
+                                     route_id=last.get("route_id"), count_fix=not states.repair_scope_rejected(last)),
                         False)
             groups = {group["group_id"] for group in state["groups"] if group["status"] == "fix_requested"}
             failures = [item for item in state["commits"] if item["result"] in _FAILURES]
@@ -1804,8 +1960,15 @@ class _Execution:
             outcome = next(event for event in reversed(self.events) if event["version"] == latest["result_version"])
             checked_for_fix = next(row for row in checked if row.get("sha") == latest["sha"])
             sync = self.green if latest["result"] in {"merge_conflict", "integration_gate_failed"} else None
-            return (*self._start(actor, selected["groups"], "fix", fix=self._fix_packet(outcome),
-                                 fixes=selected["sha"], sync_head=sync, route_id=checked_for_fix.get("route_id")), False)
+            fix = self._fix_packet(outcome)
+            proof = fix.get("preexisting_gate")
+            if proof and any(
+                row.get("fixes") == selected["sha"] and (row.get("fix_packet") or {}).get("preexisting_gate") == proof
+                for row in self._actor_events(actor, "TurnStarted")
+            ):
+                raise _Stopped(f"Pre-existing G11 still blocks the merge on H {proof['head']}: {', '.join(proof['files'])}")
+            return (*self._start(actor, selected["groups"], "fix", fix=fix, fixes=selected["sha"], sync_head=sync,
+                                 route_id=checked_for_fix.get("route_id"), count_fix=proof is None), False)
         opened = {tuple(event["groups"]) for event in self._actor_events(actor, "TurnStarted")
                   if event["turn_kind"] == "group"}
         next_turn = next((turn for turn in actor.turns if turn not in opened), None)
@@ -1868,12 +2031,37 @@ class _Execution:
         if self._head(self.h) != self.green:
             git._git(self.h, "reset", "--hard", git._commit_sha(self.h, self.green))
 
+    @staticmethod
+    def _mismatched_test_blobs(blobs, expected):
+        return {path for path, oid in expected.items() if path not in blobs
+                or not blobs[path][0].startswith("100") or blobs[path][1] != oid}
+
+    def _merge_test_first_expectations(self, incoming):
+        # Only enforce tests delivered to H or included in this queue item.
+        # A parallel worker can already have locked a test in its own worktree.
+        delivered = set(incoming)
+        for row in self.events:
+            if row["type"] == "MergeFinished" and row["result"] == "merged":
+                delivered.update((row["sha"], *row.get("carried", ())))
+        turns = {row["test_first_turn"] for row in self.events if row["type"] == "TurnChecked"
+                 and row.get("sha") in delivered and row.get("test_first_turn") is not None}
+        expected = {}
+        for row in self.events:
+            if row["type"] == "TestFirstChecked" and row["turn_version"] in turns:
+                for file in row["files"]:
+                    expected.setdefault(file["path"], file["blob"])
+            elif row["type"] == "TestDispute" and row["sha"] in delivered and self._active_test_first_event(row):
+                expected[row["file"]] = row["new_blob"]
+        return expected
+
     def _integrate(self, commit, carried, previous):
         if self.stop.is_set():
             return None
         locks = self._on_main(self._test_first_locks)
         incoming = {}
+        expected = {}
         if locks:
+            expected = self._on_main(self._merge_test_first_expectations, (commit.sha, *carried))
             fork = git._git(self.h, "merge-base", previous, commit.sha).stdout.decode("ascii").strip()
             paths = git._changed(self.h, fork, commit.sha) & locks.keys()
             if paths:
@@ -1882,9 +2070,10 @@ class _Execution:
 
         def gate(root):
             checked = self._gate(root, previous)
-            if incoming:
+            if incoming or expected:
                 blobs = self._repo_blobs(self._head(root))
-                changed = [path for path, blob in incoming.items() if blobs.get(path) != blob]
+                changed = {path for path, blob in incoming.items() if blobs.get(path) != blob}
+                changed.update(self._mismatched_test_blobs(blobs, expected))
                 if changed:
                     return git.GateResult(False, "unit", "Merge changed locked test blobs: " + ", ".join(sorted(changed)),
                                           checked.log_ref)
@@ -1905,10 +2094,12 @@ class _Execution:
             return
         changes = self.queue.finish(item, result)
         finished_at = _now()
+        proof = result.preexisting_gate
+        attribution = {"preexisting_gate": {"head": proof.head, "files": list(proof.files)}} if proof else {}
         self._append(actor, "MergeFinished", sha=item.sha, result=result.result,
                      integration_head=result.integration_head, gate=asdict(result.gate) if result.gate else None,
                      files=result.files, suspects=result.suspects, finished_at=finished_at,
-                     merged_at=finished_at if result.result == "merged" else None, **asdict(changes))
+                     merged_at=finished_at if result.result == "merged" else None, **asdict(changes), **attribution)
         if result.result == "merged":
             self.green = result.integration_head
 
@@ -2001,7 +2192,8 @@ class _Execution:
                     raise _Stopped(f"{actor.id} fix budget exhausted")
             self._direct_turn(actor, tasks, kind="fix" if latest else kind,
                               fix=self._fix_packet(latest) if latest else fix, step=step, route_id=route_id,
-                              integration_pass=integration_pass, count_fix=latest is not None, finding_tests=finding_tests)
+                              integration_pass=integration_pass, count_fix=bool(latest) and not states.repair_scope_rejected(latest),
+                              finding_tests=finding_tests)
 
     def _pipeline(self, step: str) -> dict[str, object]:
         actor = self.actors["integration"]
@@ -2055,7 +2247,9 @@ class _Execution:
             return existing
         head = git._clean_head(self.h)
         if self.record.get("integration_done"):
-            self._audit_finding_locks(self.record["ux_base_head"] if self._in_su else head, self._red_findings().values())
+            finding_head = self.record["ux_base_head"] if self._in_su else head
+            self._audit_finding_locks(finding_head, self._red_findings().values())
+            self._audit_coverage_additions(finding_head)
         if attempt == 2:
             first = next(row for row in self._actor_events(actor, "PipelineFinished") if row["step"] == step)
             if head != first["head"]:
@@ -2136,7 +2330,10 @@ class _Execution:
         actor = self.actors["integration"]
         for pass_number in (1, 2):
             step = f"integration-{pass_number}"
-            self._drive_direct(actor, ["integration"], step, kind="integration", integration_pass=pass_number)
+            checked = self._drive_direct(actor, ["integration"], step, kind="integration", integration_pass=pass_number)
+            self._route_fixes(step, "integration", checked.get("product_fixes", []))
+            if self.stop.is_set():
+                return
             self._repair_pipeline(self._pipeline(step))
             if self.stop.is_set():
                 return
@@ -2242,8 +2439,9 @@ class _Execution:
 
     def _run_finding_tests(self, step, phase, selections, *, red_gate=None):
         actor = self.actors["integration"]
+        phases = {"red", "coverage"} if phase == "red" else {phase}
         results = {row["finding_id"]: row for row in self._actor_events(actor, "FindingTest")
-                   if row["step"] == step and row["phase"] == phase}
+                   if row["step"] == step and row["phase"] in phases}
         pending = [row for row in selections if row["finding_id"] not in results]
         if not pending:
             return results
@@ -2293,11 +2491,35 @@ class _Execution:
             finding_id = selection["finding_id"]
             if phase == "red" and result["status"] == "failed":
                 result = {**result, "locked_files": self._finding_locks(test["path"], blobs)}
+            observed_phase = ("coverage" if phase == "red" and result["status"] == "passed"
+                              and selection.get("coverage_evidence") else phase)
             results[finding_id] = self._append(
-                actor, "FindingTest", step=step, phase=phase, head=head, finding_id=finding_id, test=selection["test"],
+                actor, "FindingTest", step=step, phase=observed_phase, head=head, finding_id=finding_id, test=selection["test"],
                 **test, **result,
             )
         return results
+
+    def _review_finding_coverage(self, step, findings, selections, observations):
+        coverage = {key: {**row, "coverage_evidence": selections[key]["coverage_evidence"]}
+                    for key, row in observations.items() if row["phase"] == "coverage"}
+        if not coverage:
+            return {}
+        actor = self.actors["integration"]
+        before = next(row["start_head"] for row in self._actor_events(actor, "TurnStarted")
+                      if row.get("step") == "finding-tests")
+        changes = {key: [{"agent_id": actor.id, "sha": row["head"], "before": before, "path": row["path"]}]
+                   for key, row in coverage.items()}
+        items = [item for item in findings if item["finding_id"] in coverage]
+        reviews = self._finding_rechecks(f"{step}-coverage", items, changes, coverage=coverage)
+        done = self._coverage_additions()
+        for item in items:
+            key = item["finding_id"]
+            if reviews[key]["verdict"] == "ok" and key not in done:
+                check = coverage[key]
+                self._append(actor, "FindingDisposition", finding_id=key, units=item["units"], result="coverage_added",
+                             sha=check["head"], coverage_path=check["path"], green_ref=check["log_ref"],
+                             recheck_ref=reviews[key]["version"])
+        return reviews
 
     def _finding_red(self, findings):
         actor = self.actors["integration"]
@@ -2316,8 +2538,12 @@ class _Execution:
         first = self._run_finding_tests(
             "finding-tests", "red", [row for row in selections.values() if row["test"]], red_gate=checked["gate"],
         )
-        corrections = [{**item, **first[item["finding_id"]]} for item in findings
-                       if item["finding_id"] in first and first[item["finding_id"]]["status"] != "failed"]
+        coverage = self._review_finding_coverage("finding-tests", findings, selections, first)
+        corrections = []
+        for item in findings:
+            key = item["finding_id"]
+            if key in first and first[key]["status"] != "failed" and coverage.get(key, {}).get("verdict") != "ok":
+                corrections.append({**item, **first[key], "coverage_feedback": coverage.get(key, {}).get("evidence")})
         if corrections:
             step = "finding-tests-retry"
             if not any(row.get("step") == step for row in self._actor_events(actor, "FindingRepairStarted")):
@@ -2330,22 +2556,28 @@ class _Execution:
             second = self._run_finding_tests(step, "red", checked["finding_tests"], red_gate=checked["gate"])
             if any(row["status"] == "not_found" for row in second.values()):
                 raise _Stopped("A finding test selector still matched no test after correction")
+            revised = {row["finding_id"]: row for row in checked["finding_tests"]}
+            for key, review in self._review_finding_coverage(step, findings, revised, second).items():
+                if review["verdict"] != "ok":
+                    raise _Stopped(f"Coverage addition for {key} still fails review: {review['evidence']}")
             first.update(second)
-            selections.update((row["finding_id"], row) for row in checked["finding_tests"])
+            selections.update(revised)
 
         for finding_id, result in first.items():
             if result["status"] == "failed":
                 selections[finding_id]["red_ref"] = result["log_ref"]
-            else:
+            elif result["phase"] != "coverage":
                 selections[finding_id]["not_reproduced"] = True
         return selections
 
     def _resolve_findings(self, findings):
         actor = self.actors["integration"]
         selections = self._finding_red(findings)
+        covered = self._coverage_additions()
         rounds = [row for row in self._actor_events(actor, "FindingRepairStarted") if "findings" in row]
         batch, assigned = ((rounds[-1]["step"], rounds[-1]["findings"]) if rounds else
-                           ("final-review", [{**item, **selections[item["finding_id"]]} for item in findings]))
+                           ("final-review", [{**item, **selections[item["finding_id"]]} for item in findings
+                                             if item["finding_id"] not in covered]))
         while not self.stop.is_set():
             routed = self._route_fixes(batch, "reviewer", assigned)
             if self.stop.is_set():
@@ -2358,36 +2590,59 @@ class _Execution:
             self._append(actor, "FindingRepairStarted", round=round_number, step=batch, reasons=sorted(reasons),
                          finding_ids=[item["finding_id"] for item in retry], findings=retry)
 
-    def _finding_rechecks(self, batch, findings, fixes):
+    def _finding_rechecks(self, batch, findings, fixes, *, rejections=None, coverage=None):
         actor = self.actors["integration"]
         results = {row["finding_id"]: row for row in self._actor_events(actor, "FindingRecheck") if row["step"] == batch}
         pending = [item for item in findings if item["finding_id"] not in results]
         if not pending:
             return results
+        rejections = rejections or {}
+        coverage = coverage or {}
+        head = git._clean_head(self.h)
         diffs = {}
+        coverage_evidence = {}
         for item in pending:
             finding_id = item["finding_id"]
+            if finding_id in coverage:
+                row = coverage[finding_id]
+                source = self.ctx.store.repo_root / row["log_ref"]
+                local = self.ctx.worktrees.stage_local_file(
+                    None, name=f"coverage-{finding_id}.json", text=source.read_text(encoding="utf-8"),
+                ) if source.is_file() else None
+                coverage_evidence[finding_id] = {**row, "local_log_ref": local}
             diffs[finding_id] = []
             for fix in fixes[finding_id]:
                 sha = fix["sha"]
-                diff = git._git(self.h, "show", "--no-ext-diff", sha, "--").stdout
+                if "before" in fix:
+                    args = ("diff", "--no-ext-diff", fix["before"], sha, "--", f":(literal){fix['path']}")
+                    label = f"{finding_id}-{sha}"
+                else:
+                    args = ("show", "--no-ext-diff", sha, "--")
+                    label = sha
+                diff = git._git(self.h, *args).stdout
                 ref = self.ctx.worktrees.stage_local_file(
-                    None, name=f"finding-{sha}.diff", text=diff.decode("utf-8", errors="replace"),
+                    None, name=f"finding-{label}.diff", text=diff.decode("utf-8", errors="replace"),
                 )
                 diffs[finding_id].append({**fix, "diff_ref": ref})
         _, verdicts = self._formatted(
-            actor, "reviewer-final", self.h, "finding_recheck", packets.finding_recheck_packet(pending, diffs),
+            actor, "reviewer-final", self.h, "finding_recheck",
+            packets.finding_recheck_packet(pending, diffs, rejections=rejections, coverage=coverage_evidence),
             lambda text: packets.parse_finding_recheck(text, diffs), read_only=True,
         )
+        if git._clean_head(self.h) != head:
+            raise _Stopped("The read-only finding recheck changed H")
         for finding_id, (verdict, evidence) in verdicts.items():
             results[finding_id] = self._append(actor, "FindingRecheck", step=batch, finding_id=finding_id,
-                                               verdict=verdict, evidence=evidence, fixes=fixes[finding_id])
+                                               verdict=verdict, evidence=evidence, fixes=fixes[finding_id],
+                                               **({"rejections": rejections[finding_id]}
+                                                  if rejections.get(finding_id) else {}))
         return results
 
     def _record_dispositions(self, batch, findings, routed):
         owners = self.actors
-        done = {(row["route_id"], row["finding_id"]) for row in self.events if row["type"] == "FindingDisposition"}
+        done = {(row.get("route_id"), row["finding_id"]) for row in self.events if row["type"] == "FindingDisposition"}
         fixes = {item["finding_id"]: [] for item in findings}
+        rejected = {item["finding_id"]: [] for item in findings}
         for request in routed:
             actor = owners[request["agent_id"]]
             route_id = request["route_id"]
@@ -2399,14 +2654,8 @@ class _Execution:
             for item in request["findings"]:
                 finding_id = item["finding_id"]
                 if finding_id in rejections:
-                    if item.get("red_ref"):
-                        raise _Stopped(
-                            f"owner rejected {finding_id} although its test {item['test']} reproduces it "
-                            f"({item['red_ref']}); the owner must decide"
-                        )
-                    if (route_id, finding_id) not in done:
-                        self._append(actor, "FindingDisposition", route_id=route_id, finding_id=finding_id,
-                                     result="rejected", units=item["units"], evidence=rejections[finding_id])
+                    rejected[finding_id].append({"agent_id": actor.id, "route_id": route_id, "units": item["units"],
+                                                 "evidence": rejections[finding_id]})
                 elif merged:
                     fixes[finding_id].append({"agent_id": actor.id, "sha": merged["sha"], "route_id": route_id,
                                               "units": item["units"]})
@@ -2418,10 +2667,18 @@ class _Execution:
         missing = [finding_id for finding_id, check in green.items() if check["status"] == "not_found"]
         if missing:
             raise _Stopped("Finding test selectors matched no test after merge: " + ", ".join(missing))
-        reviewed = self._finding_rechecks(batch, [item for item in repaired if not item.get("red_ref")], fixes)
+        reviewed = self._finding_rechecks(
+            batch, [item for item in findings if rejected[item["finding_id"]] or not item.get("red_ref")],
+            fixes, rejections=rejected,
+        )
         retry, reasons = [], set()
-        for item in repaired:
+        for item in findings:
             finding_id = item["finding_id"]
+            review = reviewed.get(finding_id)
+            if review and review["verdict"] != "ok":
+                retry.append({**item, "retry_evidence": review["evidence"]})
+                reasons.add("recheck_not_ok")
+                continue
             if finding_id in green:
                 check = green[finding_id]
                 red = next((row for row in self.events if row["type"] == "FindingTest"
@@ -2430,23 +2687,29 @@ class _Execution:
                             and row["version"] < check["version"]), None)
                 if red is None or red["log_ref"] != item["red_ref"]:
                     raise _Stopped(f"Finding test evidence is missing for {finding_id}")
-                passed = check["status"] == "passed"
+                if check["status"] != "passed":
+                    retry.append({**item, "retry_evidence": check["log_ref"]})
+                    reasons.add("green_failed")
+                    continue
                 evidence = {"red_ref": red["log_ref"], "green_ref": check["log_ref"]}
-                result, reason, feedback = "fixed", "green_failed", check["log_ref"]
+                result = "fixed"
+            elif item.get("red_ref"):
+                raise _Stopped(
+                    f"owner rejected {finding_id} although its test {item['test']} reproduces it "
+                    f"({item['red_ref']}); the owner must decide"
+                )
             else:
-                check = reviewed[finding_id]
-                passed = check["verdict"] == "ok"
-                evidence = {"recheck_ref": check["version"]}
-                result, reason, feedback = "fixed_reviewed", "recheck_not_ok", check["evidence"]
-            if not passed:
-                units = [unit for fix in fixes[finding_id] for unit in fix["units"]]
-                retry.append({**item, "units": units, "retry_evidence": feedback})
-                reasons.add(reason)
-                continue
+                evidence = {"recheck_ref": review["version"]}
+                result = "fixed_reviewed"
             for fix in fixes[finding_id]:
                 if (fix["route_id"], finding_id) not in done:
                     self._append(owners[fix["agent_id"]], "FindingDisposition", finding_id=finding_id, result=result,
                                  **{k: v for k, v in fix.items() if k != "agent_id"}, **evidence)
+            for rejection in rejected[finding_id]:
+                if (rejection["route_id"], finding_id) not in done:
+                    self._append(owners[rejection["agent_id"]], "FindingDisposition", finding_id=finding_id,
+                                 result="rejected", recheck_ref=review["version"],
+                                 **{k: v for k, v in rejection.items() if k != "agent_id"})
         return retry, reasons
 
     def _qa_events(self, kind):
@@ -3580,6 +3843,8 @@ class _Execution:
         prefix = f"ux-{self._stage_epoch('SU')}"
         if self._ux_step("UxCompleted", prefix):
             return
+        if self._uses_sa:
+            cleanup_staged_sources(self.h)
         stage = "SA" if self._uses_sa else "SQ"
         if not self.record.get("acceptance_head" if self._uses_sa else "qa_done"):
             raise _Stopped(f"SU needs passing {stage} evidence")
@@ -3658,14 +3923,18 @@ class _Execution:
         tip = self._head(self.h)
         if pipeline["status"] != "passed" or pipeline["head"] != tip:
             raise _Stopped("The final H head has no passing pipeline")
+        self._audit_coverage_additions(self.record.get("ux_base_head") or tip)
         findings = self._actor_events(integration, "FinalReview")[-1]["findings"]
         dispositions = self._project_report_events(
             "FindingDisposition", "finding_id", "units", "result", "sha", "evidence", "red_ref", "green_ref", "recheck_ref",
+            "coverage_path",
         )
         observations = self._project_report_events(
             "FindingTest", "version", "finding_id", "step", "test", "level", "phase", "status", "head", "log_ref", "locked_files",
         )
-        rechecks = self._project_report_events("FindingRecheck", "version", "finding_id", "step", "verdict", "evidence", "fixes")
+        rechecks = self._project_report_events(
+            "FindingRecheck", "version", "finding_id", "step", "verdict", "evidence", "fixes", "rejections",
+        )
         test_choices = {row["finding_id"]: row for check in self._actor_events(integration, "TurnChecked")
                         if check["result"] in {"queued", "no_changes"} and check.get("gate", {}).get("ok")
                         for row in check.get("finding_tests", ())}
@@ -3677,9 +3946,10 @@ class _Execution:
             choice = test_choices[finding_id]
             reported_findings.append({
                 **item, **{key: choice[key] for key in ("test", "level", "untestable_reason")},
-                "not_reproduced": any(row["step"] == "finding-tests-retry" and row["status"] == "passed" for row in tests),
+                "not_reproduced": any(row["step"] == "finding-tests-retry" and row["phase"] == "red"
+                                      and row["status"] == "passed" for row in tests),
                 "red_ref": next((row["log_ref"] for row in tests if row["phase"] == "red" and row["status"] == "failed"), None),
-                "green_ref": next((row["green_ref"] for row in outcomes if row["result"] == "fixed"), None),
+                "green_ref": next((row["green_ref"] for row in outcomes if row["result"] in {"fixed", "coverage_added"}), None),
                 "finding_tests": tests, "rechecks": [row for row in rechecks if row["finding_id"] == finding_id],
                 "dispositions": outcomes,
             })

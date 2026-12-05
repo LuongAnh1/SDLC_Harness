@@ -76,7 +76,7 @@ def execution_metrics(events: Sequence[dict[str, object]], *, ux_epoch: int | No
     active, busy = {}, Counter()
     outcomes = dict.fromkeys(_RESULTS, 0)
     scope, routes, dispositions = Counter(), [], {}
-    disposition_counts = dict.fromkeys(("fixed", "fixed_reviewed", "rejected"), 0)
+    disposition_counts = dict.fromkeys(("fixed", "fixed_reviewed", "rejected", "coverage_added"), 0)
     tests = dict.fromkeys(("red", "green", "not_reproduced"), 0)
     flaky_reruns = {"passed": 0, "failed": 0}
     flaky_specs = []
@@ -172,7 +172,7 @@ def execution_metrics(events: Sequence[dict[str, object]], *, ux_epoch: int | No
                 tests["red"] += 1
             elif event["phase"] == "green" and event["status"] == "passed":
                 tests["green"] += 1
-            elif event["step"] == "finding-tests-retry" and event["status"] == "passed":
+            elif event["step"] == "finding-tests-retry" and event["phase"] == "red" and event["status"] == "passed":
                 tests["not_reproduced"] += 1
         elif is_finding_repair_round(event):
             finding_repairs += 1

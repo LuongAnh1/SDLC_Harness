@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -25,6 +26,7 @@ import pytest
 from sdlc_harness.application import ApplicationCommand, ApplicationService
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
+from sdlc_harness.events import EventStore
 from sdlc_harness.sources.fixtures import load_use_case
 from sdlc_harness.workflows.phase1 import PhaseOneWorkflow
 from sdlc_harness.agents.requirements.trace_v1 import use_case_segments
@@ -269,7 +271,10 @@ class WorkspaceGitTests(unittest.TestCase):
     def test_phase1_pinned_codex_requirements_reach_a_trace_checkpoint(self) -> None:
         self._exercise_phase1_markdown("codex")
 
-    def _exercise_phase1_markdown(self, backend: str) -> None:
+    def test_phase1_checked_final_revisions_reach_both_owner_checkpoints(self) -> None:
+        self._exercise_phase1_markdown("codex", check_final_revision=True)
+
+    def _exercise_phase1_markdown(self, backend: str, *, check_final_revision: bool = False) -> None:
         settings = dataclass_replace(self.settings, llm_mode="deepseek" if backend == "opencode" else "fake",
                                      phase_worker=backend, phase_codex_model="pinned-refiner",
                                      phase_codex_reviewer_model="pinned-reviewer")
@@ -306,7 +311,8 @@ class WorkspaceGitTests(unittest.TestCase):
         )
         unframed = framed.replace("- Covers: " + ", ".join(clause_ids) + "\n", "")
         revised = framed + "\n## Review responses\n\n- 1: applied.\n"
-        answered = revised + "\nQ-1 answer: HTTP 404 (decided by Q-1)\n"
+        final_draft = revised.replace("- 1: applied.", "- 1: clarified AC-1.") if check_final_revision else revised
+        answered = final_draft.replace("- Affects: AC-1\n", "- Affects: AC-1\n- Answer: HTTP 404\n- Status: answered\n")
         # The owner is asked once; the gap the answer opens is settled by the Refiner as its own marked decision.
         agent_decided = answered.replace(
             "- Web: shows the result.\n",
@@ -349,12 +355,23 @@ class WorkspaceGitTests(unittest.TestCase):
         def respond(prompt, output, model_arg):
             self.assertIn(output, prompt)
             answer = output
+
+            def self_check(expected, code):
+                command = re.search(r"`python -B (docs/sdlc-local/[^`]+\.py)`", prompt)
+                self.assertIsNotNone(command, prompt)
+                result = run([sys.executable, "-B", command[1]], cwd=worktree, capture_output=True, encoding="utf-8")
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertIn(expected, result.stdout)
+
             if "Write the requirements to" in prompt:
                 kind, role = "draft", "refiner"
                 self.assertEqual(output, draft_ref)
                 self.assertIn(source.text.strip(), prompt)
                 self.assertFalse(draft_file.exists())
                 draft_file.write_text(unframed, encoding="utf-8")
+                if backend == "codex":
+                    self_check("AC-1: add a 'Covers:' line", 1)
+                    draft_file.write_text(framed, encoding="utf-8")
             elif "checked the frame of your requirements" in prompt:
                 kind, role = "frame", "refiner"
                 self.assertIn("AC-1: add a 'Covers:' line", prompt)
@@ -362,45 +379,78 @@ class WorkspaceGitTests(unittest.TestCase):
                 draft_file.write_text(framed, encoding="utf-8")
             elif "# Review the answered requirements" in prompt:
                 kind, role = "answered_review", "reviewer"
-                if sum(call["kind"] == "answered_review" for call in calls) == 0:
+                reviews = sum(call["kind"] == "answered_review" for call in calls)
+                if reviews == 0:
                     self.assertEqual(draft_file.read_text(encoding="utf-8"), answered)
+                    if check_final_revision:
+                        self.assertIn("feedback on the draft before the owner's answers", prompt)
                     (worktree / output).write_text("1. AC-1: an incomplete publish is open; propose 422.\n", encoding="utf-8")
                 else:
                     self.assertEqual(draft_file.read_text(encoding="utf-8"), agent_decided)
-                    answer = "OK"
+                    self.assertIn("Review the whole revised document", prompt)
+                    if check_final_revision:
+                        self.assertEqual(reviews, 1)
+                        (worktree / output).write_text("1. AC-1: clarify refusal details without changing the answer.\n",
+                                                       encoding="utf-8")
+                    else:
+                        answer = "OK"
             elif "# Revise the answered requirements" in prompt:
                 kind, role = "answered_revise", "refiner"
                 self.assertIn("agent_decided", prompt)
-                self.assertEqual(draft_file.read_text(encoding="utf-8"), answered)
-                draft_file.write_text(agent_decided, encoding="utf-8")
+                second = any(call["kind"] == "answered_revise" for call in calls)
+                baseline = agent_decided if second else answered
+                self.assertEqual(draft_file.read_text(encoding="utf-8"), baseline)
+                if backend == "codex":
+                    draft_file.write_text(baseline.replace("- Answer: HTTP 404", "- Answer: HTTP 409"), encoding="utf-8")
+                    self_check("Q-1: its 'Answer:' line changed after the answers", 1)
+                text = agent_decided.replace("- 1: clarified AC-1.", "- 1: clarified refusal details.") if second else agent_decided
+                draft_file.write_text(text, encoding="utf-8")
             elif "You are the independent Requirement Reviewer" in prompt:
                 kind, role = "review", "reviewer"
                 self.assertNotIn(source.text.strip(), prompt)
-                if sum(call["kind"] == "review" for call in calls) == 0:
+                self.assertIn("An open decision is ready for the owner", " ".join(prompt.split()))
+                reviews = sum(call["kind"] == "review" for call in calls)
+                if reviews == 0:
+                    self.assertNotIn("Recheck the previous findings", prompt)
                     self.assertEqual(draft_file.read_text(encoding="utf-8"), framed)
                     (worktree / output).write_text("1. AC-1: make the criterion observable.\n", encoding="utf-8")
                 else:
+                    self.assertIn("Recheck the previous findings", prompt)
+                    self.assertNotIn("Review the whole revised document", prompt)
                     self.assertIn("Review responses", draft_file.read_text(encoding="utf-8"))
-                    answer = "The document now covers the use case.\n\nOK"
+                    if check_final_revision:
+                        self.assertEqual(reviews, 1)
+                        (worktree / output).write_text("1. AC-1: clarify the observable outcome.\n", encoding="utf-8")
+                    else:
+                        answer = "The document now covers the use case.\n\nOK"
             elif "Revise the requirements" in prompt:
                 kind, role = "revise", "refiner"
+                self.assertIn("Trace every changed AC or question to related ACs and questions", prompt)
                 # A rejected revision restarts from the reviewed round, and the Refiner is told so.
-                self.assertEqual(draft_file.read_text(encoding="utf-8"), framed)
-                rerun = any(call["kind"] == "revise" for call in calls)
+                attempts = sum(call["kind"] == "revise" for call in calls)
+                second = attempts >= 2
+                self.assertEqual(draft_file.read_text(encoding="utf-8"), revised if second else framed)
+                rerun = attempts == 1
                 self.assertEqual("Your previous edit was rejected and discarded" in prompt, rerun)
-                draft_file.write_text(revised, encoding="utf-8")
+                draft_file.write_text(final_draft if second else revised, encoding="utf-8")
             elif "Write the open questions file" in prompt:
                 kind, role = "questions", "refiner"
+                if backend == "codex":
+                    (worktree / output).write_text('{"questions": []}', encoding="utf-8")
+                    self_check("Q-1", 1)
                 (worktree / output).write_text(json.dumps({"questions": [question]}), encoding="utf-8")
             elif "# Apply the answers" in prompt:
                 kind, role = "answers", "refiner"
                 self.assertIn("Q-1 (the owner accepted your recommended option): HTTP 404", prompt)
-                self.assertEqual(draft_file.read_text(encoding="utf-8"), revised)
+                self.assertEqual(draft_file.read_text(encoding="utf-8"), final_draft)
                 draft_file.write_text(answered, encoding="utf-8")
             elif "Convert the requirements to the trace JSON" in prompt:
                 kind, role = "convert", "refiner"
                 self.assertIn("docs/sdlc-local/source-", prompt)
                 (worktree / output).write_text("{not json", encoding="utf-8")
+                if backend == "codex":
+                    self_check("The file is not valid JSON (", 1)
+                    (worktree / output).write_text(json.dumps(trace), encoding="utf-8")
             else:
                 kind, role = "fix", "refiner"
                 self.assertIn("failed these Harness checks", prompt)
@@ -408,6 +458,8 @@ class WorkspaceGitTests(unittest.TestCase):
                 (worktree / output).write_text(json.dumps(trace), encoding="utf-8")
             if backend == "codex":
                 expected = pin["reviewer_model" if role == "reviewer" else "model"]
+                if role == "refiner":
+                    self_check("OK", 0)
             else:
                 expected = settings.phase1_opencode_reviewer_model if role == "reviewer" else settings.phase1_opencode_model
             self.assertEqual(model_arg, expected)
@@ -481,6 +533,8 @@ class WorkspaceGitTests(unittest.TestCase):
             )
             self.assertEqual(waiting["status"], "waiting_requirement_clarification")
             self.assertEqual([item["id"] for item in waiting["pending_checkpoint"]["questions"]], ["Q-1"])
+            if check_final_revision:
+                self.assertEqual(set(waiting["pending_checkpoint"]["review_limit_reached"]), {"draft"})
             with self.assertRaises(HarnessError):
                 PhaseOneWorkflow(continued).answer_clarification(
                     run_id=run_id, question_id="Q-1", answer="a", answered_by="owner",
@@ -493,38 +547,58 @@ class WorkspaceGitTests(unittest.TestCase):
             index.assert_called_once()
 
         self.assertEqual(response["status"], "waiting_requirement_approval")
-        self.assertEqual(
-            [call_id.rsplit("-", 2)[0] for call_id in pauses],
-            [
-                "requirement-markdown-draft",
-                "requirement-markdown-frame-r2",
-                "requirement-markdown-review-r2",
-                "requirement-markdown-revise-r3",
-                "requirement-markdown-revise-r3",
-                "requirement-markdown-review-r3",
-                "requirement-markdown-questions-a1",
-                "requirement-markdown-answers",
-                "requirement-markdown-answered-review-r1",
-                "requirement-markdown-answered-revise-r2",
-                "requirement-markdown-answered-review-r2",
-                "requirement-json-conversion-a1",
-                "requirement-json-conversion-a2",
-            ],
-        )
-        self.assertEqual(
-            [call["kind"] for call in calls],
-            [
-                "draft", "frame", "review", "revise", "revise", "review", "questions", "answers",
-                "answered_review", "answered_revise", "answered_review", "convert", "fix",
-            ],
-        )
+        if check_final_revision:
+            limits = response["pending_checkpoint"]["review_limit_reached"]
+            self.assertEqual(set(limits), {"draft", "answered"})
+            for stage, artifact in (("draft", "requirement_markdown_review_r2.md"),
+                                    ("answered", "requirement_markdown_answered_review_r2.md")):
+                self.assertEqual(limits[stage]["revision"], 2)
+                self.assertFalse(limits[stage]["reviewed"])
+                self.assertTrue(limits[stage]["feedback_artifact"].endswith(artifact))
+            self.assertEqual(sum(call["kind"] == "review" for call in calls), 2)
+            self.assertEqual(sum(call["kind"] == "answered_review" for call in calls), 2)
+            self.assertIn("kiểm tra bằng máy", response["summary_for_user"])
+            return
+        first_review_round = 1 if backend == "codex" else 2
+        revision_round = first_review_round + 1
+        expected_pauses = [
+            "requirement-markdown-draft",
+            f"requirement-markdown-review-r{first_review_round}",
+            f"requirement-markdown-revise-r{revision_round}",
+            f"requirement-markdown-revise-r{revision_round}",
+            f"requirement-markdown-review-r{revision_round}",
+            "requirement-markdown-questions-a1",
+            "requirement-markdown-answers",
+            "requirement-markdown-answered-review-r1",
+            "requirement-markdown-answered-revise-r2",
+            "requirement-markdown-answered-review-r2",
+            "requirement-json-conversion-a1",
+        ]
+        expected_calls = [
+            "draft", "review", "revise", "revise", "review", "questions", "answers",
+            "answered_review", "answered_revise", "answered_review", "convert",
+        ]
+        expected_rounds = ["draft", "revise"]
+        if backend == "opencode":
+            expected_pauses.insert(1, "requirement-markdown-frame-r2")
+            expected_pauses.append("requirement-json-conversion-a2")
+            expected_calls.insert(1, "frame")
+            expected_calls.append("fix")
+            expected_rounds.insert(1, "frame_fix")
+        self.assertEqual([call_id.rsplit("-", 2)[0] for call_id in pauses], expected_pauses)
+        self.assertEqual([call["kind"] for call in calls], expected_calls)
+        if backend == "codex":
+            events = EventStore(runtime_root=self.store.runtime_root).read(run_id=run_id)["events"]
+            turns = [row for row in events if row["type"] == "codex_call_completed"]
+            self.assertEqual(len(turns), len(expected_calls))
+            self.assertEqual({row["phase"] for row in turns}, {"requirement_drafting"})
         checkpoint = response["pending_checkpoint"]
         self.assertEqual(checkpoint["artifact_ref"], "requirement_trace_v1_r1")
         self.assertEqual(checkpoint["counts"]["decisions"], 2)
         artifacts = self.store.read_state(run_id)["latest_artifacts"]
         self.assertNotIn("requirement_model", artifacts)
         record = json.loads((self.harness_root / artifacts["requirement_markdown_flow"]).read_text(encoding="utf-8"))
-        self.assertEqual([item["kind"] for item in record["rounds"]], ["draft", "frame_fix", "revise"])
+        self.assertEqual([item["kind"] for item in record["rounds"]], expected_rounds)
         self.assertEqual([item["kind"] for item in record["answered_rounds"]], ["answers", "revise"])
         stored = json.loads((self.harness_root / artifacts["requirement_trace"]).read_text(encoding="utf-8"))
         self.assertEqual(stored["decisions"][0]["question_id"], "Q-1")

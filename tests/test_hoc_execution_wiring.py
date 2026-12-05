@@ -131,7 +131,7 @@ def run(workspace, monkeypatch):
 
     monkeypatch.setattr(wiring, "CodexWorker", new_worker)
     monkeypatch.setattr(wiring, "run_hoc_execution", advance)
-    def fake_gate(*, store, run_id, verification_policy, extra_stage_ids=()):  # the keywords of make_merge_gate
+    def fake_gate(*, store, run_id, verification_policy, extra_stage_ids=(), typecheck_only=False):
         assert store is not None and run_id == RUN and verification_policy.stage_ids
         fakes["gates"].append(tuple(extra_stage_ids))
         return lambda root: early.GREEN
@@ -534,11 +534,21 @@ def test_rerun_qa_starts_a_new_sa_epoch_and_bundles_the_lane(run, monkeypatch):
     final = execute("continue-run")
     assert final["status"] == FINAL and "acceptance_evidence_ref" in final["pending_checkpoint"]
     head = GIT(h, "rev-parse", "HEAD")
+    stale = h / "acceptance-1234abcd"
+    stale.mkdir()
+    store._write_json(stale / ".sdlc-acceptance-stage.json",
+                      {"stage": stale.name, "owner_pid": 1001, "worker_pid": None})
+    monkeypatch.setattr("sdlc_harness.workflows.acceptance_runtime.process_alive", lambda pid: False)
+    report = store.run_dir(RUN) / "hoc_execution" / "sa" / "sa-0" / "playwright-report-acceptance-1234abcd.json"
+    report.parent.mkdir(parents=True)
+    report.write_bytes(b"{}")
     assert execute("rerun-qa", reason="fresh acceptance measurements")["status"] == FINAL
+    assert not stale.exists()
     assert epochs == [0, 1] and GIT(h, "rev-parse", "HEAD") == head
     assert [role for role, *_ in fakes["worker"].calls].count("reviewer-final") == 1
     audit = store.repo_root / store.read_state(RUN)["recoveries"][-1]["audit_dir"]
     assert (audit / flow.acceptance.EVIDENCE_JSON).is_file()
+    assert (audit / "sa" / "sa-0" / report.name).read_bytes() == b"{}"
     assert GIT(root, "bundle", "list-heads", str(audit / "acceptance.bundle")).split()[0] == GIT(root, "rev-parse", "HEAD")
 
 

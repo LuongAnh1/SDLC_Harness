@@ -28,6 +28,7 @@ from ..llm.phase_worker import phase_worker
 from ..llm.step_review import ReviewableLlmClient
 from ..repo_context.plan_facts import RepoFacts, repo_facts_for_profile
 from ..storage.runtime import RuntimeStore
+from . import phase_self_check
 
 PLAN_FLOW_VERSION = "plan_graph_v1"
 FLOW_RECORD = "plan_graph_flow_v1.json"
@@ -104,12 +105,16 @@ class _PlanFlow:
         design_ref = self.worker.stage("plan-design", ".md", self.design_markdown)
         report_ref = self.worker.stage("plan-graph-report", ".md", report)
         output_ref = self.worker.local_ref(pp.PLANNER_OUTPUT_NAME)
+        self_check = phase_self_check.instruction(
+            self.worker, "planner-self-check", output_ref, _planner_issues,
+            {"plan": plan_all, "requirement": self.requirement},
+        )
 
         attempts: list[dict[str, object]] = self.record.setdefault("planner", [])
         if not attempts:
             prompt = pp.planner_prompt(design_ref=design_ref, report_ref=report_ref, output_ref=output_ref,
                                        plan_all=plan_all, requirement=self.requirement)
-            self._turn("plan-planner", "Planner", prompt, output_ref, fresh=True)
+            self._turn("plan-planner", "Planner", prompt + self_check, output_ref, fresh=True)
             self._add_attempt(attempts, output_ref, plan_all)
         while attempts[-1]["issues"]:
             if len(attempts) > FORMAT_REPAIR_LIMIT:
@@ -123,10 +128,11 @@ class _PlanFlow:
                 f"The Harness checked your answer at {output_ref} mechanically and found these issues:\n"
                 + "\n".join(f"- {issue}" for issue in attempts[-1]["issues"])
                 + "\n\nFix only these and keep every other row and decision as it is. Keep the layout of the first "
-                "instruction (## Reliance, ## Base, ## Stubs, ## Tests, ## Notes).\n\n"
+                "instruction, including ## Test owners when requested.\n\n"
                 f"When you are done, reply with only this relative path: {output_ref}"
             )
-            self._turn(f"plan-planner-fix-r{len(attempts) + 1}", "Planner format fix", prompt, output_ref, fresh=False)
+            self._turn(f"plan-planner-fix-r{len(attempts) + 1}", "Planner format fix", prompt + self_check,
+                       output_ref, fresh=False)
             self._add_attempt(attempts, output_ref, plan_all)
 
         parsed = attempts[-1]["parsed"]
@@ -134,7 +140,8 @@ class _PlanFlow:
         kept = pp.kept_reliance(parsed, plan_all)
         intents = pp.test_intents(parsed, plan_all)
         plan = pg.build_plan_graph(self.trace, facts, k=self.k, reliance=kept, fixed_base=option["base"],
-                                   fixed_stubs=option["stubs"], test_intents=intents)
+                                   fixed_stubs=option["stubs"], test_intents=intents,
+                                   test_owners=parsed.get("test_owners", ()))
         rows = parsed["rows"]
         plan["planner"] = {
             "output_artifact": attempts[-1]["artifact"],
@@ -290,6 +297,10 @@ class _PlanFlow:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         return self.store.relative(path)
+
+
+def _planner_issues(text: str, data: dict, _repo_file_exists: Callable[[str], bool]) -> list[str]:
+    return pp.planner_issues(pp.parse_planner(text), data["plan"], data["requirement"])
 
 
 def _notes(plan: dict[str, object]) -> str:

@@ -4,6 +4,7 @@ import { test, qaStep as evidenceStep, acceptancePage, acceptanceResponse, accep
 import { requestApi as send, readData as query } from "./api-fixture";
 export { test, expect };
 export { uniqueName, reseed } from "./sq-fixture";
+export { requireValue } from "./api-fixture";
 
 type Layer = "api" | "data" | "web";
 const activeLayer = new AsyncLocalStorage<Layer>();
@@ -16,18 +17,20 @@ export function browserPage() {
 }
 
 export async function requestApi(...args: Parameters<typeof send>) {
+  if (inWebStep()) throw Error("Use page controls instead of requestApi inside a web qaStep");
   const response = await send(...args);
   acceptanceResponse({ method: args[0], path: args[1], ...response });
   return response;
 }
 
 export async function readData(...args: Parameters<typeof query>) {
+  if (inWebStep()) throw Error("Use page observations instead of readData inside a web qaStep");
   const rows = await query(...args);
   acceptanceRows(rows);
   return rows;
 }
 
-export async function qaStep<T>(ids: string[], layer: Layer, title: string, fn: () => T | Promise<T>): Promise<T> {
+export async function qaStep<T>(ids: string[], layer: Layer, title: string, fn: () => T | Promise<T>): Promise<T | undefined> {
   const info = test.info();
   const ordinal = (ordinals.get(info) ?? 0) + 1;
   ordinals.set(info, ordinal);
@@ -40,13 +43,13 @@ export async function qaStep<T>(ids: string[], layer: Layer, title: string, fn: 
       } catch (error) {
         status = error instanceof Error && "matcherResult" in error ? "failed" : "error";
         detail = String(error);
-        return undefined as T;
+        return undefined;
       }
     }));
   } catch (error) {
     status = "error";
     detail = String(error);
-    return undefined as T;
+    return undefined;
   } finally {
     const trial = info.project.name === "acceptance-timing" ? info.repeatEachIndex + 2 : 1;
     await info.attach("acceptance-check", {

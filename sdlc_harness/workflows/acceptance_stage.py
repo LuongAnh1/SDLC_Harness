@@ -14,12 +14,22 @@ from ..storage import RuntimeActionLock
 from ..storage.runtime import utc_now_iso
 from .acceptance_checks import ADDENDUM_APPEND_ERROR, append_only, check_appended_decisions
 from .acceptance_lane import _Lane, _lane_file, _latest, lane_root
-from .acceptance_runtime import API_FILE, API_ORIGIN, BASELINE_ROOT, WEB_FILE, run_full, typecheck
+from .acceptance_runtime import API_FILE, API_ORIGIN, BASELINE_ROOT, WEB_FILE, cleanup_staged_sources, run_full, typecheck
 from .acceptance_self_check import check_adapter, check_tests, output_paths
 
 EVIDENCE_JSON = "acceptance_evidence_v1.json"
 EVIDENCE_MD = "acceptance_evidence_v1.md"
 _REVIEW_DATA = "review-evidence.json"
+_WEB_OBSERVATIONS = (
+    "Use actual page controls for web actions and report only what the page displays: visible text, controls and "
+    "their state, the displayed rows and the current URL. Leave invisible fields absent. Do not call API or "
+    "database helpers, send requests directly (including page.request or fetch in page.evaluate), use network "
+    "response bodies as page evidence, or synthesize notices or navigation after a click. For actor-dependent "
+    "actions, confirm the requested user is signed in before acting. If needed, open the sign-in page through "
+    "the app's sign-in control, wait for the form, fill and submit it, then verify the signed-in user's visible "
+    "identity before going to the target page. Use a guest session for visitor actions. If a control is absent "
+    "or disabled, report its observed state instead of attempting the operation through another layer."
+)
 
 
 def check_text(row):
@@ -52,6 +62,7 @@ def run_acceptance(flow):
             stage.lane._append("AcceptanceStageStarted", action=stage.prefix)
         stage.lane._set_status("running", pid=os.getpid())
         try:
+            cleanup_staged_sources(flow.h)
             stage.run()
         except Exception as exc:
             stage.lane._set_status("blocked", last_error={"error_code": "acceptance_sa_blocked", "message": str(exc)})
@@ -104,7 +115,8 @@ class _AcceptanceStage:
         self._launcher("review_check.py", "hoc_qa_selfcheck", "acceptance_review_main(root)")
         self._launcher("adapter_check.py", "acceptance_runtime",
                        "adapter_self_check(root, sys.argv[1] if len(sys.argv) > 1 else 'web', full=True)")
-        self.lane._stage_self_check(extra_writes=(API_FILE, WEB_FILE))
+        self.strict_steps = (_latest(lane.rows, "DraftChecked", step=1) or {}).get("strict_steps", False)
+        self.lane._stage_self_check(extra_writes=(API_FILE, WEB_FILE), strict_steps=self.strict_steps)
 
     def _launcher(self, name, module, invocation):
         source = str(Path(__file__).resolve().parents[2])
@@ -205,18 +217,19 @@ class _AcceptanceStage:
                 (self.ctx.acceptance_typecheck or typecheck)(self.flow.h, self.lane.root, self.checks, full=True)
                 return
             prompt = (
-                "Read adapter.d.ts and approved-design.md. Work only in " + ", ".join(sorted(paths)) + ". "
+                f"Read adapter.d.ts and approved-design.md. Work only in {', '.join(sorted(paths))}. "
                 "Export an object literal named web with all web actions. "
-                + ("Repair the web mapping to fit the current UI and preserve the approved outcomes. " if self.ux else
-                   "For API repairs export api with all API/data actions. ") +
-                "Use browserPage() from '../transport' inside web actions (reseed() there reloads the seed). "
-                "You can observe the running app "
-                "with the browser MCP when available or python adapter_probe.py METHOD /path for the API. "
-                "Return normalized outcomes from the app. No assertions or test edits. "
-                "What the page or response does not show stays absent (r5 P19): never fill it from the request, a "
-                "hint or a default. "
-                "Run python adapter_check.py web and, if editing the API adapter, python adapter_check.py api. "
-                "Answer DONE.\nRequired web actions: " + ", ".join(sorted(needed)) + "\n" + json.dumps(list(feedback))
+                + ("Repair the web mapping to fit the current UI and preserve the approved outcomes. " if self.ux else "")
+                + "In adapter/web.ts, use browserPage() from '../web-transport' inside web actions. "
+                "It returns a Playwright Page. reseed() from the same module reloads the seed. "
+                "Observe the running UI with the browser MCP when available. "
+                + _WEB_OBSERVATIONS + " "
+                + ("For adapter/api.ts only, export api with all API/data actions and use '../transport'. "
+                   "To inspect the API for this file, use python adapter_probe.py METHOD /path. " if "api" in layers else "")
+                + "Return observations, never fill missing fields from a request, a hint or a default. "
+                "No assertions or test edits. Run python adapter_check.py web. "
+                + ("Run python adapter_check.py api too. " if "api" in layers else "")
+                + f"Answer DONE.\nRequired web actions: {', '.join(sorted(needed))}\n{json.dumps(list(feedback))}"
             )
             if self._previous("AccAdapterAcceptedWithFindings", step):
                 # r5 P43: a replay keeps the adapter the last revision wrote; only the mechanical checks run again.
@@ -238,8 +251,9 @@ class _AcceptanceStage:
                     if names:
                         prompt_review = ("## Review again\n" if feedback or revision else "") + (
                             f"Check adapter/{layer}.ts against adapter.d.ts and approved-design.md. "
-                            "Judge whether every outcome is derived from the running app. Return "
-                            "| Action | Verdict | Problem | with honest, invents or wrong_mapping."
+                            + (_WEB_OBSERVATIONS if layer == "web" else
+                               "Judge each API/data outcome against the real request, response or data observation.")
+                            + " Return | Action | Verdict | Problem | with honest, invents or wrong_mapping."
                         )
                         findings = self._review_table(step, "adapter-honesty", prompt_review, names)
                         issues.extend({"layer": layer, **row} for row in findings)
@@ -290,7 +304,7 @@ class _AcceptanceStage:
                                 "Run python self_check.py. Answer DONE.\n" + json.dumps(rows), step=step, writable=paths)
             if bad:
                 raise ValueError(f"Acceptance test repair exceeded scope: {sorted(bad)}")
-            check_tests(self.lane.root, self.checks, extra_writes=self.lane.outputs)
+            check_tests(self.lane.root, self.checks, extra_writes=self.lane.outputs, strict_steps=self.strict_steps)
             (self.ctx.acceptance_typecheck or typecheck)(self.flow.h, self.lane.root, self.checks, full=True)
             if self._review_table(step, "tests-review", "## Review again\nCompare the acceptance tests with checks.md "
                                   "and addendum.md. Check each Allowed outcome and each timing action. Return "
@@ -460,6 +474,8 @@ class _AcceptanceStage:
         start = next(row["started_at"] for row in reversed(flow.events) if row["type"] == "StageStarted" and row["stage"] == "SA")
         seconds = lambda a, b: (datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds()
         baseline = _latest(lane.rows, "AcceptanceBaseline")
+        if baseline:
+            baseline = _latest(lane.rows, "AcceptanceBaselineDiagnosed", control_version=baseline["version"]) or baseline
         evidence["metrics"] = {"wall_seconds": round(seconds(start, utc_now_iso()), 3),
                                "llm_minutes": round(sum(seconds(row["started_at"], row["ended_at"]) for row in rows) / 60, 3),
                                "tokens": sum((row.get("usage") or {}).get("total_tokens", 0) or 0 for row in rows),

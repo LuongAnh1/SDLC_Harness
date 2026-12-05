@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
-from ...repo_context.plan_facts import _COMMENTS, is_barrel
+from ...repo_context.plan_facts import _COMMENTS, barrel_statements, is_barrel
 from ...repo_context.providers import _REEXPORT
 
 _FAILURES = {"own_gate_failed", "merge_conflict", "integration_gate_failed"}
@@ -32,6 +33,12 @@ class GateResult:
 
 
 @dataclass(frozen=True)
+class PreexistingGate:
+    head: str
+    files: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class QueueResult:
     result: str
     files: tuple[str, ...] = ()
@@ -41,6 +48,7 @@ class QueueResult:
     error: str = ""
     sha: str | None = None
     conflict_markers: tuple[str, ...] = ()
+    preexisting_gate: PreexistingGate | None = None
 
 
 @dataclass(frozen=True)
@@ -200,6 +208,27 @@ def _status(root: Path) -> bytes:
     ).stdout
 
 
+def worktree_blob(root: Path, path: str, *, write=False) -> str | None:
+    file = root / path
+    if not file.is_file() or file.is_symlink() or file.resolve() != file:
+        return None
+    options = ("-w",) if write else ()
+    return _git(root, "hash-object", *options, f"--path={path}", "--", path).stdout.decode().strip()
+
+
+def locked_test_edits(root, locks, files, *, write=False):
+    keys = {os.path.normcase(path): path for path in locks}
+    edits = {}
+    for path in sorted(files):
+        locked = keys.get(os.path.normcase(path))
+        if locked is None:
+            continue
+        new = worktree_blob(root, path, write=write) if locked == path else None
+        if new != locks[locked]["blob"]:
+            edits[path] = (locks[locked], new)
+    return edits
+
+
 def _clean_head(root: Path) -> str:
     head = _head_without_merge(root)
     if _status(root):
@@ -292,25 +321,70 @@ def check_merge_resolution(
     return QueueResult("queued" if checked.ok else "own_gate_failed", gate=checked, sha=sha)
 
 
-def _barrel_gate(root: Path, paths: Iterable[str]) -> GateResult | None:
-    for path in sorted(paths):
-        entry = _git(root, "ls-tree", "-z", "HEAD", "--", f":(literal){path}").stdout
-        source = _git(root, "show", f"HEAD:{path}").stdout if entry.startswith(b"100") else b""
-        text = source.decode("utf-8", errors="replace")
-        if not is_barrel(text):
-            return GateResult(False, "G11", f"{path} must contain only re-exports", "")
-        names: set[str] = set()
-        for match in _REEXPORT.finditer(_COMMENTS.sub("", text)):
-            clause = match[1]
-            if clause == "*":
-                continue  # The typecheck gate resolves names behind wildcard re-exports.
-            specifiers = clause[1:-1].split(",") if clause.startswith("{") else [clause]
-            for specifier in filter(None, (part.strip() for part in specifiers)):
-                name = re.split(r"\s+as\s+", re.sub(r"^type\s+", "", specifier))[-1].strip("\"'")
-                if name in names:
-                    return GateResult(False, "G11", f"{path} has duplicate export {name}", "")
-                names.add(name)
+def _barrel_source(root: Path, revision: str, path: str) -> str:
+    entry = _git(root, "ls-tree", "-z", revision, "--", f":(literal){path}").stdout
+    source = _git(root, "show", f"{revision}:{path}").stdout if entry.startswith(b"100") else b""
+    return source.decode("utf-8", errors="replace")
+
+
+def _named_reexports(text: str) -> Iterable[str]:
+    for match in _REEXPORT.finditer(_COMMENTS.sub("", text)):
+        clause = match[1]
+        if clause == "*":
+            continue  # The typecheck gate resolves names behind wildcard re-exports.
+        specifiers = clause[1:-1].split(",") if clause.startswith("{") else [clause]
+        for specifier in filter(None, (part.strip() for part in specifiers)):
+            yield re.split(r"\s+as\s+", re.sub(r"^type\s+", "", specifier))[-1].strip("\"'")
+
+
+def _barrel_failure(path: str, text: str) -> GateResult | None:
+    if not is_barrel(text):
+        return GateResult(False, "G11", f"{path} must contain only re-exports", "")
+    names: set[str] = set()
+    for name in _named_reexports(text):
+        if name in names:
+            return GateResult(False, "G11", f"{path} has duplicate export {name}", "")
+        names.add(name)
     return None
+
+
+def barrel_gate(root: Path, paths: Iterable[str]) -> GateResult | None:
+    """Validate the specified barrels on the committed HEAD with G11."""
+    for path in sorted(paths):
+        if failure := _barrel_failure(path, _barrel_source(root, "HEAD", path)):
+            return failure
+    return None
+
+
+def _only_added_reexports(before: str, after: str) -> bool:
+    old = Counter(barrel_statements(before))
+    new = Counter(barrel_statements(after))
+    if old - new:
+        return False
+    added = ";\n".join((new - old).elements())
+    if not added:
+        return True
+    if not is_barrel(added):
+        return False
+    names = list(_named_reexports(added))
+    return len(names) == len(set(names)) and not set(names).intersection(_named_reexports(before))
+
+
+def _preexisting_g11(root: Path, paths: Iterable[str], head: str, fork: str, sha: str) -> PreexistingGate | None:
+    """Prove every failed barrel was already invalid and both deltas only added fresh re-exports."""
+    failed = []
+    for path in sorted(paths):
+        merged = _barrel_source(root, "HEAD", path)
+        failure = _barrel_failure(path, merged)
+        if failure is None:
+            continue
+        before = _barrel_source(root, head, path)
+        if not before.strip() or _barrel_failure(path, before) != failure or not _only_added_reexports(before, merged):
+            return None
+        if not _only_added_reexports(_barrel_source(root, fork, path), _barrel_source(root, sha, path)):
+            return None
+        failed.append(path)
+    return PreexistingGate(head, tuple(failed)) if failed else None
 
 
 def merge_commit(
@@ -354,12 +428,13 @@ def merge_commit(
             barrel_paths = set(barrels)
             touched = (_changed(root, head, merged_head) | _changed(root, fork, sha)) & barrel_paths if barrel_paths else ()
             checked = gate(root)
-            barrel_check = _barrel_gate(root, touched)
+            barrel_check = barrel_gate(root, touched)
             if not checked.ok or barrel_check is not None:
                 suspects = _git(root, "rev-list", "--reverse", "--topo-order", f"{fork}..{head}")
+                preexisting = _preexisting_g11(root, touched, head, fork, sha) if checked.ok else None
                 return QueueResult(
                     "integration_gate_failed", gate=barrel_check if checked.ok else checked, integration_head=head,
-                    suspects=tuple(suspects.stdout.decode("ascii").splitlines()),
+                    suspects=tuple(suspects.stdout.decode("ascii").splitlines()), preexisting_gate=preexisting,
                 )
             keep = True
             return QueueResult("merged", gate=checked, integration_head=merged_head)

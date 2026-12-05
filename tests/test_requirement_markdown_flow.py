@@ -5,7 +5,9 @@ from __future__ import annotations
 from contextlib import contextmanager
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 from sdlc_harness.agents.requirements.trace_v1 import (
     coverage_issues,
@@ -19,6 +21,8 @@ from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.llm.opencode import OpenCodeWorker, final_answer
 from sdlc_harness.workflows.phase1 import PhaseOneWorkflow
 from sdlc_harness.workflows.requirement_markdown_flow import (
+    _DRAFT_STAGE,
+    _MarkdownFlow,
     agent_decisions,
     agent_defaults,
     answered_document_issues,
@@ -65,6 +69,24 @@ def exists(path: str) -> bool:
 
 
 class FrameTests(unittest.TestCase):
+    def test_last_revision_still_requires_valid_frame(self) -> None:
+        flow = object.__new__(_MarkdownFlow)
+        flow.run_id = "run_final_revision"
+        flow.worker = SimpleNamespace(repo_file_checker=lambda: exists)
+        flow._artifact_text = Mock(return_value="No requirement clauses or acceptance criteria.")
+        flow._write_record = Mock()
+        flow._review = Mock(side_effect=AssertionError("Reviewer should not see the invalid revision"))
+        rounds = [
+            {"round": index, "kind": kind, "markdown_artifact": f"draft-{index}.md"}
+            for index, kind in enumerate(("draft", "revise", "revise", "frame_fix", "frame_fix"), 1)
+        ]
+
+        with self.assertRaises(HarnessError) as error:
+            flow._review_loop(_DRAFT_STAGE, rounds, "source.txt", "draft.md", {"source": SOURCE})
+
+        self.assertEqual(error.exception.error_code, "requirement_frame_invalid")
+        flow._review.assert_not_called()
+
     def test_segments_skip_headings_and_fragments(self) -> None:
         self.assertEqual(
             use_case_segments(SOURCE),

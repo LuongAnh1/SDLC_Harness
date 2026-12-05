@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,6 +15,7 @@ from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.interfaces.cli import _settings_from_args, build_parser, command_from_args
 from sdlc_harness.profiles import build_profile_snapshot
 from sdlc_harness.storage.runtime import RuntimeStore
+from sdlc_harness.workflows.requirement_markdown_flow import ANSWERS_RECORD
 
 
 class ApplicationCommandTests(unittest.TestCase):
@@ -90,6 +92,15 @@ class ApplicationCommandTests(unittest.TestCase):
             settings = _settings_from_args(args)
         self.assertEqual(settings.sync_mode, "mock")
 
+    def test_cli_markdown_answers_reject_duplicate_or_malformed_question_arguments(self) -> None:
+        argv = ["answer-markdown-questions", "--run-id", "run_1", "--answered-by", "owner"]
+        for answers in (["--answer", "Q-1"], ["--answer", "Q-1=first", "--answer", "Q-1=second"]):
+            with self.subTest(answers=answers):
+                args = build_parser().parse_args(argv + answers)
+                with self.assertRaises(HarnessError) as error:
+                    command_from_args(args)
+                self.assertEqual(error.exception.error_code, "requirement_answers_invalid")
+
 
 class ApplicationServiceTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -153,6 +164,26 @@ class ApplicationServiceTests(unittest.TestCase):
         workflow_type.return_value.get_status.assert_called_once_with(run_id="run_1")
         settings = workflow_type.call_args.args[0]
         self.assertEqual(settings.runtime_root, self.runtime_root.resolve())
+
+    def test_cli_answers_markdown_questions_in_one_batch(self) -> None:
+        self.write_state(status="waiting_requirement_clarification", pending_checkpoint={
+            "checkpoint": "requirement_markdown_questions",
+            "questions": [{"id": "Q-1"}, {"id": "Q-2", "suggested_answer": "Use the default"}],
+        })
+        args = build_parser().parse_args([
+            "answer-markdown-questions", "--run-id", "run_1", "--answered-by", "owner",
+            "--answer", "Q-1=Keep x=y", "--runtime-root", str(self.runtime_root),
+        ])
+        with patch("sdlc_harness.application.service.PhaseOneWorkflow.continue_requirement_run",
+                   return_value={"status": "waiting_requirement_approval"}) as continued:
+            result = self.service.execute(command_from_args(args))
+        self.assertEqual(result["status"], "waiting_requirement_approval")
+        continued.assert_called_once_with(run_id="run_1")
+        store = RuntimeStore(repo_root=self.root, runtime_root=self.runtime_root)
+        records = json.loads(store.artifact_path("run_1", ANSWERS_RECORD).read_bytes())["answers"]
+        self.assertEqual([(row["question_id"], row["answer"], row["source"]) for row in records], [
+            ("Q-1", "Keep x=y", "owner"), ("Q-2", "Use the default", "suggested_answer"),
+        ])
 
     def test_get_status_rejects_run_id_path_traversal_before_reading_state(self) -> None:
         escaped = self.runtime_root / "escaped" / "state.json"

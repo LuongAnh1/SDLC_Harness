@@ -49,6 +49,8 @@ def build_parser() -> argparse.ArgumentParser:
     acceptance.add_argument("--run-id", required=True)
     acceptance.add_argument("--resume", action="store_true")
     acceptance.add_argument("--restart-step", type=int, default=None)
+    acceptance.add_argument("--restart-baseline", action="store_true",
+                            help="Restore the step 1 tests and rerun the old-code control with the accepted adapter")
     acceptance.add_argument("--reason")
     acceptance.add_argument("--runtime-root", default=None)
 
@@ -195,6 +197,15 @@ def build_parser() -> argparse.ArgumentParser:
     _add_sync_mode_argument(answer_clarification)
     answer_clarification.add_argument("--runtime-root", default=None)
 
+    answer_markdown = subparsers.add_parser("answer-markdown-questions")
+    answer_markdown.add_argument("--run-id", required=True)
+    answer_markdown.add_argument("--answered-by", required=True)
+    answer_markdown.add_argument("--answer", dest="answers", action="append", default=[], metavar="ID=ANSWER",
+                                help="Repeat for each question. Omitted answers use their recommended defaults.")
+    answer_markdown.add_argument("--llm-mode", choices=["fake", "deepseek", "openai_compatible"], default=None)
+    _add_sync_mode_argument(answer_markdown)
+    answer_markdown.add_argument("--runtime-root", default=None)
+
     prepare_target = subparsers.add_parser("prepare-target-repo")
     prepare_target.add_argument("--init-codegraph", action="store_true")
     prepare_target.add_argument("--target-repo", default=None)
@@ -221,7 +232,7 @@ _COMMAND_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "start-or-get-run": ("dataset", "use_case", "requested_by"),
     "start-from-jira": ("issue_key", "requested_by"),
     "get-status": ("run_id",),
-    "acceptance-lane": ("run_id", "resume", "reason", "restart_step"),
+    "acceptance-lane": ("run_id", "resume", "reason", "restart_step", "restart_baseline"),
     "sync-run": ("run_id",),
     "continue-run": (
         "run_id",
@@ -250,6 +261,7 @@ _COMMAND_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "clarify-more": ("run_id",),
     "approve-checkpoint": ("run_id", "checkpoint_id"),
     "answer-clarification": ("run_id", "question_id", "answer", "answered_by"),
+    "answer-markdown-questions": ("run_id", "answers", "answered_by"),
     "prepare-target-repo": ("init_codegraph",),
     "adopt-run-workspace": ("run_id",),
     "cleanup-run-workspace": ("run_id",),
@@ -276,6 +288,15 @@ def command_from_args(args: argparse.Namespace) -> ApplicationCommand:
     runtime_root = Path(runtime_value) if runtime_value else None
     argument_names = _COMMAND_ARGUMENTS.get(str(args.command), ())
     arguments = {name: getattr(args, name) for name in argument_names}
+    if args.command == "answer-markdown-questions":
+        answers = {}
+        for entry in args.answers:
+            question, separator, answer = entry.partition("=")
+            question = question.strip()
+            if not separator or not question or question in answers:
+                raise HarnessError("requirement_answers_invalid", "Use --answer ID=ANSWER once per question.")
+            answers[question] = answer
+        arguments["answers"] = answers
     overrides: dict[str, str] = {}
     for argument_name, setting_name in _SETTINGS_OVERRIDE_ARGUMENTS.items():
         value = getattr(args, argument_name, None)
