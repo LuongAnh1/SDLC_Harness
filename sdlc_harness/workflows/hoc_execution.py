@@ -7,16 +7,25 @@ from datetime import datetime, timezone
 from functools import partial
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
+from shutil import copy2
+from uuid import uuid4
 
 from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..llm.codex import CodexWorker
 from ..repo_context.plan_facts import clean_path
+from ..storage import RuntimeActionLock
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..workspaces.agent_worktrees import AgentWorktrees, make_merge_gate
+from .acceptance_lane import lane_root
+from .acceptance_runtime import cleanup_staged_sources
+from .acceptance_stage import EVIDENCE_JSON as SA_JSON, EVIDENCE_MD as SA_MD
 from .hoc_e2e import integration_e2e_session
 from .hoc_qa_runtime import calibrate_browser, qa_group_session, qa_session
+from .hoc_ux import web_package
+from .hoc_ux_runtime import acceptance_browser, ux_session
 from ..verification.parallel_services import parallel_services_spec
 from .graph import node_for
 from .hoc_execution_flow import (
@@ -35,8 +44,13 @@ _APPROVED_INPUTS = ("requirement_markdown", "requirement_trace", "design_markdow
 _RUN_ACTIONS = ["continue_run", "get_status", "restart_execution", "cancel_run"]
 _REVIEW_ACTIONS = ["approve_checkpoint", "get_status", "restart_execution", "cancel_run"]
 _BLOCKED_ACTIONS = ["get_status", "restart_execution", "cancel_run"]
+
+
+def _uses_sa(state):
+    return (state.get("acceptance_lane_config") or {}).get("target", 0) >= 3
 INTEGRATION_BUDGET_ID = "hoc_integration_repairs"
 QA_BUDGET_ID = "hoc_qa_repairs"
+UX_BUDGET_ID = "hoc_ux_repairs"
 
 
 class HocExecutionWorkflow:
@@ -58,6 +72,10 @@ class HocExecutionWorkflow:
             "mode": self.settings.hoc_execution_mode,
             "pause_after_base": self.settings.hoc_base_review_pause,
             "qa_enabled": self.settings.hoc_qa_enabled,
+            "ux_enabled": self.settings.hoc_ux_enabled or (
+                _uses_sa(state) and self.settings.hoc_execution_mode == "b" and not self.settings.hoc_ux_enabled_explicit
+            ),
+            "test_first": self.settings.hoc_test_first,
             "qa_parallel": self.settings.hoc_qa_parallel,
             "turn_timeout": self.settings.hoc_turn_timeout,
             "ram_reserve_percent": self.settings.hoc_ram_reserve_percent,
@@ -76,6 +94,10 @@ class HocExecutionWorkflow:
             if checkpoint.get("artifact_path") != latest.get("plan_graph"):
                 raise HarnessError("checkpoint_not_current", "The Plan checkpoint refers to another Plan.", run_id=run_id)
             _verification_policy_for_state(state, run_id=run_id)
+            lane_design = state.get("acceptance_design")
+            if lane_design and lane_design["approval_commit"] != record.head_sha:
+                raise HarnessError("acceptance_baseline_changed", "The Design-approved acceptance baseline changed.",
+                                   run_id=run_id)
             approved = state["approved_artifacts"]
             refs = {key: latest.get(key) for key in _PLAN_INPUTS}
             refs.update({key: approved.get(key) for key in _APPROVED_INPUTS})
@@ -101,8 +123,11 @@ class HocExecutionWorkflow:
         checkpoint = self._checkpoint(state, _FINAL_REVIEW, "hoc_execution_review", checkpoint_id)
         self._require_no_restart(state)
         state["approved_artifacts"]["hoc_execution_review"] = checkpoint
+        actions = ["get_status", "restart_execution", "rerun_qa"]
+        if self.can_rerun_ux(state):
+            actions.append("rerun_ux")
         return self._update(state, status="hoc_execution_approved", pending_checkpoint=None,
-                            allowed_next_actions=["get_status", "restart_execution", "rerun_qa"], last_error=None,
+                            allowed_next_actions=actions, last_error=None,
                             summary_for_user="Anh đã duyệt báo cáo thực thi H-OC.")
 
     def continue_execution(self, *, run_id: str) -> dict[str, object]:
@@ -113,10 +138,10 @@ class HocExecutionWorkflow:
         return self._advance(run_id)
 
     def adjust_budget(self, *, run_id: str, budget_id: str, limit: int, reason: str) -> dict[str, object]:
-        """Owner action: a run blocked only by its integration repair budget gets more rounds and resumes in place."""
+        """Raise the spent repair budget and allow the owner to resume in place."""
 
-        if budget_id not in {INTEGRATION_BUDGET_ID, QA_BUDGET_ID}:
-            raise HarnessError("budget_id_invalid", "H-OC supports hoc_integration_repairs and hoc_qa_repairs.",
+        if budget_id not in {INTEGRATION_BUDGET_ID, QA_BUDGET_ID, UX_BUDGET_ID}:
+            raise HarnessError("budget_id_invalid", "H-OC supports hoc_integration_repairs, hoc_qa_repairs and hoc_ux_repairs.",
                                run_id=run_id)
         if not reason.strip():
             raise HarnessError("budget_reason_required", "A budget change needs a reason.", run_id=run_id)
@@ -126,6 +151,7 @@ class HocExecutionWorkflow:
             if state.get("current_phase") != _PHASE or state.get("status") != "blocked" or state.get("hoc_restart"):
                 raise HarnessError("budget_not_exhausted", "Only a blocked H-OC run can get a larger budget.",
                                    run_id=run_id)
+            self._require_no_restart(state)
             event = extend_integration_budget(self.store, run_id, limit=limit, reason=reason.strip(),
                                               budget=budget_id.removeprefix("hoc_"))
             state.setdefault("recoveries", []).append({
@@ -148,6 +174,7 @@ class HocExecutionWorkflow:
             state = self.store.read_state(run_id)
             if state.get("current_phase") != _PHASE or state.get("status") != "blocked" or state.get("hoc_restart"):
                 raise HarnessError("execution_resume_unavailable", "Only a blocked H-OC run can resume.", run_id=run_id)
+            self._require_no_restart(state)
             event = resume_after_stop(self.store, run_id, reason=reason.strip())
             state.setdefault("recoveries", []).append({
                 "code": "resume_execution", "stopped_reason": event["stopped_reason"], "reason": reason.strip(),
@@ -158,6 +185,156 @@ class HocExecutionWorkflow:
                 allowed_next_actions=_RUN_ACTIONS, last_error=None,
                 summary_for_user="Đã cho chạy tiếp sau lần dừng. Anh chạy continue-run để thực thi tiếp.",
             )
+
+    def _flow_record(self, run_id):
+        path = self.store.run_dir(run_id) / "hoc_execution" / "flow_v1.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+    def can_rerun_ux(self, state, record=None):
+        if (state.get("current_phase") != _PHASE or state.get("hoc_restart") or state.get("hoc_qa_rerun")
+                or (state.get("hoc_execution") or {}).get("config", {}).get("mode") != "b"):
+            return False
+        if state.get("hoc_ux_rerun"):
+            return True
+        run_id = state["run_id"]
+        record = self._flow_record(run_id) if record is None else record
+        if not record.get("acceptance_head" if _uses_sa(state) else "qa_done"):
+            return False
+        status = state["status"]
+        if status in {_FINAL_REVIEW, "hoc_execution_approved"}:
+            return True
+        if status not in {"blocked", _RUNNING} or record.get("ux_done"):
+            return False
+        path = self.store.run_dir(run_id) / "hoc_execution" / "agent_events.jsonl"
+        if not path.is_file():
+            return False
+        # A status read can overlap a journal append.
+        for line in path.read_bytes().split(b"\n")[:-1][::-1]:
+            row = json.loads(line)
+            if row["type"] == "StageStarted":
+                return row["stage"] == "SU" and row.get("ux_epoch", 0) == record.get("ux_epoch", 0)
+        return False
+
+    def rerun_ux(self, *, run_id: str, reason: str, from_commit: str | None = None) -> dict[str, object]:
+        if not reason.strip():
+            raise HarnessError("ux_rerun_reason_required", "A UX rerun needs a reason.", run_id=run_id)
+        worktrees = AgentWorktrees(self.settings, run_id=run_id)
+        with worktrees.manager.hoc_execution_lock(run_id):
+            state = self.store.read_state(run_id)
+            run = self.store.run_dir(run_id).resolve()
+            execution = run / "hoc_execution"
+            record = self._flow_record(run_id)
+            if not self.can_rerun_ux(state, record):
+                raise HarnessError("ux_rerun_unavailable", "UX rerun needs a mode B run with passing SQ and a "
+                                   "final checkpoint or an interrupted SU.", run_id=run_id)
+            h = worktrees.root(None)
+            if _uses_sa(state):
+                cleanup_staged_sources(h)
+            marker = state.get("hoc_ux_rerun")
+            if marker is None:
+                sq = self._sq_head(execution, run_id, acceptance=_uses_sa(state))
+                head = worktrees._git(h, "rev-parse", "HEAD").stdout.decode().strip()
+                target = self._ux_rerun_target(worktrees, h, head, sq, from_commit or head, run_id)
+                if (state["status"] in {_FINAL_REVIEW, "hoc_execution_approved"}
+                        and worktrees._git(h, "status", "--porcelain").stdout.strip()):
+                    raise HarnessError("ux_rerun_unavailable", "H has uncommitted changes.", run_id=run_id)
+                if worktrees._has_merge(h):
+                    raise HarnessError("ux_rerun_unavailable", "H has an unfinished merge.", run_id=run_id)
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+                marker = {"from_status": state["status"], "reason": reason.strip(), "h_from": head,
+                          "from_commit": target, "sq_head": sq, "directory": f"ux_rerun_{stamp}",
+                          "epoch": record.get("ux_epoch", 0) + 1, "stopped_reason": (record.get("stopped") or {}).get("reason")}
+                state["hoc_ux_rerun"] = marker
+                self.store.write_state(state)
+            audit = run / "audit" / marker["directory"]
+            if audit.resolve() != audit or audit.parent != run / "audit":
+                raise HarnessError("ux_rerun_unavailable", "Invalid UX rerun audit path.", run_id=run_id)
+            audit.mkdir(parents=True, exist_ok=True)
+            self._reset_for_ux(worktrees, h, marker["h_from"], marker["from_commit"], audit)
+            self._archive_ux(run, audit, state)
+            record.pop("stopped", None)
+            record.update(ux_epoch=marker["epoch"], ux_done=False, execution_ready=False,
+                          ux_base_head=marker["sq_head"], ux_start_head=marker["from_commit"])
+            self.store._write_json(execution / "flow_v1.json", record)
+            append_resumed(execution / "agent_events.jsonl", reason=f"rerun-ux epoch {marker['epoch']}: "
+                           f"{marker['reason']}", stopped_reason=marker["stopped_reason"], ux_epoch=marker["epoch"])
+            state.pop("hoc_ux_rerun")
+            state.pop("hoc_call_active", None)
+            state["hoc_execution"]["ux_rerun"] = True
+            state["approved_artifacts"].pop("hoc_execution_review", None)
+            state.setdefault("recoveries", []).append({
+                "code": "rerun_ux", "from_status": marker["from_status"], "reason": marker["reason"],
+                "audit_dir": self.store.relative(audit), "ux_epoch": marker["epoch"], "recovered_at": utc_now_iso(),
+                "h_from": marker["h_from"], "from_commit": marker["from_commit"],
+            })
+            self._running(state)
+        return self._advance(run_id)
+
+    @staticmethod
+    def _sq_head(execution, run_id, *, acceptance=False):
+        path = execution / (SA_JSON if acceptance else "qa_evidence_v1.json")
+        evidence = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        if evidence.get("status") != "passed" or evidence.get("issues") or not evidence.get("head"):
+            raise HarnessError("ux_rerun_unavailable", "The passing acceptance head is missing." if acceptance else
+                               "The passing SQ head is missing.", run_id=run_id)
+        return evidence["head"]
+
+    @staticmethod
+    def _ux_rerun_target(worktrees, h, head, sq_head, from_commit, run_id):
+        target = worktrees._git(h, "rev-parse", "--verify", "--quiet", "--end-of-options",
+                                f"{from_commit}^{{commit}}", check=False).stdout.decode().strip()
+        if (not target or not worktrees._ancestor(h, target, head) or not worktrees._ancestor(h, sq_head, target)):
+            raise HarnessError("ux_rerun_commit_invalid", f"{from_commit} must be an ancestor of H at or above SQ.",
+                               run_id=run_id)
+        subjects = worktrees._git(h, "log", "--format=%s", f"{target}..{head}").stdout.decode("utf-8").splitlines()
+        if any(not subject.startswith("H-OC ux-") for subject in subjects):
+            raise HarnessError("ux_rerun_commit_invalid", "Going back would drop a non-SU commit.", run_id=run_id)
+        return target
+
+    @staticmethod
+    def _reset_for_ux(worktrees, h, head, target, audit):
+        tip = worktrees._git(h, "rev-parse", "HEAD").stdout.decode().strip()
+        if tip not in {head, target} or worktrees._has_merge(h):
+            raise HarnessError("ux_rerun_unavailable", "H moved during UX recovery.")
+        if tip != target:
+            bundle = audit / "h_ux_commits.bundle"
+            if not bundle.exists():
+                worktrees._git(h, "bundle", "create", str(bundle), "HEAD", f"^{target}")
+            saved = worktrees._git(h, "bundle", "list-heads", str(bundle), "HEAD").stdout.decode().strip()
+            if saved != f"{head} HEAD":
+                raise HarnessError("ux_rerun_unavailable", "The UX bundle does not preserve H.")
+        if worktrees._git(h, "status", "--porcelain").stdout.strip():
+            worktrees._save_dirty(h, audit, "h_uncommitted_ux")
+            untracked = worktrees._git(h, "ls-files", "--others", "--exclude-standard", "-z").stdout
+            for file in os.fsdecode(untracked).split("\0"):
+                if not file:
+                    continue
+                source, saved = h / file, audit / "h_untracked_ux" / file
+                if (not source.parent.resolve().is_relative_to(h.resolve())
+                        or not saved.parent.resolve().is_relative_to(audit)):
+                    raise HarnessError("ux_rerun_unavailable", f"Cannot archive untracked file {file}.")
+                saved.parent.mkdir(parents=True, exist_ok=True)
+                if not saved.exists() and not saved.is_symlink():
+                    temporary = saved.with_name(f".{saved.name}.{uuid4().hex}.tmp")
+                    copy2(source, temporary, follow_symlinks=False)
+                    temporary.replace(saved)
+            worktrees._git(h, "reset", "--hard", target)
+            worktrees._git(h, "clean", "-fd", "--")
+            worktrees._require_clean(h)
+        elif tip != target:
+            worktrees._git(h, "reset", "--hard", target)
+
+    def _archive_ux(self, run, audit, state):
+        execution = run / "hoc_execution"
+        self._archive(execution / "ux", audit / "ux")
+        for path in sorted(execution.glob("ux_evidence_v1.*")):
+            self._archive(path, audit / path.name)
+        for pattern in ("codex_ux[-_]*", "codex_reviewer[-_]ux[-_]*", "hoc_ux_*"):
+            for path in sorted((run / "artifacts").glob(pattern)):
+                self._archive(path, audit / path.name)
+        for key in tuple(state["latest_artifacts"]):
+            if key.startswith("hoc_ux_"):
+                del state["latest_artifacts"][key]
 
     def rerun_qa(self, *, run_id: str, reason: str, from_commit: str | None = None) -> dict[str, object]:
         """Start a new SQ epoch: archive the previous one, keep every S0–S5 event.
@@ -176,35 +353,65 @@ class HocExecutionWorkflow:
             execution = run / "hoc_execution"
             record_path = execution / "flow_v1.json"
             record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
+            sa = _uses_sa(state)
             stopped_in_sq = (state.get("current_phase") == _PHASE and state.get("status") in {"blocked", _RUNNING}
                              and bool(record.get("integration_done")) and bool(record.get("final_review_done")))
-            if not (node and node.rerun_qa or stopped_in_sq) or state.get("hoc_restart"):
+            if (not (node and node.rerun_qa or stopped_in_sq) or state.get("hoc_restart")
+                    or state.get("hoc_ux_rerun")):
                 raise HarnessError("qa_rerun_unavailable", "The run has no finished or stopped SQ stage to rerun.",
                                    run_id=run_id)
             h = worktrees.root(None)
+            if sa:
+                cleanup_staged_sources(h)
             marker = state.get("hoc_qa_rerun")
             if not marker:
                 if not (record.get("execution_ready") or stopped_in_sq):
                     raise HarnessError("qa_rerun_unavailable", "The H-OC checkpoint is incomplete.", run_id=run_id)
                 head = worktrees._git(h, "rev-parse", "HEAD").stdout.decode().strip()
-                target = self._qa_rerun_target(worktrees, h, head, from_commit, run_id) if from_commit else None
+                completed = record.get("acceptance_head" if sa else "qa_done")
+                sq = self._sq_head(execution, run_id, acceptance=sa) if completed and "ux_epoch" in record else None
+                if sq:
+                    self._ux_rerun_target(worktrees, h, head, sq, sq, run_id)
+                target = self._qa_rerun_target(worktrees, h, sq or head, from_commit, run_id) if from_commit else None
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
                 marker = {"from_status": state["status"], "reason": reason.strip(), "h_from": head,
                           "from_commit": target, "directory": f"qa_rerun_{stamp}",
-                          "epoch": record.get("qa_epoch", 0) + 1}
+                          "epoch": record.get("qa_epoch", 0) + 1,
+                          "sq_head": sq, "ux_epoch": record.get("ux_epoch", 0) + 1 if sq else None}
                 state["hoc_qa_rerun"] = marker
                 self.store.write_state(state)
             audit = run / "audit" / marker["directory"]
             if audit.resolve() != audit or audit.parent != run / "audit":
                 raise HarnessError("qa_rerun_unavailable", "Invalid QA rerun audit path.", run_id=run_id)
             audit.mkdir(parents=True, exist_ok=True)
+            if marker.get("sq_head"):
+                tip = worktrees._git(h, "rev-parse", "HEAD").stdout.decode().strip()
+                if tip != marker.get("from_commit") or tip == marker["h_from"]:
+                    self._reset_for_ux(worktrees, h, marker["h_from"], marker["sq_head"], audit)
+                self._archive_ux(run, audit, state)
+                record.update(ux_epoch=marker["ux_epoch"], ux_done=False)
+                record.pop("ux_base_head", None)
+                record.pop("ux_start_head", None)
             if marker.get("from_commit"):
                 self._reset_for_qa(worktrees, h, marker, audit)
-            for name in ("qa_evidence_v1.json", "qa_evidence_v1.md", "qa"):
+            if sa:
+                with RuntimeActionLock(self.store.runtime_root / "locks" / f"acceptance-{run_id}.lock", run_id=run_id,
+                                       error_code="acceptance_lane_locked"):
+                    lane = lane_root(self.store, run_id)
+                    bundle = audit / "acceptance.bundle"
+                    if not bundle.exists():
+                        worktrees._git(lane, "bundle", "create", str(bundle), "HEAD")
+                    lane_head = worktrees._git(lane, "rev-parse", "HEAD").stdout.decode().strip()
+                    lane_audit = audit / "acceptance_dirty"
+                    lane_audit.mkdir(exist_ok=True)
+                    self._reset_for_ux(worktrees, lane, lane_head, lane_head, lane_audit)
+                record.pop("acceptance_head", None)
+            for name in ((SA_JSON, SA_MD, "sa") if sa else ("qa_evidence_v1.json", "qa_evidence_v1.md", "qa")):
                 self._archive(execution / name, audit / name)
             artifact_dir = run / "artifacts"
             # [-_] also takes the parallel group roles (codex_qa-g1_<hex>_answer.txt, codex_qa_g1_session_v1.json).
-            for pattern in ("codex_qa[-_]*", "codex_reviewer[-_]qa[-_]*", "hoc_qa_*"):
+            for pattern in (("acceptance_chrome_*", "acceptance_browser_mcp_*") if sa else
+                            ("codex_qa[-_]*", "codex_reviewer[-_]qa[-_]*", "hoc_qa_*")):
                 for path in artifact_dir.glob(pattern):
                     self._archive(path, audit / path.name)
             stopped = record.pop("stopped", None)
@@ -216,8 +423,10 @@ class HocExecutionWorkflow:
             state.pop("hoc_qa_rerun")
             state.pop("hoc_call_active", None)
             state["hoc_execution"]["qa_rerun"] = True
+            state["hoc_execution"].pop("ux_rerun", None)
             state["approved_artifacts"].pop("hoc_execution_review", None)
-            for key in ("hoc_qa_evidence", "hoc_qa_evidence_markdown"):
+            for key in (("hoc_acceptance_evidence", "hoc_acceptance_evidence_markdown") if sa else
+                        ("hoc_qa_evidence", "hoc_qa_evidence_markdown")):
                 state["latest_artifacts"].pop(key, None)
             state.setdefault("recoveries", []).append({
                 "code": "rerun_qa", "from_status": marker["from_status"], "reason": marker["reason"],
@@ -244,7 +453,8 @@ class HocExecutionWorkflow:
             record_path = execution / "flow_v1.json"
             record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
             if (state.get("current_phase") != _PHASE or state.get("status") not in {"blocked", _RUNNING}
-                    or state.get("hoc_restart") or not record.get("final_review_done") or record.get("qa_done")):
+                    or state.get("hoc_restart") or state.get("hoc_ux_rerun")
+                    or not record.get("final_review_done") or record.get("qa_done")):
                 raise HarnessError("qa_review_rerun_unavailable",
                                    "Only an H-OC run stopped or interrupted during SQ can review its QA evidence again.",
                                    run_id=run_id)
@@ -343,6 +553,8 @@ class HocExecutionWorkflow:
             manager._validate_record(record, state=state, verify_git=False)
             h = worktrees.root(None)
             run_dir = self.store.run_dir(run_id).resolve()
+            if state.get("hoc_ux_rerun"):
+                self._require_no_restart(state)
             restart = state.get("hoc_restart")
             if restart is None:
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -365,7 +577,7 @@ class HocExecutionWorkflow:
             for name in ("hoc_execution", "hoc_execution_inputs"):
                 self._archive(run_dir / name, audit / name)
             artifacts = run_dir / "artifacts"
-            for pattern in ("codex_*", "hoc_gate_*", "hoc_pipeline_*", "hoc_selected_tests_*", "hoc_qa_*", "hoc_e2e_*"):
+            for pattern in ("codex_*", "hoc_gate_*", "hoc_pipeline_*", "hoc_selected_tests_*", "hoc_qa_*", "hoc_ux_*", "hoc_e2e_*"):
                 for path in sorted(artifacts.glob(pattern)):
                     self._archive(path, audit / path.name)
             manager.refresh_locked(record)
@@ -415,7 +627,10 @@ class HocExecutionWorkflow:
         if result is not None:
             state["latest_artifacts"].update({f"hoc_{key}": ref for key, ref in result.artifacts.items()})
         if failure is not None and failure.error_code == "llm_transport_failed":
-            return self._update(state, last_error=failure.to_response(),
+            actions = state.get("allowed_next_actions", _RUN_ACTIONS)
+            if self.can_rerun_ux(state) and "rerun_ux" not in actions:
+                actions = [*actions, "rerun_ux"]
+            return self._update(state, last_error=failure.to_response(), allowed_next_actions=actions,
                                 summary_for_user="Worker bị gián đoạn. Anh có thể tiếp tục lượt đang dở.")
         known_results = {"base_done", "wave_done", "integration_done", "base_review_pending",
                          "final_review_done", "execution_review_pending"}
@@ -426,14 +641,15 @@ class HocExecutionWorkflow:
             last_error = failure.to_response()
             if result and result.agent:
                 last_error["agent"] = result.agent
-            budget = failure.message.startswith(("Integration repair budget exhausted", "QA repair budget exhausted"))
-            record_path = self.store.run_dir(run_id) / "hoc_execution" / "flow_v1.json"
-            in_sq = record_path.is_file() and json.loads(record_path.read_text(encoding="utf-8")).get(
-                "final_review_done")
+            budget = failure.message.startswith(("Integration repair budget exhausted", "QA repair budget exhausted",
+                                                 "UX repair budget exhausted"))
+            record = self._flow_record(run_id)
+            in_su = self.can_rerun_ux(state, record)
+            qa_actions = (["rerun_qa"] if _uses_sa(state) else ["rerun_qa", "rerun_qa_review"]) if record.get("final_review_done") else []
             return self._update(state, status="blocked", last_error=last_error,
                                 allowed_next_actions=_BLOCKED_ACTIONS + (["adjust_budget"] if budget
                                                                          else ["resume_execution"])
-                                + (["rerun_qa", "rerun_qa_review"] if in_sq else []),
+                                + (["rerun_qa", "rerun_ux"] if in_su else qa_actions),
                                 summary_for_user=f"Thực thi H-OC đã dừng: {failure.message}")
         if result.status in {"base_done", "wave_done", "integration_done", "final_review_done"}:
             return self._running(state)
@@ -449,8 +665,11 @@ class HocExecutionWorkflow:
             )
         if result.status == "execution_review_pending":
             kind = "hoc_execution_review"
+            actions = [*_REVIEW_ACTIONS, "rerun_qa"]
+            if self.can_rerun_ux({**state, "status": _FINAL_REVIEW}):
+                actions.append("rerun_ux")
             return self._update(
-                state, status=_FINAL_REVIEW, last_error=None, allowed_next_actions=[*_REVIEW_ACTIONS, "rerun_qa"],
+                state, status=_FINAL_REVIEW, last_error=None, allowed_next_actions=actions,
                 pending_checkpoint={
                     "type": kind, "checkpoint_id": f"checkpoint_{kind}_{run_id}",
                     "artifact_ref": "hoc_execution_report_v1", "artifact_path": result.artifacts["execution_report"],
@@ -458,6 +677,10 @@ class HocExecutionWorkflow:
                     "metrics_ref": result.artifacts["execution_metrics"],
                     **({"qa_evidence_ref": result.artifacts["qa_evidence_markdown"]}
                        if "qa_evidence_markdown" in result.artifacts else {}),
+                    **({"acceptance_evidence_ref": result.artifacts["acceptance_evidence_markdown"]}
+                       if "acceptance_evidence_markdown" in result.artifacts else {}),
+                    **({"ux_evidence_ref": result.artifacts["ux_evidence_html"]}
+                       if "ux_evidence_html" in result.artifacts else {}),
                 },
                 summary_for_user="Báo cáo thực thi H-OC và metrics đã sẵn sàng để anh duyệt.",
             )
@@ -486,6 +709,8 @@ class HocExecutionWorkflow:
         design_files = {clean_path(path) for unit in design["units"] for path in unit["files"]}
         known_ids = set(_trace_ids(requirement)) | set(_trace_ids(design))
         known_ids.update(row["scenario"] for row in design.get("scenario_paths", []))
+        web_roots = ((state.get("profile_snapshot") or {}).get("resolved_component_roots") or {}).get("web", ())
+        ux_web_package = web_package(facts.get("package_dirs", ()), web_roots)
         return HocExecutionContext(
             settings=self.settings, store=self.store, run_id=run_id, plan=plan, mode=config["mode"],
             requirement_markdown=data["requirement_markdown"], design_markdown=data["design_markdown"],
@@ -503,6 +728,10 @@ class HocExecutionWorkflow:
             approval_commit=baseline, new_design_files=design_files - tracked,
             plan_report=data["plan_graph_report"], integration_facts=_integration_facts(policy.stage_ids, plan),
             qa_enabled=config.get("qa_enabled", False) or execution.get("qa_rerun", False),
+            ux_enabled=config.get("ux_enabled", False) or execution.get("ux_rerun", False),
+            test_first=config.get("test_first", False),
+            acceptance_target=(state.get("acceptance_lane_config") or {}).get("target"),
+            acceptance_browser=partial(acceptance_browser, store=self.store, run_id=run_id) if _uses_sa(state) else None,
             qa_parallel=int(config.get("qa_parallel", self.settings.hoc_qa_parallel)),
             ram_reserve_percent=int(config.get("ram_reserve_percent", self.settings.hoc_ram_reserve_percent)),
             ram_floor_percent=int(config.get("ram_floor_percent", self.settings.hoc_ram_floor_percent)),
@@ -511,8 +740,11 @@ class HocExecutionWorkflow:
             requirement_trace=requirement, design_trace=design,
             qa_session=partial(qa_session, store=self.store, run_id=run_id, verification_policy=policy),
             qa_group_session=partial(qa_group_session, store=self.store, run_id=run_id, verification_policy=policy)
-            if config.get("qa_copies", self.settings.hoc_qa_copies) and parallel_services_spec(policy.project_profile_id)
+            if (config.get("qa_copies", self.settings.hoc_qa_copies) or _uses_sa(state)) and parallel_services_spec(policy.project_profile_id)
             else None,
+            ux_web_package=ux_web_package,
+            ux_session=partial(ux_session, store=self.store, run_id=run_id, verification_policy=policy,
+                               web_package=ux_web_package) if ux_web_package is not None else None,
         )
 
     def _freeze(self, run_id: str, refs: dict[str, object]) -> dict[str, dict[str, str]]:
@@ -554,8 +786,8 @@ class HocExecutionWorkflow:
 
     @staticmethod
     def _require_no_restart(state) -> None:
-        if state.get("hoc_restart") or state.get("hoc_qa_rerun"):
-            raise HarnessError("execution_restart_pending", "Continue the pending execution restart or QA rerun.",
+        if state.get("hoc_restart") or state.get("hoc_qa_rerun") or state.get("hoc_ux_rerun"):
+            raise HarnessError("execution_restart_pending", "Continue the pending execution restart or stage rerun.",
                                run_id=state["run_id"])
 
     def _running(self, state: dict[str, object]) -> dict[str, object]:
@@ -582,6 +814,9 @@ def _trace_ids(value):
     if isinstance(value, dict):
         if isinstance(value.get("id"), str):
             yield value["id"]
+        # r5 P35: a Design decision on a new question is {"id": "D-33", "question_id": "Q-38"}; reviewers cite Q-38.
+        if isinstance(value.get("question_id"), str):
+            yield value["question_id"]
         for nested in value.values():
             yield from _trace_ids(nested)
     elif isinstance(value, list):

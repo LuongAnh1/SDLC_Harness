@@ -174,7 +174,8 @@ def frame_issues(
         elif status.split()[0] not in {"modify", "new"}:
             issues.append(f"{ident}: Status must be modify or new.")
         if status.startswith("modify"):
-            for path in re.findall(r"`([^`]+)`(?!\s*\(new\))", files):
+            # A path never starts with a space or holds a comma: the text between two `(new)` entries is not a path (r5 P8).
+            for path in re.findall(r"`([^`\s,][^`,]*)`(?!\s*\(new\))", files):
                 if not repo_file_exists(path.split(":")[0].split("#")[0].strip()):
                     issues.append(f"{ident}: file {path} does not exist; mark a planned file `(new)`.")
         served |= set(re.findall(r"\b(?:AC|IMP)-\d+\b", serves))

@@ -138,6 +138,37 @@ def test_mode_a_end_to_end_stages_and_final_none(workspace):
     assert any(row["usage"] == {"total_tokens": 5} for row in metrics["turns"])
 
 
+@pytest.mark.parametrize("pinned", [False, True])
+def test_sa_replaces_sq_and_sets_the_grading_head(workspace, monkeypatch, pinned):
+    ctx = replace(make_context(workspace), qa_enabled=True, acceptance_target=3 if pinned else None)
+    monkeypatch.setattr(flow, "lane_visibility", lambda *_: {"acceptance_lane": {"status": "waiting_sa", "step": 2}})
+    ctx.store.write_state({"run_id": ctx.run_id, "status": "hoc_executing"})
+
+    def stage(exec, *, sa):
+        assert sa is pinned
+        head = exec._head(exec.h)
+        if sa:
+            result = {"head": head, "status": "passed", "issues": [], "metrics": {"checks_satisfied": 1}}
+            exec.ctx.store._write_json(exec.dir / flow.acceptance.EVIDENCE_JSON, result)
+            (exec.dir / flow.acceptance.EVIDENCE_MD).write_text("Acceptance", encoding="utf-8")
+            exec._qa_event("AccCompleted", head=head, metrics=result["metrics"])
+            exec._save(acceptance_head=head)
+        else:
+            exec.ctx.store._write_json(exec.dir / "qa_evidence_v1.json", {"head": head, "status": "passed", "scenarios": {}})
+
+    monkeypatch.setattr(flow.acceptance, "run_acceptance", lambda exec: stage(exec, sa=True))
+    monkeypatch.setattr(flow._Execution, "_qa", lambda exec: stage(exec, sa=False))
+    advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
+    stages = [row["stage"] for row in early.events(ctx) if row["type"] == "StageFinished"]
+    assert stages[-3:] == ["S5", "SA" if pinned else "SQ", "S6"]
+    report = artifact(ctx, "hoc_execution_report_v1.json")
+    if pinned:
+        assert report["acceptance_head"] == report["head"]
+        assert artifact(ctx, "hoc_execution_metrics_v1.json")["acceptance"]["acceptance_head"] == report["head"]
+    else:
+        assert report["qa"]["head"] == report["head"] and "acceptance_head" not in report
+
+
 @pytest.mark.parametrize("repair", ["tests", "product"])
 def test_integration_failure_is_repaired_and_rerun(workspace, repair):
     def worker(role, root, task, read_only):
@@ -147,8 +178,11 @@ def test_integration_failure_is_repaired_and_rerun(workspace, repair):
             if repair == "tests":
                 WRITE(root, "tests/api.spec.ts", "repaired check\n")
                 return "DONE"
-            return (PRODUCT + "| U-1 | contract | Base evidence |\n| U-2 | browser | Agent evidence |\n"
-                    "| U-2 | check | More agent evidence |\nDONE")
+            answer = (PRODUCT + "| U-1 | contract | Base evidence |\n| U-2 | browser | Agent evidence |\n"
+                      "| U-2 | check | More agent evidence |\nDONE")
+            early.self_check(root, task, answer.replace("U-2", "U-999"), issue="unknown units: U-999")
+            early.self_check(root, task, answer)
+            return answer
         if repair == "product" and task.startswith("# Fix") and role in {"agent-1", "base"}:
             target = "src/a.ts" if role == "agent-1" else "src/base.ts"
             assert ("Agent evidence" if role == "agent-1" else "Base evidence") in task
@@ -171,6 +205,216 @@ def test_integration_failure_is_repaired_and_rerun(workspace, repair):
     else:
         assert report["integration_routes"] == []
     assert len(ctx.pipeline_runner.calls) == 4
+
+
+def test_regular_integration_routes_product_fixes_before_running_pipeline(workspace):
+    def worker(role, root, task, read_only):
+        if role == "integration" and "Work on UI intents" in task:
+            WRITE(root, "tests/ui.spec.ts", "keep checking the published state\n")
+            return PRODUCT + "| U-2 | publish check | Editor still shows Draft |\nDONE"
+        if role == "agent-1" and task.startswith("# Fix"):
+            assert "Editor still shows Draft" in task and len(ctx.pipeline_runner.calls) == 1
+            WRITE(root, "src/a.ts", "show Published\n")
+            return "DONE"
+        return None
+
+    ctx = make_context(workspace, override=worker)
+    advance(ctx, "base_done", "wave_done", "integration_done")
+    history = early.events(ctx)
+    route = next(row for row in history if row.get("route_id") == "integration-2:agent-1" and row["type"] == "TurnChecked")
+    pipeline = next(row for row in history if row["type"] == "PipelineFinished" and row["step"] == "integration-2")
+    assert route["version"] < pipeline["version"]
+    assert early.GIT(workspace[2], "show", f"{pipeline['head']}:src/a.ts") == "show Published"
+    assert not any(row["type"] == "PipelineRepairStarted" for row in history)
+
+
+@pytest.mark.parametrize("verdict,resume", [
+    ("accept", False), ("reject", False), ("revise", False), ("twice", False), ("accept", True),
+])
+def test_routed_s4_repair_reviews_file_claimed_by_s3_worker(workspace, monkeypatch, verdict, resume):
+    path = "src/transport.ts"
+    outside = f"## Out of scope\n| File | Why |\n| --- | --- |\n| {path} | Used by the draft reader |\nDONE"
+    seen = []
+
+    def worker(role, root, task, read_only):
+        if role == "agent-2" and task.startswith("# Work turn"):
+            WRITE(root, "src/b.ts", "b\n")
+            WRITE(root, path, "transport\n")
+            return outside
+        if role == "reviewer-scope-agent-2":
+            return f"| File | Verdict | Reason |\n| --- | --- | --- |\n| {path} | accept | Needed by G-2 |"
+        if role == "integration" and "Work on UI intents" in task:
+            WRITE(root, "tests/ui.spec.ts", "check draft reader\n")
+            return PRODUCT + "| U-1 | open draft | View stays loading |\nDONE"
+        if role == "base" and "## Fix" in task:
+            if resume and "scope_rejected" in task and not task.startswith(flow._INTERRUPT):
+                return f"BLOCKED: {path} Claimed by agent-2"
+            if task.startswith(flow._INTERRUPT):
+                assert "View stays loading" in task and "submitted for S4 scope review" in task
+                assert (root / path).read_text() == "fixed transport\n"
+            if "Scope verdict for this repair" in task:
+                assert path in task and "A second refusal blocks this repair" in task
+                if verdict in {"revise", "twice"}:
+                    WRITE(root, path, "fixed transport\nsecond proposal\n")
+                    return outside
+                WRITE(root, path, "transport\n")
+                WRITE(root, "src/base.ts", "alternative fix\n")
+                return "DONE"
+            WRITE(root, path, "fixed transport\n")
+            return outside
+        if role == "reviewer-scope-base":
+            assert read_only and "+fixed transport" in task and "Used by the draft reader" in task
+            assert "agent-2" in task and "View stays loading" in task
+            seen.append(role)
+            if len(seen) == 2:
+                assert "+second proposal" in task
+            decision = verdict
+            if verdict in {"twice", "revise"}:
+                decision = "accept" if verdict == "revise" and len(seen) == 2 else "reject"
+            return f"| File | Verdict | Reason |\n| --- | --- | --- |\n| {path} | {decision} | Scope verdict for this repair |"
+        return None
+
+    ctx = make_context(workspace, mode="b", override=worker)
+    advance(ctx, "base_done", "wave_done")
+    if resume:
+        review = flow._Execution._review_scope
+        with monkeypatch.context() as legacy:
+            def old_review(run, actor, tasks, root, files, answer, scope, parent, repair_requests):
+                return review(run, actor, tasks, root, files, answer, scope, parent, ())
+
+            legacy.setattr(flow._Execution, "_review_scope", old_review)
+            stopped = advance(ctx, "stopped")
+            assert stopped.reason.startswith(f"BLOCKED: {path}") and not seen
+        flow.resume_after_stop(ctx.store, ctx.run_id, reason="Review S4 repairs with the owner of the file recorded")
+    if verdict == "twice":
+        stopped = advance(ctx, "stopped")
+        assert "Scope verdict for this repair" in stopped.reason and path in stopped.reason
+        assert seen == ["reviewer-scope-base"] * 2
+        assert len(ctx.pipeline_runner.calls) == 1
+        assert early.GIT(workspace[2], "show", f"HEAD:{path}") == "transport"
+        return
+    advance(ctx, "integration_done")
+    assert seen == ["reviewer-scope-base"] * (2 if verdict == "revise" else 1)
+    expected = {"accept": "fixed transport\n", "revise": "fixed transport\nsecond proposal\n", "reject": "transport\n"}
+    assert (workspace[2] / path).read_text() == expected[verdict]
+    history = early.events(ctx)
+    assert [r["agent_id"] for r in history if r["type"] == "ScopeExtended" and path in r["files"]] == ["agent-2"]
+    route = [r for r in history if r["type"] == "TurnChecked" and r.get("route_id") == "integration-2:base"]
+    decisions = [row["repair_scope_review"][path]["verdict"] for row in route if "repair_scope_review" in row]
+    assert decisions == (["reject", "accept"] if verdict == "revise" else [verdict])
+    assert len(ctx.pipeline_runner.calls) == 2
+    if verdict == "reject":
+        assert route[0]["result"] == "scope_rejected" and not route[0].get("sha")
+
+
+def test_pipeline_repair_keeps_existing_smoke_assertions_and_routes_product_defect(workspace):
+    from sdlc_harness.profiles import build_verification_stage_policy_version
+    from sdlc_harness.profiles.verification import BROWSER_STAGE_POLICY_VERSION
+
+    _, _, h, _ = workspace
+    smoke = "packages/db/src/smoke.ts"
+    original = "assert(await aliceFollowsBob());\nassert(await aliceHasFavorite());\n"
+    early.COMMIT(h, "package.json", json.dumps({"scripts": {"db:smoke": "npm run smoke -w @demo/db"},
+                                              "workspaces": ["packages/*"]}))
+    early.COMMIT(h, "packages/db/package.json", json.dumps({"name": "@demo/db", "scripts": {"smoke": "tsx src/smoke.ts"}}))
+    early.COMMIT(h, smoke, original)
+
+    def worker(role, root, task, read_only):
+        if role == "reviewer-scope-integration" and task.startswith("# reviewer-scope existing checks"):
+            assert read_only and "-assert(await aliceFollowsBob());" in task and "DD-8" in task
+            return ("| File | Verdict | Approved ID | Evidence |\n| --- | --- | --- | --- |\n"
+                    f"| {smoke} | weakened | none | DD-8 governs reruns, while this check covers fresh seed data. |")
+        if role == "reviewer-scope-integration":
+            return f"| File | Verdict | Reason |\n| --- | --- | --- |\n| {smoke} | accept | Unowned smoke file |"
+        if role == "integration" and task.startswith("# Fix"):
+            if "scope_rejected" in task:
+                assert "fresh seed data" in task
+                WRITE(root, smoke, original)
+                return PRODUCT + "| U-2 | db:smoke | Fresh seed no longer creates relationships |\nDONE"
+            WRITE(root, smoke, "// Check only that seeding completes.\n")
+            return (f"## Out of scope\n| File | Why |\n| --- | --- |\n| {smoke} | Align with DD-8 |\n\n"
+                    f"## Test disputes\n| File | Why |\n| --- | --- |\n| {smoke} | DD-8 preserves existing rows on reruns. |\nDONE")
+        if role == "agent-1" and task.startswith("# Fix"):
+            assert "Fresh seed no longer creates relationships" in task
+            WRITE(root, "src/a.ts", "seed relationships\n")
+            return "DONE"
+        return None
+
+    class SmokePipeline(Pipeline):
+        def run_harness_stages(self, **kwargs):
+            root = kwargs["target_path"]
+            if (root / smoke).read_text() == original and (root / "src/a.ts").read_text() != "seed relationships\n":
+                self.failures.append("api_database_integration")
+            return super().run_harness_stages(**kwargs)
+
+    policy = build_verification_stage_policy_version(project=early.fixtures.PROJECT,
+                                                    policy_version=BROWSER_STAGE_POLICY_VERSION)
+    ctx = replace(make_context(workspace, override=worker), verification_policy=policy,
+                  pipeline_runner=SmokePipeline(), known_ids={"R-1", "DD-8"},
+                  design_markdown="# Design\nDD-8: Preserve existing relationships when seed runs again.")
+    advance(ctx, "base_done", "wave_done", "integration_done")
+    assert early.GIT(h, "show", f"HEAD:{smoke}") == original.strip()
+    events = early.events(ctx)
+    assert any(e["type"] == "TurnChecked" and e["result"] == "scope_rejected" and e["files"] == [smoke] for e in events)
+    assert any(e["type"] == "TurnChecked" and e.get("route_id") == "pipeline-repair-1:agent-1" for e in events)
+
+
+def test_existing_in_scope_test_can_change_to_match_an_approved_expectation(workspace):
+    _, _, h, _ = workspace
+    spec = "tests/ui.spec.ts"
+    early.COMMIT(h, spec, "expect(article).toHaveTitle('Draft');\n")
+
+    def worker(role, root, task, read_only):
+        if role == "integration" and "Work on UI intents" in task:
+            WRITE(root, spec, "expect(article).toHaveTitle('Published');\n")
+            return ("## Test disputes\n| File | Why |\n| --- | --- |\n"
+                    f"| {spec} | R-1 requires the Published title after publishing. |\nDONE")
+        if role == "reviewer-scope-integration":
+            assert read_only and task.startswith("# reviewer-scope existing checks")
+            assert "-expect(article).toHaveTitle('Draft');" in task
+            return ("| File | Verdict | Approved ID | Evidence |\n| --- | --- | --- | --- |\n"
+                    f"| {spec} | justified | R-1 | The assertion still checks the title after publishing. |")
+        return None
+
+    ctx = replace(make_context(workspace, override=worker),
+                  requirement_markdown="# Requirement\nR-1: Show the Published title after publishing.")
+    ctx.plan["test_rules"]["test_suffixes"] = [".spec.ts"]
+    advance(ctx, "base_done", "wave_done", "integration_done")
+    assert early.GIT(h, "show", f"HEAD:{spec}") == "expect(article).toHaveTitle('Published');"
+    check = next(e for e in early.events(ctx) if e["type"] == "TurnChecked" and e.get("step") == "integration-2")
+    assert check["existing_check_review"][spec]["approved_ids"] == "R-1"
+
+
+def test_integration_typecheck_failure_is_repaired_before_the_pipeline(workspace):
+    spec = "tests/ui.spec.ts"
+
+    def worker(role, root, task, read_only):
+        if role == "integration" and "Work on UI intents" in task:
+            if task.startswith("# Fix"):
+                assert "gate.log" in task and "nullable value assigned to string" in task
+                assert len(ctx.pipeline_runner.calls) == 1
+                WRITE(root, spec, "const slug: string = value ?? '';\n")
+            else:
+                WRITE(root, spec, "const slug: string = value;\n")
+            return "DONE"
+        return None
+
+    def gate(**options):
+        def check(root):
+            if (root / spec).is_file():
+                assert options.get("typecheck_only")
+                if "??" not in (root / spec).read_text():
+                    return flow.git.GateResult(False, "typecheck", "nullable value assigned to string", "gate.log")
+                return flow.git.GateResult(True, "typecheck", "passed", "gate.log")
+            return early.GREEN
+        return check
+
+    ctx = make_context(workspace, override=worker, gate=gate)
+    advance(ctx, "base_done", "wave_done", "integration_done")
+    checks = [event for event in early.events(ctx) if event["type"] == "TurnChecked" and event.get("step") == "integration-2"]
+    assert [check["result"] for check in checks] == ["own_gate_failed", "queued"]
+    assert all(check["gate"]["stage"] == "typecheck" and check["gate"]["log_ref"] == "gate.log" for check in checks)
+    assert len(ctx.pipeline_runner.calls) == 2
 
 
 @pytest.mark.parametrize(("rows", "reason"), [
@@ -286,15 +530,20 @@ def test_repair_packet_lists_every_failing_test_and_page_snapshot(workspace):
     advance(ctx, "base_done", "wave_done", "integration_done")
 
 
-@pytest.mark.parametrize("pipeline_red", [False, True])
-def test_final_finding_routes_to_both_owners_and_can_repair_pipeline(workspace, pipeline_red):
+@pytest.mark.parametrize(("pipeline_red", "one_rejects"), [(False, False), (True, False), (False, True)])
+def test_final_finding_routes_to_both_owners_and_can_repair_pipeline(workspace, pipeline_red, one_rejects):
     findings = FINDINGS + "| F-1 | U-2, U-3 | D-1 | Problem | Evidence |\n"
 
     def worker(role, root, task, read_only):
         if task.startswith("# Fix") and role in {"agent-1", "agent-2"}:
             assert "F-1" in task
+            if one_rejects and role == "agent-2":
+                return REJECTED + "| F-1 | U-3 already has the approved behavior. |\nDONE"
             WRITE(root, "src/a.ts" if role == "agent-1" else "src/b.ts", "review repair\n")
             return "DONE"
+        if one_rejects and task.startswith("# reviewer-final recheck"):
+            assert read_only and "Diff by agent-1" in task and "Rejection by agent-2" in task
+            return RECHECK + "| F-1 | ok | U-2 is repaired and the rebuttal for U-3 holds. |"
         if task.startswith("# Fix") and role == "integration":
             assert pipeline_red and "Pipeline failed at" in task
             WRITE(root, "tests/ui.spec.ts", "post-review check\n")
@@ -306,24 +555,37 @@ def test_final_finding_routes_to_both_owners_and_can_repair_pipeline(workspace, 
     advance(ctx, "base_done", "wave_done", "integration_done", "execution_review_pending")
     report = artifact(ctx, "hoc_execution_report_v1.json")
     dispositions = report["findings"][0]["dispositions"]
-    assert {row["agent_id"] for row in dispositions} == {"agent-1", "agent-2"}
-    assert len(dispositions) == 2 and all(row["result"] == "fixed_reviewed" and row["sha"] for row in dispositions)
-    assert len(report["findings"][0]["rechecks"][0]["fixes"]) == 2
+    outcomes = {row["agent_id"]: row for row in dispositions}
+    assert outcomes.keys() == {"agent-1", "agent-2"}
+    assert outcomes["agent-1"]["result"] == "fixed_reviewed" and outcomes["agent-1"]["sha"]
+    assert outcomes["agent-2"]["result"] == ("rejected" if one_rejects else "fixed_reviewed")
+    assert len(report["findings"][0]["rechecks"][0]["fixes"]) == 2 - int(one_rejects)
     assert len(ctx.pipeline_runner.calls) == (4 if pipeline_red else 3)
     metrics = artifact(ctx, "hoc_execution_metrics_v1.json")
-    assert metrics["findings"] == {"fixed": 0, "fixed_reviewed": 1, "rejected": 0}
-    assert metrics["finding_dispositions"] == {"fixed": 0, "fixed_reviewed": 2, "rejected": 0}
+    assert metrics["findings"] == {"fixed": 0, "fixed_reviewed": 1, "rejected": int(one_rejects), "coverage_added": 0}
+    assert metrics["finding_dispositions"] == {"fixed": 0, "fixed_reviewed": 2 - int(one_rejects),
+                                              "rejected": int(one_rejects), "coverage_added": 0}
 
 
 @pytest.mark.parametrize("evidence", ["untestable", "not_reproduced", "reproduced"])
 def test_final_finding_owner_rejection(workspace, evidence):
+    rechecks = []
+
     def worker(role, root, task, read_only):
         if role == "integration" and "## Write finding tests" in task and evidence != "untestable":
             WRITE(root, SPEC, "finding test\n")
             return specify_test()
         if role == "agent-1" and task.startswith("# Fix"):
             assert "## Rejected findings" in task
-            return REJECTED + "| F-1 | The approved requirement covers this case. |\nDONE"
+            answer = REJECTED + "| F-1 | The approved requirement covers this case. |\nDONE"
+            if evidence == "untestable":
+                early.self_check(root, task, answer.replace("F-1", "F-999"), issue="not assigned to this owner")
+                early.self_check(root, task, answer)
+            return answer
+        if role == "reviewer-final" and task.startswith("# reviewer-final recheck"):
+            assert read_only and "The approved requirement covers this case." in task and "agent-1" in task
+            rechecks.append(task)
+            return RECHECK + "| F-1 | ok | The rejection is supported by the approved text. |"
         return None
 
     statuses = {"untestable": (), "not_reproduced": ("passed", "passed"), "reproduced": ("failed",)}
@@ -340,21 +602,55 @@ def test_final_finding_owner_rejection(workspace, evidence):
         history = early.events(ctx)
         assert not any(row["type"] in {"FindingDisposition", "PipelineRepairStarted"} for row in history)
         assert any(row.get("rejections", {}).get("F-1") for row in history)
+        assert len(rechecks) == 1
         return
 
     advance(ctx, "execution_review_pending")
     assert len(runner.calls) == len(statuses[evidence])
     report = artifact(ctx, "hoc_execution_report_v1.json")
+    decision, = report["findings"][0]["rechecks"]
+    assert len(rechecks) == 1 and decision["verdict"] == "ok"
     assert report["findings"][0]["dispositions"] == [{
         "agent_id": "agent-1", "finding_id": "F-1", "units": ["U-2"], "result": "rejected",
         "evidence": "The approved requirement covers this case.",
+        "recheck_ref": decision["version"],
     }]
     assert artifact(ctx, "hoc_execution_metrics_v1.json")["findings"]["rejected"] == 1
+
+
+def test_unsupported_finding_rejection_returns_with_reviewer_evidence(workspace):
+    turns = []
+
+    def worker(role, root, task, read_only):
+        if role == "agent-1" and task.startswith("# Fix"):
+            turns.append(task)
+            if len(turns) == 1:
+                return REJECTED + "| F-1 | Existing fallback already satisfies R-1. |\nDONE"
+            assert "The fallback is unreachable in this case." in task
+            WRITE(root, "src/a.ts", "make fallback reachable\n")
+            return "DONE"
+        if role == "reviewer-final" and task.startswith("# reviewer-final recheck"):
+            assert read_only
+            if len(turns) == 1:
+                assert "Existing fallback already satisfies R-1." in task
+                return RECHECK + "| F-1 | not_ok | The fallback is unreachable in this case. |"
+            return RECHECK + "| F-1 | ok | The fallback now runs. |"
+        return None
+
+    ctx = make_context(workspace, override=worker, findings=ONE_FINDING)
+    advance(ctx, "base_done", "wave_done", "integration_done", "execution_review_pending")
+    row, = artifact(ctx, "hoc_execution_report_v1.json")["findings"]
+    assert len(turns) == 2 and [check["verdict"] for check in row["rechecks"]] == ["not_ok", "ok"]
+    assert [result["result"] for result in row["dispositions"]] == ["fixed_reviewed"]
 
 
 def test_base_reviewer_repair_gets_own_gate_fix(workspace):
     def worker(role, root, task, read_only):
         if role == "reviewer-base":
+            if task.startswith("## Review again"):
+                diff = (root / "docs/sdlc-local/base-repair.diff").read_text(encoding="utf-8")
+                assert "-foundation\n+good" in diff and "bad" not in diff
+                return RECHECK + "| F-1 | ok | The full repair fixes the finding |"
             return FINDINGS + "| F-1 | U-1 | R-1 | Problem | Evidence |\n"
         if role == "base" and task.startswith("# Fix"):
             WRITE(root, "src/base.ts", "good\n" if "own_gate_failed" in task else "bad\n")
@@ -368,7 +664,7 @@ def test_base_reviewer_repair_gets_own_gate_fix(workspace):
     advance(ctx, "base_done")
     checks = artifact(ctx, "base_report_v1.json")["gate_results"]
     assert [item["ok"] for item in checks] == [True, False, True]
-    assert [role for role, _, _ in ctx.worker.calls].count("reviewer-base") == 1
+    assert [role for role, _, _ in ctx.worker.calls].count("reviewer-base") == 2
 
 
 def test_metrics_are_computed_only_from_typed_journal_evidence():
@@ -414,6 +710,45 @@ def specify_test(line=12):
     return FINDING_TESTS + f"| F-1 | {SPEC}:{line} | api | |\nDONE"
 
 
+@pytest.mark.parametrize("correction", [False, True])
+def test_passing_coverage_addition_is_verified_and_kept_by_integration(workspace, correction):
+    turns = []
+
+    def worker(role, root, task, read_only):
+        if role == "integration" and "## Write finding tests" in task:
+            turns.append(task)
+            assert "## Coverage additions" in task
+            if len(turns) == 2:
+                assert "The save starts too late." in task
+            WRITE(root, SPEC, f"race coverage version {len(turns)}\n")
+            return (specify_test().removesuffix("DONE") + "\n## Coverage additions\n"
+                    "| F-n | Evidence |\n| --- | --- |\n| F-1 | A save overlaps a publication that fails. |\nDONE")
+        if role == "reviewer-final" and task.startswith("# reviewer-final recheck"):
+            assert read_only and "A save overlaps a publication that fails." in task
+            assert SPEC in task and f"selected-{len(turns)}.json" in task
+            assert any(f"+race coverage version {len(turns)}" in ref.read_text(encoding="utf-8")
+                       for ref in (root / "docs/sdlc-local").glob("finding-F-1-*.diff"))
+            if correction and len(turns) == 1:
+                return RECHECK + "| F-1 | not_ok | The save starts too late. |"
+            return RECHECK + "| F-1 | ok | The test proves the missing overlapping save case. |"
+        if role == "agent-1" and task.startswith("# Fix"):
+            raise AssertionError("A coverage addition should stay with integration")
+        return None
+
+    findings = FINDINGS + "| F-1 | U-2 | R-1 | Missing coverage for overlapping save | Existing test starts the save too late |"
+    runner = SelectedTests("passed", "passed")
+    ctx = replace(make_context(workspace, override=worker, findings=findings), selected_test_runner=runner)
+    advance(ctx, "base_done", "wave_done", "integration_done", "execution_review_pending")
+    row, = artifact(ctx, "hoc_execution_report_v1.json")["findings"]
+    outcome, = row["dispositions"]
+    assert outcome["result"] == "coverage_added" and outcome["agent_id"] == "integration"
+    assert outcome["green_ref"] == f"selected-{int(correction) + 1}.json"
+    assert len(turns) == len(runner.calls) == int(correction) + 1 and not row["not_reproduced"]
+    assert early.GIT(workspace[2], "show", f"HEAD:{SPEC}") == f"race coverage version {len(turns)}"
+    assert artifact(ctx, "hoc_execution_metrics_v1.json")["findings"]["coverage_added"] == 1
+    assert not any(row["type"] == "FixRequested" for row in early.events(ctx))
+
+
 @pytest.mark.parametrize("extension", [False, True])
 def test_red_then_green_records_both_results_and_commit(workspace, extension):
     roots = []
@@ -426,7 +761,7 @@ def test_red_then_green_records_both_results_and_commit(workspace, extension):
     def worker(role, root, task, read_only):
         if role == "integration" and "## Write finding tests" in task:
             assert "Problem · Evidence" in task and "U-2 · R-1" in task
-            assert "reproduce the findings on current H" in task
+            assert "run the selected finding tests on current H and check the expected outcome" in task
             assert "use the line where the test( call starts" in task
             assert "Omit :line to select every test in the file" in task
             WRITE(root, SPEC, "assert approved requirement\n")
@@ -711,6 +1046,10 @@ def test_only_unchanged_browser_specs_get_one_free_rerun(workspace, changed, rer
     repairs = []
 
     def worker(role, root, task, read_only):
+        if role == "reviewer-scope-integration":
+            assert changed and read_only and task.startswith("# reviewer-scope existing checks")
+            return ("| File | Verdict | Approved ID | Evidence |\n| --- | --- | --- | --- |\n"
+                    "| tests/e2e/b.spec.ts | preserved | none | No assertion was removed. |")
         if role == "integration" and "Work on check files" in task and changed:
             WRITE(root, "src/check.ts", "check\n")
             WRITE(root, "tests/api.spec.ts", "api\n")
@@ -781,7 +1120,8 @@ def test_unit_findings_follow_gate_evidence(workspace, scenario):
             return "DONE"
         return None
 
-    def gate(*, extra_stage_ids=(), allowed_red_unit_files=frozenset(), finding_unit_files=frozenset(), unit_file=None):
+    def gate(*, extra_stage_ids=(), allowed_red_unit_files=frozenset(), finding_unit_files=frozenset(), unit_file=None,
+             typecheck_only=False):
         def check(root):
             if finding_unit_files:
                 file, = finding_unit_files

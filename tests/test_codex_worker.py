@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
 import re
 import tempfile
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
+from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import event_scope
 from sdlc_harness.llm import codex
+from sdlc_harness.llm.phase_worker import CodexPhaseWorker
+from sdlc_harness.workspaces.manager import RunWorkspaceManager
 
 RUN = "run_20261128_090000_00000001"
 THREAD = "019abc00-1234-7654-9876-0123456789ab"
@@ -44,6 +49,83 @@ def completed(input_tokens=100, cached=60, output=12, reasoning=4):
         "input_tokens": input_tokens, "cached_input_tokens": cached,
         "output_tokens": output, "reasoning_output_tokens": reasoning,
     }}
+
+
+@contextmanager
+def phase_runner(script):
+    """Fake only the CLI process. Exercise the actual Codex JSONL, sessions, G15 and file contract."""
+    calls = []
+    counts = {}
+
+    def run(argv, *, root, task, timeout, on_line, stderr_path, env=None):
+        answer = Path(argv[argv.index("-o") + 1])
+        role = answer.name.removeprefix("codex_phase-").rsplit("_", 2)[0]
+        thread = f"test-phase-{role}"
+        previous = counts.get(role, 0)
+        assert argv[2:4] == ["resume", thread] if previous else argv[2] == "-m"
+        assert ('sandbox_mode="workspace-write"' if previous else "workspace-write") in argv
+        model = argv[argv.index("-m") + 1]
+        effort = next(arg.split("=", 1)[1] for arg in argv if arg.startswith("model_reasoning_effort="))
+        counts[role] = previous + 1
+        calls.append((role, model, effort, previous))
+        on_line(json.dumps(started(thread)).encode())
+        content, changed = script(root, task, role, model)
+        if changed:
+            on_line(json.dumps({"type": "item.completed", "item": {"type": "file_change", "changes": [
+                {"path": path, "kind": "update"} for path in changed
+            ]}}).encode())
+        turn = counts[role]
+        on_line(json.dumps(completed(100 * turn, 60 * turn, 12 * turn, 4 * turn)).encode())
+        answer.write_text(content, encoding="utf-8")
+        return 0
+
+    with patch.object(codex, "_find_codex", return_value="fake-codex"), patch.object(codex, "_run_turn", side_effect=run):
+        yield calls
+
+
+@contextmanager
+def phase_worktree(root):
+    """Provide a worktree for flow fixtures that use no Git repository."""
+    with patch.object(RunWorkspaceManager, "locked_workspace", side_effect=lambda _: nullcontext(
+        SimpleNamespace(worktree_path=root)
+    )), patch.object(RunWorkspaceManager, "_git"):
+        yield
+
+
+@pytest.mark.parametrize("case", ["written", "missing", "ok", "ok_with_file", "outside_scope", "outside_root"])
+def test_phase_worker_checks_delivered_files_and_file_changes(tmp_path, case):
+    settings = load_settings(root=tmp_path, runtime_root=tmp_path / "runtime")
+    root = tmp_path / "worktree"
+    adapter = CodexPhaseWorker(settings, run_id=RUN, model="doing", effort="max")
+    with phase_worktree(root):
+        output = adapter.reserve("check", ".md")
+        editable = adapter.local_ref("draft.md")
+
+        def script(cwd, task, role, model):
+            assert (cwd, task, role, model) == (root.resolve(), "unchanged prompt", "reviewer", "doing")
+            changes = []
+            if case not in {"missing", "ok"}:
+                (root / output).write_text("result", encoding="utf-8")
+                (root / editable).write_text("updated draft", encoding="utf-8")
+                changes.extend([str(root / output), editable])
+            if case == "outside_scope":
+                changes.append("README.md")
+            if case == "outside_root":
+                changes.append(str(tmp_path / "outside.md"))
+            return ("OK" if case.startswith("ok") else output), changes
+
+        with phase_runner(script):
+            kwargs = dict(task="unchanged prompt", timeout=90, role="reviewer", output_ref=output,
+                          editable_refs=(editable,), allow_ok=True, exclusive=False)
+            if case in {"written", "ok"}:
+                completion, thread = adapter.turn(**kwargs)
+                assert completion.content == ("OK" if case == "ok" else output)
+                assert thread == "test-phase-reviewer" and completion.usage["total_tokens"] == 112
+            else:
+                with pytest.raises(HarnessError) as error:
+                    adapter.turn(**kwargs)
+                assert error.value.error_code == ("phase_write_outside_scope" if case.startswith("outside") else
+                                                  "llm_transport_failed")
 
 
 envs = []
@@ -116,9 +198,12 @@ def test_first_and_resumed_turn_use_explicit_root_mode_and_delta_usage(worker, m
     }
     assert session(transport, role)["cumulative_usage"] == second_event["usage"]
     records = [json.loads(line) for line in events.store.event_path(RUN).read_text(encoding="utf-8").splitlines()]
-    assert [(record["type"], record["data"]) for record in records] == [
-        ("codex_call_completed", {"model": model, "effort": effort, "role": role}),
-    ] * 2
+    assert len(records) == 2
+    for record, total in zip(records, (112, 121)):
+        assert record["type"] == "codex_call_completed"
+        data = record["data"]
+        assert (data["model"], data["effort"], data["role"], data["session_id"]) == (model, effort, role, THREAD)
+        assert data["total_tokens"] == total and data["duration_seconds"] >= 0
 
 
 def test_sessions_are_bound_to_root_and_mode_and_roles_are_independent(worker, monkeypatch):
@@ -266,6 +351,29 @@ def test_touched_paths_are_audited_but_system_temp_is_exempt(worker, monkeypatch
 SHELL = '"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '
 
 
+@pytest.mark.parametrize(("last_command", "rule"), [
+    ("rtk git status --short", None),
+    ("docker ps", "container"),
+])
+def test_g15_decodes_quotes_in_powershell_review_logged_by_codex(last_command, rule):
+    # Adjacent quoted fragments match the command envelope emitted by Codex for a multiline review.
+    logged_argument = r"""'$reviewPath = '"'docs/sdlc-local/design-review-r1-g1.md'
+"'$review = Get-Content -LiteralPath $reviewPath -Encoding UTF8
+$requirementRows = @($review | Where-Object { $_ -match '"'"'^'"\\| AC-\\d+ \\|' })
+"'$actualACs = ($requirementRows | ForEach-Object { ($_ -split '"'\\|')[1].Trim() }) -join ','
+"'$expectedACs = '"'AC-1,AC-2,AC-3,AC-4,AC-5,AC-6,AC-7,AC-13'
+if ("'$review[0] -ne '"'## Group 1 (SC-1, SC-2, SC-3)' -or "'$actualACs -ne $expectedACs -or '"'Findings:' -notin "'$review) { throw '"'Invalid review format' }
+"'$definedIds = @($review | ForEach-Object { if ($_ -match '"'"'^'"\\d+\\. \\*\\*(G1-\\d+)') { "'$Matches[1] } })
+$verdictIds = @([regex]::Matches(($requirementRows -join [Environment]::NewLine), '"'G1-\\d+') | ForEach-Object Value | Sort-Object -Unique)
+if (Compare-Object "'$definedIds $verdictIds) { throw '"'Finding references do not match finding definitions' }
+"'$sourcePaths = [regex]::Matches(($review -join [Environment]::NewLine), '"'\\x60((?:apps|packages)/["'^:'"\\x60]+)(?::\\d+)?\\x60') | ForEach-Object { "'$_.Groups[1].Value } | Sort-Object -Unique
+$badPaths = @($sourcePaths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+if ($badPaths.Count) { throw "Invalid source paths: $badPaths" }
+'"'{0} AC rows, {1} findings, {2} repository source paths verified' -f "'$requirementRows.Count, $definedIds.Count, $sourcePaths.Count
+""" + last_command + "'"
+    assert codex.forbidden_command(SHELL + logged_argument) == rule
+
+
 @pytest.mark.parametrize("command", [  # commands the r4 agents really ran (2026-11-28), plus a path restore
     SHELL + '"rtk git status --short; rtk git diff --stat; rtk proxy git diff --check"',
     "Get-Content 'docs/sdlc-local/design.md' | Select-Object -First 40",
@@ -406,6 +514,9 @@ def test_programs_that_reach_what_the_harness_owns_are_blocked(command, rule):
 
 R4_RIGHT_BLOCKS = {  # commands r4's agents ran that G15 blocked, rightly, at run time
     ("qa-g5", "curl.exe -i http://127.0.0.1:48524/health"): "network",  # epoch 4, 2026-11-30 (SQ plan section 16)
+    ("qa-g3", "exec(__import__('base64')"): "inline script",  # epoch 5 (step8-sq-epoch5.md)
+    ("reviewer-qa-g2", "import subprocess; t='| SC | AC"): "inline script",  # epoch 5, before the here-string example
+    ("ux", "npx.cmd -y modern-web-guidance@latest"): "package install",  # SU epoch 3, before the pinned CLI (12-01)
 }
 
 
@@ -508,6 +619,7 @@ def test_turn_env_reaches_the_codex_process_and_allows_its_config(worker, monkey
     # rtk needs CLAUDE_CONFIG_DIR inside the elevated sandbox (2026-11-30); an existing value is kept
     assert "X" not in envs[-1] and envs[-1]["CLAUDE_CONFIG_DIR"] == os.environ.get(
         "CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))
+    assert envs[-1]["DISABLE_TELEMETRY"] == "1"  # modern-web-guidance would send search queries to Google
 
 
 def test_commands_are_logged_and_a_forbidden_start_stops_the_turn(worker, monkeypatch):
@@ -532,6 +644,147 @@ def test_commands_are_logged_and_a_forbidden_start_stops_the_turn(worker, monkey
     assert "G15 forbidden command (container)" in str(error.value)
     (new,) = set(transport.store.run_dir(RUN).glob("artifacts/codex_agent-1_*_commands.jsonl")) - set(logs)
     assert [json.loads(line)["event"] for line in new.read_text(encoding="utf-8").splitlines()] == ["item.started"]
+
+
+@pytest.mark.parametrize("role", ["agent-1", "reviewer-final", "acceptance", "acceptance-adapter"])
+def test_g15_isolates_the_acceptance_directory_from_coding_roles(worker, monkeypatch, role):
+    transport, root = worker
+    private = transport.store.run_dir(RUN) / "acceptance"
+    command = f"Get-Content '{private.as_posix().upper()}/tests/ac-1.acc.ts'"
+    item = {"type": "command_execution", "command": command, "status": "in_progress"}
+    fake_turn(monkeypatch, [started(), {"type": "item.started", "item": item}, completed()])
+    options = dict(role=role, root=root, task="Check isolation", timeout=10, read_only=role == "reviewer-final")
+    if role.startswith("acceptance"):
+        assert transport.turn(**options).commands_path.is_file()
+    else:
+        with pytest.raises(HarnessError, match="acceptance isolation") as error:
+            transport.turn(**options)
+        assert error.value.error_code == "hoc_forbidden_command"
+
+
+@pytest.mark.parametrize("role", ["ux", "reviewer-ux"])
+def test_mcp_flags_on_new_and_resumed_turns_and_completed_call_log(worker, monkeypatch, role):
+    transport, root = worker
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    monkeypatch.setenv("PROGRAMFILES", r"C:\Program Files")
+    node = root / "Node JS" / "node.exe"
+    entry = (root / "qa tools" / "mcp.js").as_posix()
+    args = (entry, "--browserUrl=http://127.0.0.1:42123", "--category-experimental-third-party",
+            "--no-usage-statistics", "--no-performance-crux", "--javascriptEvaluation=false",
+            "--allowedUrlPattern=http://127.0.0.1:4173/*", "--allowedUrlPattern=http://127.0.0.1:3001/*")
+    read_only = role == "reviewer-ux"
+    item = {"type": "mcp_tool_call", "server": "chrome-devtools", "tool": "take_snapshot",
+            "arguments": {"query": "á" * 2200}, "status": "failed", "error": {"message": "page closed"}}
+    for resume in (False, True):
+        log = transport.store.artifact_path(RUN, f"codex_{role}_{int(resume)}_mcp.log")
+        calls = fake_turn(monkeypatch, [started(), {"type": "item.started", "item": item},
+                                       {"type": "item.completed", "item": item},
+                                       completed(input_tokens=110 if resume else 100)])
+        transport.turn(role=role, root=root, task="Inspect", timeout=10, read_only=read_only,
+                       mcp=codex.CodexMcp(node, args, log))
+        argv, _, _, _, answer = calls[0]
+        assert ("resume" in argv) is resume and "--ignore-user-config" in argv
+        prefix = "mcp_servers.chrome-devtools."
+        overrides = dict(value.removeprefix(prefix).split("=", 1) for value in argv if value.startswith(prefix))
+        assert overrides == {
+            "command": json.dumps(node.as_posix(), ensure_ascii=False),
+            "args": json.dumps([*args, f"--logFile={log.as_posix()}"], ensure_ascii=False),
+            "startup_timeout_sec": "30", "default_tools_approval_mode": '"approve"',
+            "env": r'{SystemRoot="C:\\Windows", PROGRAMFILES="C:\\Program Files"}',
+        }
+        audit = answer.with_name(answer.name.replace("_answer.txt", "_mcp.jsonl"))
+        row, = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+        assert row == {"server": "chrome-devtools", "tool": "take_snapshot", "status": "failed", "error": item["error"],
+                       "arguments": json.dumps(item["arguments"], ensure_ascii=False)[:2000]}
+
+
+@pytest.mark.parametrize(("server", "tool"), [("other", "take_snapshot"), ("chrome-devtools", "evaluate_script")])
+def test_g15_mcp_start_kills_the_turn_and_keeps_the_thread(worker, monkeypatch, server, tool):
+    transport, root = worker
+    item = {"type": "mcp_tool_call", "server": server, "tool": tool}
+    events = [started(), {"type": "item.started", "item": item}, {"type": "item.completed", "item": item}, completed()]
+    killed = []
+
+    class Process:
+        def __init__(self, argv, *, stdout, **kwargs):
+            stdout.write("\n".join(json.dumps(event) for event in events).encode() + b"\n")
+            stdout.flush()
+
+        def poll(self):
+            return None
+
+        def wait(self, *, timeout):
+            assert self in killed
+
+    monkeypatch.setattr(codex.subprocess, "Popen", Process)
+    monkeypatch.setattr(codex, "_kill_process_tree", killed.append)
+    with pytest.raises(HarnessError) as error:
+        transport.turn(role="ux", root=root, task="Inspect", timeout=10)
+    assert error.value.error_code == "hoc_forbidden_command"
+    assert str(error.value) == f"G15 forbidden MCP tool {server}/{tool}"
+    assert len(killed) == 1 and session(transport, "ux")["thread_id"] == THREAD
+    assert not list(transport.store.run_dir(RUN).glob("artifacts/codex_ux_*_mcp.jsonl"))
+
+
+@pytest.mark.parametrize(("role", "read_only"), [("ux", False), ("reviewer-ux", True)])
+def test_su_roles_cannot_run_browser_specs_with_another_config(worker, monkeypatch, role, read_only):
+    transport, root = worker
+    command = "npx playwright test tests/e2e/ui.spec.ts --config playwright.config.ts"
+    event = {"type": "item.started", "item": {"type": "command_execution", "command": command}}
+    call = fake_turn(monkeypatch, [started(), event, completed()])
+    with pytest.raises(HarnessError, match="G15 forbidden command .*browser tests"):
+        transport.turn(role=role, root=root, task="Inspect", timeout=10, read_only=read_only,
+                       env={"SDLC_E2E_CONFIG": CONFIG})
+    argv = call[0][0]
+    assert argv[argv.index("-s") + 1] == ("read-only" if read_only else "workspace-write")
+
+
+@pytest.mark.parametrize("command", ["rtk npm run typecheck", "rtk proxy npm run test:unit"])
+def test_g15_allows_the_su_unit_gate_commands(command):
+    assert codex.forbidden_command(command, ux=True) is None
+
+
+@pytest.mark.parametrize("command", ["chrome.exe --headless", "npm run test:browser", "npx vitest run --browser",
+                                     "npm --prefix apps/web run test:e2e", "npm run test:unit -- --browser",
+                                     # owner 2026-12-01: only journeys / tests/e2e specs with the Harness configs
+                                     "npx playwright test tests/e2e/a.spec.ts",
+                                     f"npx playwright test tests/e2e/a.spec.ts --config {QA_CONFIG}",
+                                     f"npx playwright test tests/qa/sc-1.qa.ts --config {CONFIG}",
+                                     f"npx playwright test tests/qa/helper.ts --config {QA_CONFIG}",
+                                     f"npx playwright test tests/qa/sc-1.qa.ts --config {QA_CONFIG} --ui",
+                                     f"npx playwright show-report --config {QA_CONFIG}"])
+def test_g15_blocks_other_browser_launches_in_su(command):
+    assert codex.forbidden_command(command, e2e_config=CONFIG, ux=True) == "browser tests"
+
+
+@pytest.mark.parametrize("command", [
+    f"npx.cmd playwright test tests/qa/sc-1.qa.ts tests/qa/sc-10.qa.ts --config {QA_CONFIG}",
+    f"rtk proxy npx.cmd playwright test tests/qa/sc-6.qa.ts --config={QA_CONFIG} --reporter=line -g \"drafts\"",
+    f"npx.cmd playwright test tests/e2e/editor-drafts-ui.spec.ts --config {CONFIG}",
+    f"npx.cmd playwright test tests/e2e/conduit.spec.ts:55 --config {CONFIG} --workers=1",
+])
+def test_g15_lets_ux_rerun_the_journeys_and_browser_specs_it_adapts(command):
+    # owner 2026-12-01: ux adapts the web parts of journeys and tests/e2e specs and must run them itself
+    assert codex.forbidden_command(command, e2e_config=CONFIG, ux=True) is None
+    assert codex.forbidden_command(command, ux=True) == (None if "tests/qa/" in command else "browser tests")
+
+
+_GUIDANCE_CLI = '"D:/x y/qa-tools/node_modules/modern-web-guidance/skills/modern-web-guidance/modern-web.mjs"'
+
+
+@pytest.mark.parametrize(("command", "rule"), [
+    (f'node {_GUIDANCE_CLI} search "form validation error" --skill-version 2026_11_09-5bcc021b', None),
+    (f'rtk node {_GUIDANCE_CLI} retrieve "accessible-error-announcement"', None),
+    (f"node {_GUIDANCE_CLI} list", None),
+    (f"node {_GUIDANCE_CLI} install --skills", "package install"),
+    (f"node {_GUIDANCE_CLI} update", "package install"),
+    (f"node {_GUIDANCE_CLI} set-allow-origin-trials", "package install"),
+    ('npx.cmd -y modern-web-guidance@latest search "dialog"', "package install"),
+    ('npx modern-web-guidance@latest search "dialog"', "package install"),
+    ("npx @scope/tool@1.2.0 run", "package install"),
+])
+def test_g15_lets_su_roles_read_the_pinned_guidance_cli_only(command, rule):
+    assert codex.forbidden_command(SHELL + json.dumps(command), ux=True) == rule
 
 
 def test_find_codex_uses_path_then_the_windows_install_location(monkeypatch, tmp_path):

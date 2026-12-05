@@ -1,6 +1,6 @@
 # Write the open questions file
 
-Your requirements at `{{DRAFT_REF}}` have passed the independent review. The owner answers their open questions from
+Your requirements at `{{DRAFT_REF}}` are ready for question export. The owner answers their open questions from
 a JSON file, so write every `Q-n` of the document as one entry of that file, with the same ID. Keep each question's
 decision as the document states it; do not add or drop a question. Do not edit the document.
 

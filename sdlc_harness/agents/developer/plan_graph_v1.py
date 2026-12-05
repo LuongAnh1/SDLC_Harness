@@ -28,7 +28,7 @@ from collections.abc import Iterable, Mapping, Sequence
 import itertools
 import re
 
-from ...repo_context.plan_facts import RepoFacts, clean_path
+from ...repo_context.plan_facts import RepoFacts, clean_path, test_bundles
 
 PLAN_GRAPH_SCHEMA_VERSION = "plan_graph_v1"
 EDGE_TYPES = ("build", "import", "http", "verify", "reliance", "schema")
@@ -72,7 +72,9 @@ def classify_edges(
 
     files = unit_files(trace)
     packages = {unit: {facts.package_of(path) for path in paths} for unit, paths in files.items()}
-    checks = check_units(files, facts)
+    referenced = {target for u in trace.get("units", ()) for target in u.get("uses", ())}
+    referenced.update(e["to"] for e in reliance)
+    checks = check_units(files, facts, referenced)
     edges: list[dict[str, object]] = []
     for unit in trace.get("units") or []:
         source = str(unit["id"])
@@ -112,10 +114,10 @@ def classify_edges(
     return edges
 
 
-def check_units(files: Mapping[str, Sequence[str]], facts: RepoFacts) -> set[str]:
-    """Units whose every file is a whole-system check: they belong to the integration task."""
-
-    return {unit for unit, paths in files.items() if paths and all(path in facts.check_files for path in paths)}
+def check_units(files: Mapping[str, Sequence[str]], facts: RepoFacts, referenced: Iterable[str] = ()) -> set[str]:
+    """Whole-system checks and standalone test bundles run after the product units they verify."""
+    system = {unit for unit, paths in files.items() if paths and all(path in facts.check_files for path in paths)}
+    return system | (test_bundles(files, facts.check_files, facts.test_suffixes).keys() - set(referenced))
 
 
 def strongly_connected(nodes: Iterable[str], adjacency: Mapping[str, Iterable[str]]) -> list[list[str]]:
@@ -180,7 +182,8 @@ def down_closure(seeds: Iterable[str], adjacency: Mapping[str, Iterable[str]]) -
 class _Graph:
     """Units, typed edges and file writers of one Design, ready for grouping and the base search."""
 
-    def __init__(self, trace: Mapping[str, object], facts: RepoFacts, edges: list[dict[str, object]]):
+    def __init__(self, trace: Mapping[str, object], facts: RepoFacts, edges: list[dict[str, object]],
+                 test_owners: Sequence[Mapping[str, str]] = ()):
         self.files = unit_files(trace)
         self.units = _sorted(self.files)
         self.facts = facts
@@ -191,20 +194,35 @@ class _Graph:
             if edge["type"] in HARD_EDGES and edge["from"] in self.hard and edge["to"] in self.hard:
                 self.hard[str(edge["from"])].add(str(edge["to"]))
                 self.types.setdefault((str(edge["from"]), str(edge["to"])), set()).add(str(edge["type"]))
-        self.checks = check_units(self.files, facts)
+        self.checks = check_units(self.files, facts, (e["to"] for e in edges))
+        self.bundle_paths = {unit: paths for unit, paths in test_bundles(
+            self.files, facts.check_files, facts.test_suffixes).items() if unit in self.checks}
+        self.declared_files = dict(self.files)
+        for unit, local_tests in self.bundle_paths.items():
+            self.files[unit] = [path for path in self.files[unit] if path not in local_tests]
         self.late = set(self.checks)  # a normal unit that needs one of them is a G3 issue, never moved silently
         self.writers: dict[str, list[str]] = {}
         for unit in self.units:
             for path in self.files[unit]:
                 self.writers.setdefault(path, []).append(unit)
         # Existing tests that touch Design units (plan 11.1) and new test files from the Planner's intents (11.3).
+        self.test_owners = {row["path"]: row for row in test_owners}
+        bundle_of = {path: unit for unit, paths in self.bundle_paths.items() for path in paths}
         self.tests = [
             {"path": str(item["path"]), "units": [u for u in item.get("units") or [] if u in self.files],
              "check": bool(item.get("check"))}
             for item in facts.tests
-            if str(item.get("path") or "") not in self.writers
+            if str(item.get("path") or "") not in self.writers and item["path"] not in bundle_of
         ]
         self.tests = [item for item in self.tests if item["units"]]
+        test_facts = {item["path"]: item for item in facts.tests}
+        for path, unit in bundle_of.items():
+            repo = test_facts.get(path, {})
+            assignment = self.test_owners.get(path, {})
+            owner = assignment.get("owner", "integration")
+            self.tests.append({"path": path, "units": [] if owner == "integration" else [owner],
+                               "bundle": unit, "imports": repo.get("units", []), "check": False,
+                               "new": bool(repo.get("new")), **assignment})
         self.new_tests: list[dict[str, str]] = []
 
     def weight(self, units: Iterable[str]) -> int:
@@ -223,14 +241,15 @@ class _Graph:
 
         for item in self.tests:
             middle = [unit for unit in item["units"] if unit in group_of]
+            kind = "new_tests" if item.get("new") else "tests"
             if item["check"]:
                 add("integration", "tests", item["path"])
             elif middle:  # the base is done before branching, so "base + one group" belongs to that group
-                add(group_of[middle[0]], "tests", item["path"])
+                add(group_of[middle[0]], kind, item["path"])
             elif any(unit in base for unit in item["units"]):
-                add("base", "tests", item["path"])
+                add("base", kind, item["path"])
             else:
-                add("integration", "tests", item["path"])
+                add("integration", kind, item["path"])
         for item in self.new_tests:
             anchor = item["anchor"]
             key = "integration" if anchor == "integration" or anchor in self.late else (
@@ -467,12 +486,12 @@ def check_plan(graph: _Graph, plan: Mapping[str, object]) -> list[dict[str, obje
 
     facts = graph.facts
     for unit in graph.units:
-        for path in graph.files[unit]:
+        for path in graph.declared_files[unit]:
             if facts.editable_roots and not any(path == r or path.startswith(r + "/") for r in facts.editable_roots):
                 issue("G0", f"{unit} writes {path} outside every editable root", [unit])
             if any(path == p or path.startswith(p.rstrip("/") + "/") for p in facts.protected_paths):
                 issue("G0", f"{unit} writes protected path {path}", [unit])
-        if not graph.files[unit]:
+        if not graph.declared_files[unit]:
             issue("G1", f"{unit} declares no file", [unit])
     for edge in graph.edges:
         for end in (edge["from"], edge["to"]):
@@ -546,6 +565,7 @@ def build_plan_graph(
     fixed_stubs: Sequence[str] = (),
     stubs_enabled: bool = True,
     test_intents: Sequence[Mapping[str, object]] = (),
+    test_owners: Sequence[Mapping[str, str]] = (),
 ) -> dict[str, object]:
     """The `plan_graph_v1` document: typed edges, base, groups, integration task, tests, schedule and checks.
 
@@ -556,11 +576,12 @@ def build_plan_graph(
     """
 
     edges = classify_edges(trace, facts, reliance)
-    graph = _Graph(trace, facts, edges)
+    graph = _Graph(trace, facts, edges, test_owners)
+    bundled = {path for paths in graph.bundle_paths.values() for path in paths}
     graph.new_tests = [
         {"path": str(item["path"]), "anchor": str(item.get("anchor") or "integration")}
         for item in test_intents
-        if item.get("new")
+        if item.get("new") and item["path"] not in bundled
     ]
     search = search_base(graph, k=k, c0=c0, threshold=threshold, turn_budget=turn_budget, stubs_enabled=stubs_enabled)
     if fixed_base is not None:
@@ -676,7 +697,8 @@ def build_plan_graph(
             }
             for group in groups
         ],
-        "tests": [{**item, "task": test_task.get(item["path"], "")} for item in graph.tests],
+        "tests": [{**item, "task": test_task.get(item["path"]) or new_task.get(item["path"], "")}
+                  for item in graph.tests],
         "test_rules": {"test_suffixes": list(facts.test_suffixes), "e2e_roots": list(facts.check_roots),
                        "ui_callers": _sorted({str(e["from"]) for e in edges if e["type"] == "http"})},
         "test_intents": [{**dict(item), "task": intent_task(item)} for item in test_intents],
@@ -773,8 +795,21 @@ def plan_markdown(plan: Mapping[str, object], *, title: str = "Plan graph") -> s
                          f"{', '.join(intent.get('drives') or []) or '-'} | {intent.get('path')}{marker} | "
                          f"{intent.get('task')} | {intent.get('intent')} |")
         lines.append("")
+    bundles = [t for t in plan.get("tests", ()) if t.get("bundle")]
+    if bundles:
+        lines += ["## Design test ownership", "", "| Design unit | Test | Owner | Task | Reason |",
+                  "| --- | --- | --- | --- | --- |"]
+        for t in bundles:
+            lines.append(f"| {t['bundle']} | {t['path']} | {t.get('owner', 'pending Planner')} | "
+                         f"{t['task'] if t.get('owner') else 'pending'} | {t.get('reason', '')} |")
+        for unit in plan["units"]:
+            if unit["id"] in {t["bundle"] for t in bundles}:
+                lines.extend(f"| {unit['id']} | {p} | integration | integration | Whole-system check |"
+                             for p in unit["files"])
+        lines.append("")
     lines += ["## Existing tests a task may edit", ""]
-    lines += [f"- {item['task']}: {item['path']} ({', '.join(item['units'])})" for item in plan.get("tests") or []] or ["none"]
+    lines += [f"- {item['task']}: {item['path']} ({', '.join(item['units'])})"
+              for item in plan.get("tests") or [] if not item.get("new") and not item.get("bundle")] or ["none"]
     lines.append("")
     def turn_text(agent: Mapping[str, object]) -> str:
         return " ".join("[" + ", ".join(turn) + "]" for turn in agent["turns"]) or "-"

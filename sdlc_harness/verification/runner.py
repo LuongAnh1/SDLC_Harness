@@ -8,18 +8,20 @@ vào `test_report_v{n}.md`.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import signal
 import subprocess
 import tempfile
 import time
-from typing import Any
+from typing import Any, Callable
 
 from ..core.errors import HarnessError
 from ..events import emit_current
@@ -128,6 +130,7 @@ class VerificationStageResult:
     # Env the stage ran with, by source; names only except reviewed constants (L5.5.1, Documentation Closure).
     env_keys: dict[str, object] | None = None
     unit_tests: dict[str, list[tuple[str, str]]] | None = None
+    unit_load_error: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -148,6 +151,8 @@ class VerificationStageResult:
         }
         if self.unit_tests is not None:
             payload["unit_tests"] = self.unit_tests
+        if self.unit_load_error is not None:
+            payload["unit_load_error"] = self.unit_load_error
         if self.probe_results:
             payload["probe_results"] = [dict(item) for item in self.probe_results]
         if self.capture_results:
@@ -755,16 +760,21 @@ class VerificationRunner:
                 )
                 verified_test_files: tuple[str, ...] = ()
                 unit_tests = None
+                unit_load_error = None
                 report_error = ""
                 report_failure_kind = ""
                 probe_results: tuple[dict[str, object], ...] = ()
                 capture_results: tuple[dict[str, object], ...] = ()
                 if unit_evidence:
                     try:
-                        unit_tests = _vitest_unit_results(report_path, target_root, completed.returncode)
-                        if unit_file and set(unit_tests) != {unit_file}:
-                            raise ValueError("Vitest report does not match the selected unit file.")
-                        verified_test_files = tuple(unit_tests)
+                        unit_report = _vitest_unit_results(
+                            report_path, target_root, completed.returncode, unit_file=unit_file,
+                        )
+                        if isinstance(unit_report, str):
+                            unit_load_error = report_error = unit_report
+                        else:
+                            unit_tests = unit_report
+                            verified_test_files = tuple(unit_tests)
                     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
                         unit_tests = None
                         report_error, report_failure_kind = f"Invalid Vitest unit report: {exc}", "policy"
@@ -826,6 +836,7 @@ class VerificationRunner:
                     selected_test_files=stage_selected_files,
                     verified_test_files=verified_test_files,
                     unit_tests=unit_tests,
+                    unit_load_error=unit_load_error,
                     probe_results=probe_results,
                     capture_results=capture_results,
                 )
@@ -1042,19 +1053,27 @@ def _profiled_required_test_files(
 
 
 def _vitest_unit_results(
-    report_path: Path, target_root: Path, exit_code: int,
-) -> dict[str, list[tuple[str, str]]]:
-    """Accept attributable Vitest assertion failures and reject incomplete or inconsistent evidence."""
+    report_path: Path, target_root: Path, exit_code: int, *, unit_file: str | None = None,
+) -> dict[str, list[tuple[str, str]]] | str:
+    """Return assertion results, or Vitest's load error message for one selected file."""
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    if not isinstance(report["testResults"], list):
+    items = report["testResults"]
+    if not isinstance(items, list):
         raise ValueError("Expected a testResults array.")
     tests = {}
     failed = 0
-    for item in report["testResults"]:
+    for item in items:
         raw_name = item["name"]
         if not isinstance(raw_name, str) or not raw_name.strip():
             raise ValueError("Missing unit test file path.")
         path = (target_root / raw_name).resolve().relative_to(target_root).as_posix()
+        if unit_file is not None and len(items) == 1 and path == unit_file and (
+            "assertionResults" not in item or item["assertionResults"] == []
+        ):
+            message = item.get("message")
+            if (isinstance(message, str) and message.strip() and item["status"] == "failed"
+                    and report["numFailedTests"] == 0 and report["success"] is False and exit_code == 1):
+                return message
         assertions = item["assertionResults"]
         if path in tests or not isinstance(assertions, list) or not assertions:
             raise ValueError(f"Missing or duplicate unit test results for {path}.")
@@ -1075,7 +1094,36 @@ def _vitest_unit_results(
     if (not tests or report["numFailedTests"] != failed
             or report["success"] is not (failed == 0) or exit_code != int(failed > 0)):
         raise ValueError("Vitest report does not account for the exit status and all failing tests.")
+    if unit_file is not None and tests.keys() != {unit_file}:
+        raise ValueError("Vitest report does not match the selected unit file.")
     return tests
+
+
+def missing_new_module(message: str, test_path: str, new_files: Collection[str]) -> bool:
+    """Recognize Vitest's missing relative import of a file declared new in Design."""
+    clean = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", message).strip()
+    match = re.fullmatch(r"Cannot find module '(\.\.?/[^'\\:\x00-\x1f]*)'(?: imported from [^\r\n]+)?", clean)
+    if not match:
+        return False
+    specifier = match[1]
+    path = posixpath.normpath(posixpath.join(posixpath.dirname(test_path), specifier))
+    if path in {"..", "/"} or path.startswith(("../", "/")):
+        return False
+    extensions = (".ts", ".tsx", ".js", ".jsx")
+    if not specifier.endswith("/"):
+        if path in new_files:
+            return True
+        stem, suffix = posixpath.splitext(path)
+        if suffix == ".js":
+            return any(stem + ext in new_files for ext in (".ts", ".tsx"))
+        if suffix == ".jsx":
+            return stem + ".tsx" in new_files
+        if path.endswith(extensions):
+            return False
+        if any(path + ext in new_files for ext in extensions):
+            return True
+    index = posixpath.normpath(posixpath.join(path, "index"))
+    return any(index + ext in new_files for ext in extensions)
 
 
 def _vitest_verified_test_files(
@@ -2070,6 +2118,7 @@ def _run_bounded(
     cwd: str,
     env: dict[str, str],
     timeout: int,
+    on_start: Callable[[int], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """``subprocess.run`` whose timeout also ends the command's descendants.
 
@@ -2092,6 +2141,8 @@ def _run_bounded(
         start_new_session=os.name != "nt",
     )
     try:
+        if on_start is not None:
+            on_start(process.pid)
         stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         _kill_process_tree(process)

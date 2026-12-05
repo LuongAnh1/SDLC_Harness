@@ -60,7 +60,7 @@ class RuntimeConfigTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             settings = load_settings(root=self.root, runtime_root=self.runtime_root)
         self.assertEqual((settings.hoc_codex_model, settings.hoc_codex_effort), ("gpt-6-luna", "max"))
-        self.assertEqual((settings.hoc_codex_reviewer_model, settings.hoc_codex_reviewer_effort), ("gpt-6-luna", "high"))
+        self.assertEqual((settings.hoc_codex_reviewer_model, settings.hoc_codex_reviewer_effort), ("gpt-6-sol", "high"))
         with patch.dict(os.environ, {
             "SDLC_HOC_CODEX_MODEL": "work-model",
             "SDLC_HOC_CODEX_EFFORT": "medium",
@@ -70,6 +70,22 @@ class RuntimeConfigTests(unittest.TestCase):
             settings = load_settings(root=self.root, runtime_root=self.runtime_root)
         self.assertEqual((settings.hoc_codex_model, settings.hoc_codex_effort), ("work-model", "medium"))
         self.assertEqual((settings.hoc_codex_reviewer_model, settings.hoc_codex_reviewer_effort), ("review-model", "low"))
+
+    def test_phase_worker_defaults_overrides_and_invalid_selection(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            default = load_settings(root=self.root, runtime_root=self.runtime_root)
+            custom = load_settings(root=self.root, runtime_root=self.runtime_root, overrides={
+                "SDLC_PHASE_WORKER": "codex", "SDLC_PHASE_CODEX_MODEL": "doing", "SDLC_PHASE_CODEX_EFFORT": "medium",
+                "SDLC_PHASE_CODEX_REVIEWER_MODEL": "reviewing", "SDLC_PHASE_CODEX_REVIEWER_EFFORT": "max",
+            })
+            with self.assertRaisesRegex(HarnessError, "SDLC_PHASE_WORKER"):
+                load_settings(root=self.root, runtime_root=self.runtime_root, overrides={"SDLC_PHASE_WORKER": "other"})
+        self.assertEqual((default.phase_worker, default.phase_codex_model, default.phase_codex_effort),
+                         ("opencode", "gpt-6-luna", "max"))
+        self.assertEqual((default.phase_codex_reviewer_model, default.phase_codex_reviewer_effort), ("gpt-6-sol", "high"))
+        self.assertEqual((custom.phase_worker, custom.phase_codex_model, custom.phase_codex_effort),
+                         ("codex", "doing", "medium"))
+        self.assertEqual((custom.phase_codex_reviewer_model, custom.phase_codex_reviewer_effort), ("reviewing", "max"))
 
     def test_project_profile_defaults_to_typescript_and_uses_normal_config_precedence(self) -> None:
         with patch.dict(os.environ, {}, clear=True):

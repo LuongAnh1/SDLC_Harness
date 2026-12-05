@@ -8,6 +8,8 @@ sửa source/test, chưa tạo commit/PR; branch/worktree đã được cấp ph
 
 from __future__ import annotations
 
+from .acceptance_lane import pin_design_input, start_design_lane
+
 # Smart Developer V1 đọc CodeGraph từ snapshot worktree riêng của run. Phase 3
 # đã tạo branch/worktree nhưng chỉ đọc context để lập plan, chưa sửa code/commit/PR.
 
@@ -187,7 +189,7 @@ class PhaseThreeWorkflow:
         for key in ("design_trace", "design_markdown"):
             if not artifacts.get(key):
                 raise HarnessError("approved_design_not_found", f"The design checkpoint has no {key}.", run_id=run_id)
-        self.workspace_manager.create_for_run(run_id)  # the worktree exists since Phase 1; this validates it
+        workspace = self.workspace_manager.create_for_run(run_id)  # validates the Phase 1 worktree
         now = utc_now_iso()
         state = self.store.read_state(run_id)
         state.update(
@@ -210,7 +212,13 @@ class PhaseThreeWorkflow:
                 "summary_for_user": "Design đã duyệt; Plan H-OC (đồ thị task) bắt đầu.",
             }
         )
+        if (state.get("acceptance_lane_config") or {}).get("target", 0) >= 2:
+            pin_design_input(self.store, state, workspace.head_sha)
         self.store.write_state(state)
+        try:
+            start_design_lane(self.store, state)
+        except OSError:
+            pass  # S0 retries a missing lane under its own journal.
         return self._run_hoc_plan(run_id=run_id)
 
     def _run_hoc_plan(self, *, run_id: str) -> dict[str, object]:
@@ -239,6 +247,7 @@ class PhaseThreeWorkflow:
                 project_profile_id=profile_id,
                 k=int(state["plan_parallel_agents"]),
                 step_review=self.plan_step_review,
+                phase_worker_config=state.get("phase_worker_config"),
             )
         except LlmStepReviewRequired as exc:
             return self._pause_for_plan_step_review(run_id=run_id, progress=exc.progress)

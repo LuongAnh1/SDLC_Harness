@@ -1,0 +1,72 @@
+// Acceptance control fixture. The old app has no web adapter in this stage.
+import { test, expect, request } from "@playwright/test";
+import pg from "pg";
+import { recordHttp, recordRows, withActions } from "./baseline-trace";
+export { test, expect };
+export { uniqueName, reseed } from "./sq-fixture";
+
+export function requireValue<T>(value: T | null | undefined, prerequisite: string): T {
+  if (value == null) throw new Error("Missing acceptance prerequisite: " + prerequisite);
+  return value;
+}
+
+export async function requestApi(method: string, path: string, options?: {
+  headers?: Record<string, string>; data?: unknown;
+}): Promise<{ status: number; body: unknown }> {
+  const origin = new URL(process.env.SDLC_QA_API_URL!);
+  if (!path.startsWith("/") || new URL(path, origin).origin !== origin.origin) throw Error("Use the baseline API origin");
+  const context = await request.newContext({ baseURL: origin.origin });
+  try {
+    const response = await context.fetch(path, { ...options, method, maxRedirects: 0 });
+    const text = await response.text();
+    let body: unknown = text;
+    try { body = JSON.parse(text); } catch { /* Some HTTP responses have plain bodies. */ }
+    recordHttp(method, path, options, response.status(), body);
+    return { status: response.status(), body };
+  } finally {
+    await context.dispose();
+  }
+}
+
+export async function readData(sql: string, params?: unknown[]): Promise<unknown[]> {
+  const client = new pg.Client({ connectionString: process.env.SDLC_QA_DATABASE_URL, connectionTimeoutMillis: 5000,
+                                 statement_timeout: 5000 });
+  await client.connect();
+  try {
+    await client.query("BEGIN READ ONLY");
+    const query = { text: sql, values: params ?? [], queryMode: "extended" };
+    const rows = (await client.query(query)).rows;
+    recordRows(sql, params, rows);
+    return rows;
+  } finally {
+    await client.end();
+  }
+}
+
+export async function qaStep<T>(ids: string[], layer: "api" | "data" | "web", title: string,
+                                fn: () => T | Promise<T>): Promise<T | undefined> {
+  if (layer === "web") return undefined;
+  return test.step(title, async () => {
+    let status = "passed";
+    let detail = "";
+    let testLocation: string | undefined;
+    let adapterLocation: string | undefined;
+    const actions: Parameters<typeof withActions>[0] = [];
+    try {
+      return await withActions(actions, fn);
+    } catch (error) {
+      status = error instanceof Error && "matcherResult" in error ? "failed" : "error";
+      detail = String(error);
+      const frames = error instanceof Error ? error.stack?.split("\n").filter(line => /^\s+at /.test(line)) ?? [] : [];
+      const firstFrame = frames[0];
+      testLocation = frames.map(line => line.match(/[\\/](ac-\d+\.acc\.ts:\d+):\d+\)?$/i)?.[1]).find(Boolean);
+      adapterLocation = firstFrame?.match(/[\\/](adapter[\\/]api\.ts:\d+):\d+\)?$/i)?.[1];
+      return undefined;
+    } finally {
+      await test.info().attach("acceptance-check", {
+        body: JSON.stringify({ ids, layer, title, status, detail, testLocation, adapterLocation, actions }),
+        contentType: "application/json",
+      });
+    }
+  });
+}

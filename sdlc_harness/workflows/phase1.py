@@ -30,6 +30,7 @@ from ..sources.fixtures import UseCaseSource, load_use_case, source_provenance_e
 from ..sources.jira import load_jira_issue_source
 from ..llm.client import LlmClient
 from ..repo_context import CodeGraphContextProvider
+from ..llm.phase_worker import pin_phase_worker
 from ..llm.step_review import LlmStepReviewRequired, ReviewableLlmClient
 from ..agents.developer import (
     IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY,
@@ -120,6 +121,7 @@ ALLOWED_REQUIREMENT_CLARIFICATION_ACTIONS = [
 ]
 ALLOWED_REQUIREMENT_DRAFTING_ACTIONS = ["continue_run", "get_status", "cancel_run"]
 ALLOWED_MARKDOWN_QUESTION_ACTIONS = ["answer_markdown_questions", "get_status", "cancel_run"]
+_MARKDOWN_REVIEW_LIMIT_SUMMARY = " Đã dùng hết lượt sửa và qua kiểm tra bằng máy. Xem phản hồi reviewer kèm checkpoint."
 INTERPRETATION_REPAIR_LIMIT = 2
 ALLOWED_REQUIREMENT_CLARIFICATION_CONTINUE_ACTIONS = [
     "clarify_more",
@@ -331,13 +333,14 @@ class PhaseOneWorkflow:
             "allowed_next_actions": list(ALLOWED_REQUIREMENT_DRAFTING_ACTIONS),
             "last_sync": None,
             "last_error": None,
+            "phase_worker_config": pin_phase_worker(self.settings),
             "llm": {
                 "mode": self.settings.llm_mode,
                 "model": self.settings.llm_model,
             },
             "summary_for_user": "Đang chuẩn hóa use case thành Requirement Model V2.",
         }
-        if self.settings.llm_mode == "deepseek":
+        if self.settings.llm_mode == "deepseek" or self.settings.phase_worker == "codex":
             state["requirement_opencode_flow"] = MARKDOWN_FLOW_VERSION
             state["requirement_opencode_model"] = self.settings.phase1_opencode_model
             state["requirement_opencode_reviewer_model"] = self.settings.phase1_opencode_reviewer_model
@@ -440,8 +443,9 @@ class PhaseOneWorkflow:
                 workspace = RunWorkspaceManager(self.settings).create_for_run(run_id)
                 worktree = Path(workspace.worktree_path)
                 if not (worktree / ".codegraph").exists():
-                    # OpenCode explores the repository through CodeGraph from the first Requirement turn.
-                    CodeGraphContextProvider(fake_mode=self.settings.llm_mode == "fake").prepare_index(worktree)
+                    phase_pin = state.get("phase_worker_config") or {}
+                    fake_index = self.settings.llm_mode == "fake" and phase_pin.get("worker") != "codex"
+                    CodeGraphContextProvider(fake_mode=fake_index).prepare_index(worktree)
                 state = self.store.read_state(run_id)
                 existing_artifacts = self._normalized_artifacts(state)
                 markdown = run_markdown_requirement(
@@ -455,6 +459,7 @@ class PhaseOneWorkflow:
                     source=source,
                     catalog=source_catalog,
                     step_review=self.requirement_step_review,
+                    phase_worker_config=state.get("phase_worker_config"),
                 )
                 return self._finish_markdown_requirement(
                     state=state, source=source, markdown=markdown, artifacts=existing_artifacts, resume=resume,
@@ -606,11 +611,13 @@ class PhaseOneWorkflow:
                     "pending_checkpoint": {
                         "checkpoint": "requirement_markdown_questions",
                         "questions": pending.questions,
+                        **({"review_limit_reached": pending.review_limit_reached} if pending.review_limit_reached else {}),
                     },
                     "allowed_next_actions": list(ALLOWED_MARKDOWN_QUESTION_ACTIONS),
                     "summary_for_user": (
                         f"Requirement có {len(pending.questions)} câu hỏi cần anh trả lời một lượt "
                         "(answer_markdown_questions); câu bỏ trống lấy phương án đề xuất."
+                        + (_MARKDOWN_REVIEW_LIMIT_SUMMARY if pending.review_limit_reached else "")
                     ),
                 }
             )
@@ -760,10 +767,12 @@ class PhaseOneWorkflow:
                         for key in ("uc_clauses", "acceptance_criteria", "implied_obligations", "questions", "decisions")
                     },
                     "open_questions": open_questions,
+                    **({"review_limit_reached": markdown.review_limit_reached} if markdown.review_limit_reached else {}),
                 },
                 "allowed_next_actions": ["approve_checkpoint", "get_status", "cancel_run"],
                 "summary_for_user": (
                     "Requirement (Markdown + trace) đã sẵn sàng để anh xem; duyệt thì Design Markdown (H-OC) bắt đầu."
+                    + (_MARKDOWN_REVIEW_LIMIT_SUMMARY if markdown.review_limit_reached else "")
                 ),
             }
         )

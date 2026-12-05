@@ -80,6 +80,8 @@ def _worker_config(editable_refs: tuple[str, ...]) -> str:
 class OpenCodeWorker:
     """Run OpenCode turns in the run worktree; named roles keep one session for the whole run."""
 
+    _backend = "OpenCode"
+
     def __init__(self, settings: Settings, *, run_id: str, model: str):
         if not re.fullmatch(_MODEL_PATTERN, model, flags=re.ASCII):
             raise HarnessError(
@@ -87,9 +89,12 @@ class OpenCodeWorker:
                 "Phase 1 OpenCode model must use provider/model or provider/model#variant.",
                 run_id=run_id,
             )
+        self.model = model
+        self._bind_workspace(settings, run_id)
+
+    def _bind_workspace(self, settings: Settings, run_id: str) -> None:
         self.settings = settings
         self.run_id = run_id
-        self.model = model
         self.workspaces = RunWorkspaceManager(settings)
         self.store = self.workspaces.store
 
@@ -189,25 +194,23 @@ class OpenCodeWorker:
             raise HarnessError(
                 "llm_transport_failed", f"Phase 1 OpenCode exited with status {result.returncode}.", run_id=self.run_id,
             )
-        if output_ref is not None and completion.finish_reason == "stop":
-            answer = final_answer(completion.content)
-            if allow_ok and answer == "OK":
-                if (root / output_ref).exists():
-                    raise HarnessError(
-                        "llm_transport_failed", "OpenCode returned OK alongside an output file.", run_id=self.run_id,
-                    )
-                completion = replace(completion, content="OK")
-            else:
-                if answer != output_ref:
-                    raise HarnessError(
-                        "llm_transport_failed", f"Expected OpenCode to return {output_ref}.", run_id=self.run_id,
-                    )
-                if not self._read(root, output_ref).strip():
-                    raise HarnessError(
-                        "llm_transport_failed", f"OpenCode output {output_ref} is empty.", run_id=self.run_id,
-                    )
-                completion = replace(completion, content=output_ref)
-        return completion, session_id
+        return self._file_completion(root, completion, output_ref, allow_ok), session_id
+
+    def _file_completion(
+        self, root: Path, completion: LlmCompletion, output_ref: str | None, allow_ok: bool,
+    ) -> LlmCompletion:
+        if output_ref is None or completion.finish_reason != "stop":
+            return completion
+        answer = final_answer(completion.content)
+        if allow_ok and answer == "OK":
+            if (root / output_ref).exists():
+                raise HarnessError("llm_transport_failed", f"{self._backend} returned OK alongside an output file.", run_id=self.run_id)
+            return replace(completion, content="OK")
+        if answer != output_ref:
+            raise HarnessError("llm_transport_failed", f"Expected {self._backend} to return {output_ref}.", run_id=self.run_id)
+        if not self._read(root, output_ref).strip():
+            raise HarnessError("llm_transport_failed", f"{self._backend} output {output_ref} is empty.", run_id=self.run_id)
+        return replace(completion, content=output_ref)
 
     def paths_outside_worktree(self, session_id: str) -> list[str] | None:
         """Paths the last turn of `session_id` passed to its file tools (read, glob, grep, list, edit, write) that lie
@@ -304,7 +307,7 @@ class OpenCodeWorker:
     def _checked_path(self, root: Path, ref: str) -> Path:
         path = root / ref
         if path.resolve() != path or not ref.startswith(f"{_LOCAL_DOCS.as_posix()}/"):
-            raise HarnessError("llm_transport_failed", f"OpenCode file {ref} is outside its directory.", run_id=self.run_id)
+            raise HarnessError("llm_transport_failed", f"{self._backend} file {ref} is outside its directory.", run_id=self.run_id)
         return path
 
     def _read(self, root: Path, ref: str) -> str:
@@ -313,8 +316,8 @@ class OpenCodeWorker:
             if path.is_file():
                 return path.read_bytes().decode("utf-8")
         except (OSError, UnicodeError) as exc:
-            raise HarnessError("llm_transport_failed", f"Could not read OpenCode file {ref}.", run_id=self.run_id) from exc
-        raise HarnessError("llm_transport_failed", f"Expected an OpenCode file at {ref}.", run_id=self.run_id)
+            raise HarnessError("llm_transport_failed", f"Could not read {self._backend} file {ref}.", run_id=self.run_id) from exc
+        raise HarnessError("llm_transport_failed", f"Expected a file from {self._backend} at {ref}.", run_id=self.run_id)
 
     def _local_docs(self, root: Path) -> Path:
         path = root / _LOCAL_DOCS

@@ -1,0 +1,61 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
+type Action = { name: string; args: unknown; calls: object[]; returned?: unknown; error?: unknown };
+const step = new AsyncLocalStorage<Action[]>();
+const action = new AsyncLocalStorage<Action>();
+const actors = new Map<string, string>();
+export const withActions = <T>(actions: Action[], fn: () => T) => step.run(actions, fn);
+
+export function printable(value: unknown): unknown {
+  const json = JSON.stringify(value, (key, item) => {
+    if (/password|secret|token|authorization|cookie|api[_-]?key/i.test(key)) return "[redacted]";
+    if (item === undefined) return "[undefined]";
+    if (typeof item === "bigint") return String(item);
+    if (typeof item === "string") return item.replace(/\b(Bearer|Token)\s+[^\s"']+/gi, "$1 [redacted]")
+      .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[redacted]");
+    return item;
+  });
+  return json.length > 16000 ? { truncated: true, preview: json.slice(0, 16000) } : JSON.parse(json);
+}
+
+export function traced<T extends object>(target: T): T {
+  return new Proxy(target, { get(obj, key, receiver) {
+    const fn = Reflect.get(obj, key, receiver);
+    if (typeof fn !== "function") return fn;
+    return async (...args: unknown[]) => {
+      const actions = step.getStore();
+      if (!actions) return fn.apply(obj, args);
+      const entry: Action = { name: String(key), args: printable(args), calls: [] };
+      actions.push(entry);
+      return action.run(entry, async () => {
+        try {
+          const value = await fn.apply(obj, args);
+          entry.returned = printable(value);
+          return value;
+        } catch (error) {
+          entry.error = printable(String(error));
+          throw error;
+        }
+      });
+    };
+  } });
+}
+
+export function recordHttp(method: string, path: string, options: {headers?: Record<string,string>; data?: unknown} | undefined,
+                           status: number, body: unknown) {
+  const entry = action.getStore();
+  if (!entry) return;
+  const url = new URL(path, "http://localhost");
+  const query = printable(Object.fromEntries(url.searchParams));
+  const auth = Object.entries(options?.headers ?? {}).find(([key]) => key.toLowerCase() === "authorization")?.[1];
+  const credential = auth?.replace(/^\S+\s+/, "");
+  const actor = credential ? actors.get(credential) ?? "[unverified]" : "[anonymous]";
+  const user = (body as {user?: {token?: unknown; username?: unknown}} | null)?.user;
+  if (status >= 200 && status < 300 && typeof user?.token === "string" && typeof user.username === "string")
+    actors.set(user.token, user.username);
+  entry.calls.push({method, path: url.pathname, query, actor, data: printable(options?.data), status, body: printable(body)});
+}
+
+export function recordRows(query: string, params: unknown[] | undefined, rows: unknown[]) {
+  action.getStore()?.calls.push({query, params: printable(params), rows: printable(rows)});
+}

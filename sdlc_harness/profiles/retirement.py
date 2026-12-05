@@ -103,6 +103,10 @@ def public_allowed_actions(
         if str(state.get("status") or "") == "design_paused" and "restart_design" not in normalized:
             insert_at = normalized.index("continue_run") + 1 if "continue_run" in normalized else 0
             normalized.insert(insert_at, "restart_design")
+        checkpoint = state.get("pending_checkpoint")
+        if (state.get("status") == "waiting_design_approval" and isinstance(checkpoint, Mapping)
+                and checkpoint.get("type") == "design_approval" and "approve_checkpoint" not in normalized):
+            normalized.insert(0, "approve_checkpoint")
         return normalized
     return [action for action in normalized if action in LEGACY_RETIRED_VISIBLE_ACTIONS]
 

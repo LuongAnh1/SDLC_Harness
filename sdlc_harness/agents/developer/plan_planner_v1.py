@@ -53,7 +53,7 @@ def requirement_lines(requirement: Mapping[str, list[dict[str, str]]]) -> str:
 
 def test_lines(plan_all: Mapping[str, object]) -> str:
     lines = [f"- {item.get('task') or '?'}: {item['path']} (imports {', '.join(item['units'])})"
-             for item in plan_all.get("tests") or []]
+             for item in plan_all.get("tests") or [] if not item.get("bundle")]
     return "\n".join(lines) or "- none"
 
 
@@ -115,6 +115,21 @@ def planner_prompt(
 ) -> str:
     template = (_PROMPTS / "hoc_planner.md").read_text(encoding="utf-8").rstrip()
     roots = plan_all.get("test_rules", {}).get("e2e_roots") or []
+    bundled = [item for item in plan_all.get("tests", ()) if item.get("bundle")]
+    owner_instruction = ""
+    if bundled:
+        system = [p for u in plan_all["units"] if u["id"] in {t["bundle"] for t in bundled} for p in u["files"]]
+        owner_instruction = (
+            "The Design groups test files in verification units. Assign each local file below to exactly one "
+            "product U-n whose behavior it proves, or integration when it requires multiple completed units. "
+            "Inspect the Design and test; imports are hints. Add a section ## Test owners with a table "
+            "| File | Owner | Reason | and one row per listed local file. Use the exact path without (new) "
+            "in this table. Also include at least one ## Tests intent per file, using level unit for local tests "
+            "and marking only the listed new files (new). Whole-system files of these units already belong to "
+            "integration and need api/ui intents: " + (", ".join(system) or "none") + ".\n"
+            + "\n".join(f"- {t['bundle']}: {t['path']} ({'new' if t['new'] else 'existing'}; "
+                        f"imports {', '.join(t['imports']) or 'none resolved'})" for t in bundled)
+        )
     return (
         template.replace("{{DESIGN_REF}}", design_ref)
         .replace("{{REPORT_REF}}", report_ref)
@@ -126,6 +141,7 @@ def planner_prompt(
         .replace("{{CHECK_FILES}}", ", ".join(check_files(plan_all)) or "none")
         .replace("{{E2E_ROOTS}}", ", ".join(f"{root}/" for root in roots) or "the e2e folder")
         .replace("{{UI_CALLERS}}", ui_caller_lines(plan_all))
+        .replace("{{TEST_OWNERS}}", owner_instruction)
     )
 
 
@@ -158,7 +174,13 @@ def parse_planner(text: str) -> dict[str, object]:
         clean = re.sub(r"\(new\)", "", path, flags=re.IGNORECASE).strip().strip("`").strip()
         tests.append({"proves": _REQ_ID.findall(proves), "proves_text": proves.strip(), "level": level.lower(),
                       "drives": _UNIT_ID.findall(drives), "path": clean, "new": new, "intent": what.strip()})
+    owners = []
+    for line in _section(text, "Test owners").splitlines():
+        cells = [cell.strip().strip("`") for cell in line.strip().strip("|").split("|")]
+        if len(cells) == 3 and cells[0].lower() != "file" and not re.fullmatch(r"[\s|:-]+", line):
+            owners.append(dict(zip(("path", "owner", "reason"), cells)))
     return {
+        "test_owners": owners,
         "sections": [title for title in ("Reliance", "Base", "Stubs", "Tests", "Notes") if re.search(
             rf"^##\s+{title}\s*$", text, re.MULTILINE | re.IGNORECASE)],
         "tests": tests,
@@ -188,6 +210,10 @@ def resolve_test(plan_all: Mapping[str, object], path: str, level: str, new: boo
     owner = {path: str(unit["id"]) for unit in plan_all["units"] for path in unit["files"]}
     checks = set(check_files(plan_all))
     system = level in SYSTEM_LEVELS
+    if path in attached and attached[path].get("bundle"):
+        if new != attached[path]["new"] or level != "unit":
+            return None, f"{path} requires level unit and new={attached[path]['new']}"
+        return "attached", ""
     if not new:
         if path in attached:
             if attached[path].get("check") and not system:
@@ -215,6 +241,22 @@ def resolve_test(plan_all: Mapping[str, object], path: str, level: str, new: boo
     return None, f"new {level} test {path} must be a .spec.ts file under {', '.join(roots) or 'the e2e folder'}"
 
 
+def test_owner_issues(parsed: Mapping[str, object], plan: Mapping[str, object]) -> list[str]:
+    expected = {t["path"] for t in plan.get("tests", ()) if t.get("bundle")}
+    product = {u["id"] for u in plan["units"]} - set(plan.get("check_units", ()))
+    seen = set()
+    issues = []
+    for row in parsed.get("test_owners", ()):
+        path = row["path"]
+        if path not in expected or path in seen:
+            issues.append(f"Unexpected or repeated Test owners file: {path}")
+        if row["owner"] not in product | {"integration"} or not row["reason"]:
+            issues.append(f"{path} needs one product unit or integration and the reason for that assignment")
+        seen.add(path)
+    issues.extend(f"Missing Test owners row for {path}" for path in sorted(expected - seen))
+    return issues
+
+
 def planner_issues(
     parsed: Mapping[str, object],
     plan_all: Mapping[str, object],
@@ -222,7 +264,12 @@ def planner_issues(
 ) -> list[str]:
     """Layout and consistency of the Planner's answer against the plan and Requirement it was shown."""
 
-    issues: list[str] = []
+    issues = test_owner_issues(parsed, plan_all)
+    bundles = {t["bundle"] for t in plan_all.get("tests", ()) if t.get("bundle")}
+    required = {t["path"] for t in plan_all.get("tests", ()) if t.get("bundle")}
+    required.update(p for u in plan_all["units"] if u["id"] in bundles for p in u["files"])
+    issues.extend(f"Missing Tests intent for Design test {path}"
+                  for path in sorted(required - {row["path"] for row in parsed.get("tests", ())}))
     for title in ("Reliance", "Base", "Stubs", "Tests", "Notes"):
         if title not in parsed["sections"]:
             issues.append(f"missing section ## {title}")

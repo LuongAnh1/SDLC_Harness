@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
+from hashlib import sha256
+from io import BytesIO
 import json
 import os
 import re
@@ -13,7 +16,7 @@ import pytest
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.profiles import build_verification_stage_policy, get_project_profile
 from sdlc_harness.storage.runtime import RuntimeStore
-from sdlc_harness.workflows import hoc_e2e as e2e
+from sdlc_harness.workflows import hoc_e2e as e2e, hoc_qa_copies, hoc_ux_runtime as ux_runtime
 
 RUN = "run_20261128_120000_00000003"
 POLICY = build_verification_stage_policy(project=get_project_profile("typescript_fullstack_v1"))
@@ -33,11 +36,12 @@ def session(tmp_path, monkeypatch):
             return SimpleNamespace(status=seen["prepared"], reason="prepare failed", to_dict=lambda: {})
 
     class Process:
-        def __init__(self, argv, *, cwd, stdout, stderr, env):
+        def __init__(self, argv, *, cwd, stdout, stderr, env, start_new_session):
             self.env = env
             seen["processes"].append((argv, cwd, env))
             if seen["boots"]:
-                Path(env["SDLC_E2E_READY"]).write_text("ready", encoding="utf-8")
+                ready = seen.get("origins") if argv[-1] == e2e._DEV_HOLD_CONFIG else None
+                Path(env["SDLC_E2E_READY"]).write_text(json.dumps(ready) if ready else "ready", encoding="utf-8")
 
         def poll(self):
             return None if seen["boots"] else 1
@@ -83,6 +87,162 @@ def test_a_fresh_database_session_recreates_the_run_database_before_migrations(s
     assert len(recreated) == 1 and recreated[0][0] == root and recreated[0][1].startswith("postgresql://")
     assert recreated[0][2] == [("database_ready",)]  # the server is up, nothing migrated yet
     assert seen["stages"] == [("database_ready",), ("database_ready", "migrate_and_seed", "frontend_build")]
+
+
+@pytest.mark.parametrize("opens_app", [True, False])
+def test_ux_session_requires_an_app_page_and_cleans_up_on_error(session, monkeypatch, opens_app):
+    store, root, seen, tmp_path = session
+    web, api = "http://127.0.0.1:5179", "http://127.0.0.1:3007"
+    seen["origins"] = {"web_url": web, "api_url": api}
+    entry = store.runtime_root / "qa-tools/node_modules/chrome-devtools-mcp/mcp.js"
+    register = store.runtime_root / "qa-tools/node_modules/react-devtools-cdt-mcp/dist/register.js"
+    guidance = store.runtime_root / "qa-tools/node_modules/modern-web-guidance/skills/modern-web-guidance/modern-web.mjs"
+    monkeypatch.setattr(ux_runtime, "mcp_tools", lambda _: {"entry": entry, "register": register, "guidance": guidance})
+    node, browser = tmp_path / "node.exe", tmp_path / "chromium.exe"
+    browser.touch()
+    for key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+        monkeypatch.setenv(key, str(tmp_path))
+    monkeypatch.setattr(ux_runtime.shutil, "which", lambda name: str(node) if name == "node" else "npx-fake")
+
+    def chromium_path(argv, *, cwd, env, timeout):
+        assert argv[:2] == [str(node), "-e"] and "chromium.executablePath()" in argv[2] and cwd == str(root)
+        return SimpleNamespace(returncode=0, stdout=f"{browser}\n")
+
+    monkeypatch.setattr(ux_runtime, "_run_bounded", chromium_path)
+    db, bound, checked, stopped, launched = [], [], [], [], []
+    monkeypatch.setattr(hoc_qa_copies, "recreate_database",
+                        lambda where, admin: db.append((where, admin, list(seen["stages"]))))
+    base = 41000 + int(sha256(RUN.encode()).hexdigest(), 16) % 4000 * 4
+    clock = SimpleNamespace(now=0.0)
+
+    def sleep(seconds):
+        clock.now += seconds
+
+    monkeypatch.setattr(ux_runtime, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
+
+    def bind(address):
+        bound.append(address)
+        if address[1] == base:
+            raise PermissionError("reserved by Windows")
+
+    def answer(url, *, timeout):
+        checked.append(url)
+        clock.now += 5  # waiting for CDP uses part of the app page's startup budget
+        return nullcontext(SimpleNamespace(status=200))
+
+    def list_targets(url, *, timeout):
+        checked.append(url)
+        targets = [{"type": "page", "url": "about:blank"}, {"type": "page", "url": web + "0/"},
+                   {"type": "service_worker", "url": web + "/sw.js"}]
+        if opens_app and len(checked) > 2:
+            targets.append({"type": "page", "url": web + "/#/"})
+        return BytesIO(json.dumps(targets).encode())
+
+    monkeypatch.setattr(hoc_qa_copies, "socket", SimpleNamespace(
+        AF_INET=2, SOCK_STREAM=1, socket=lambda *_: nullcontext(SimpleNamespace(bind=bind)),
+    ))
+    monkeypatch.setattr(hoc_qa_copies, "urlopen", answer)
+    monkeypatch.setattr(ux_runtime, "urlopen", list_targets)
+    monkeypatch.setattr(hoc_qa_copies, "_kill_process_tree", stopped.append)
+    launch_hold = e2e.subprocess.Popen
+    chrome = SimpleNamespace(poll=lambda: None, wait=lambda *, timeout: None)
+
+    def launch(argv, **kwargs):
+        if argv[0] == "npx-fake":
+            return launch_hold(argv, **kwargs)
+        assert Path(argv[3].removeprefix("--user-data-dir=")).is_dir()
+        launched.append((argv, kwargs))
+        return chrome
+
+    monkeypatch.setattr(ux_runtime.subprocess, "Popen", launch)
+    # ux runs the journeys it adapts (owner 2026-12-01): a read-only role and the reseed control for its turn
+    test_services = []
+
+    @contextmanager
+    def readonly_role(where, admin):
+        test_services.append(("role", where, admin))
+        try:
+            yield "postgresql://readonly@127.0.0.1:5432/conduit"
+        finally:
+            test_services.append(("role dropped", where, admin))
+
+    @contextmanager
+    def control_server(where, admin, *, env, argv):
+        test_services.append(("control", where, admin))
+        try:
+            yield {"SDLC_QA_CONTROL_URL": "http://127.0.0.1:9", "SDLC_QA_CONTROL_TOKEN": "t"}
+        finally:
+            test_services.append(("control stopped", where, admin))
+
+    monkeypatch.setattr(ux_runtime, "readonly_role", readonly_role)
+    monkeypatch.setattr(ux_runtime, "control_server", control_server)
+    cdp = f"http://127.0.0.1:{base + 1}"
+    with pytest.raises(RuntimeError if opens_app else HarnessError) as error:
+        with ux_runtime.ux_session(root, store=store, run_id=RUN, verification_policy=POLICY,
+                                   web_package="apps/web") as services:
+            assert opens_app, "the session must not yield without an app page"
+            vite = (root / ux_runtime.VITE_CONFIG).read_text(encoding="utf-8")
+            assert 'import base from "../../../apps/web/vite.config"' in vite
+            assert 'import "react-devtools-cdt-mcp/register";' in vite and '"src/main.tsx"' in vite
+            assert f'replacement: "{register.as_posix()}"' in vite
+            assert f'allow: [workspace, "{(store.runtime_root / "qa-tools").as_posix()}"]' in vite
+            assert "port:" not in vite and "strictPort" not in vite
+            hold = (root / e2e._DEV_HOLD_CONFIG).read_text(encoding="utf-8")
+            assert 'const web = serverUrl("web");' in hold and "const port = web.port" in hold
+            assert (f'vite --config {ux_runtime.VITE_CONFIG} --port {{port}} --strictPort --host 127.0.0.1"'
+                    '.replace("{port}", port);') in hold
+            assert 'server?.name === "web" ? { ...server, cwd: root, command: webCommand } : { ...server, cwd: root }' in hold
+            assert (root / e2e._DEV_HOLD_SPEC).is_file()
+            assert (services["web_url"], services["api_url"], services["cdp_url"]) == (web, api, cdp)
+            assert services["env"]["CI"] == "1"
+            mcp = services["mcp"]("reviewer-ux", tmp_path / "review_mcp.log")
+            assert mcp.node == node and mcp.log_path == tmp_path / "review_mcp.log"
+            assert mcp.args == (entry.as_posix(), f"--browserUrl={cdp}", "--category-experimental-third-party",
+                                "--no-usage-statistics", "--no-performance-crux", "--javascriptEvaluation=false",
+                                f"--allowedUrlPattern={web}/*", f"--allowedUrlPattern={api}/*")
+            assert services["mcp"]("ux", tmp_path / "ux_mcp.log").args == mcp.args
+            tests = services["test_env"]
+            assert tests["DATABASE_URL"] == tests["SDLC_QA_DATABASE_URL"] == "postgresql://readonly@127.0.0.1:5432/conduit"
+            assert (tests["SDLC_QA_WEB_URL"], tests["SDLC_QA_API_URL"]) == (web, api)
+            assert tests["SDLC_QA_CONTROL_URL"] == "http://127.0.0.1:9" and tests["SDLC_E2E_CONFIG"] == e2e.AGENT_CONFIG
+            assert tests.get("POSTGRES_PASSWORD", "") == ""  # never the admin credentials
+            raise RuntimeError("turn interrupted")
+
+    (argv, options), = launched
+    profile = Path(argv[3].removeprefix("--user-data-dir="))
+    assert argv == [str(browser), "--headless=new", f"--remote-debugging-port={base + 1}",
+                    f"--user-data-dir={profile}", "--no-first-run", web]
+    assert options["cwd"] == root
+    assert checked[0] == f"{cdp}/json/version" and set(checked[1:]) == {f"{cdp}/json/list"}
+    if opens_app:
+        assert str(error.value) == "turn interrupted" and len(checked) == 3
+    else:
+        assert error.value.error_code == "hoc_ux_session_failed" and clock.now == 30
+        chrome_log, = store.run_dir(RUN).glob("artifacts/hoc_ux_chrome_*.log")
+        assert str(browser) in str(error.value) and str(chrome_log) in str(error.value)
+    assert seen["stages"] == [("database_ready",), ("database_ready", "migrate_and_seed", "frontend_build")]
+    assert bound == [("127.0.0.1", base), ("127.0.0.1", base + 1)]
+    assert stopped == [chrome] and not profile.exists()
+    hold_argv, _, hold_env = seen["processes"][0]
+    assert db == [(root, hold_env["DATABASE_URL"], [("database_ready",)])]
+    assert hold_argv[-1] == e2e._DEV_HOLD_CONFIG and not Path(hold_env["SDLC_E2E_READY"]).parent.exists()
+    for name in (ux_runtime.VITE_CONFIG, e2e._DEV_HOLD_CONFIG, e2e._DEV_HOLD_SPEC, e2e.AGENT_CONFIG):
+        assert not (root / name).exists()
+    admin = hold_env["DATABASE_URL"]
+    # the role and the control server end before the services (their ExitStack closes first)
+    assert test_services == [("role", root, admin), ("control", root, admin), ("control stopped", root, admin),
+                             ("role dropped", root, admin)]
+
+
+@pytest.mark.parametrize("install", ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"])
+def test_chrome_prefers_installed_google_chrome(tmp_path, monkeypatch, install):
+    for key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+        monkeypatch.setenv(key, str(tmp_path / key))
+    chrome = tmp_path / install / "Google/Chrome/Application/chrome.exe"
+    chrome.parent.mkdir(parents=True)
+    chrome.touch()
+    monkeypatch.setattr(ux_runtime, "_run_bounded", lambda *args, **kwargs: pytest.fail("unexpected Chromium lookup"))
+    assert ux_runtime._chrome(tmp_path, tmp_path / "node.exe", RUN) == chrome
 
 
 def test_recreate_database_drops_and_creates_the_run_database_from_the_maintenance_database(tmp_path, monkeypatch):

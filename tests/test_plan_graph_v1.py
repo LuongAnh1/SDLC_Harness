@@ -46,6 +46,32 @@ CONTRACT = ("U-2", ["packages/contracts/src/api.ts"], [])
 
 
 class EdgeTypeTests(unittest.TestCase):
+    def test_test_only_design_unit_assigns_its_tests_without_joining_product_groups(self) -> None:
+        from sdlc_harness.agents.developer import hoc_packets, plan_planner_v1 as planner
+
+        path = "apps/api/src/feed.test.ts"
+        spec = "tests/e2e/app.spec.ts"
+        design = trace(("U-1", ["apps/api/src/feed.ts"], []), ("U-2", ["apps/api/src/editor.ts"], []),
+                       ("U-3", [path, spec], ["U-1", "U-2"]))
+        repo = facts(test_suffixes=(".test.ts", ".spec.ts"),
+                     tests=({"path": path, "units": ["U-1", "U-2"], "check": False},))
+        candidates = pg.build_plan_graph(design, repo, k=3)
+        self.assertEqual(len(candidates["groups"]), 2)
+        parsed = planner.parse_planner("## Test owners\n| " + path + " | U-1 | verifies feed |\n")
+        self.assertFalse(planner.test_owner_issues(parsed, candidates))
+        self.assertTrue(planner.test_owner_issues(planner.parse_planner(""), candidates))
+        duplicated = planner.parse_planner("## Test owners\n" + ("| " + path + " | U-1 | feed |\n") * 2)
+        self.assertTrue(planner.test_owner_issues(duplicated, candidates))
+        self.assertTrue(planner.test_owner_issues(planner.parse_planner(
+            "## Test owners\n| " + path + " | U-3 | bundle |\n"), candidates))
+        plan = pg.build_plan_graph(design, repo, k=3, test_owners=parsed["test_owners"],
+                                   test_intents=[{"path": path, "level": "unit", "new": False}])
+        task = next(g["group_id"] for g in plan["groups"] if "U-1" in g["units"])
+        self.assertIn(path, hoc_packets.write_scope(plan, [task], barrels=[]))
+        self.assertEqual([i["path"] for i in hoc_packets.turn_test_intents(plan, [task])], [path])
+        self.assertEqual(hoc_packets.write_scope(plan, ["integration"], barrels=[]), {spec})
+        self.assertEqual(plan["checks"]["issues"], [])
+
     def test_types_come_from_packages_and_facts(self) -> None:
         t = trace(
             SCHEMA,

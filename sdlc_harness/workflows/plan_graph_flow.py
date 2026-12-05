@@ -24,9 +24,11 @@ from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..llm.client import LlmCompletion
 from ..llm.opencode import OpenCodeWorker
+from ..llm.phase_worker import phase_worker
 from ..llm.step_review import ReviewableLlmClient
 from ..repo_context.plan_facts import RepoFacts, repo_facts_for_profile
 from ..storage.runtime import RuntimeStore
+from . import phase_self_check
 
 PLAN_FLOW_VERSION = "plan_graph_v1"
 FLOW_RECORD = "plan_graph_flow_v1.json"
@@ -35,7 +37,7 @@ CANDIDATES_ARTIFACT = "plan_graph_candidates_v1.json"
 PLAN_ARTIFACT = "plan_graph_v1.json"
 REPORT_ARTIFACT = "plan_graph_v1.md"
 DIAGRAM_ARTIFACT = "plan_task_graph_v1.mmd"
-PLANNER_TIMEOUT = 1800
+PLANNER_TIMEOUT = 3600  # Codex luna max turns run past 30 min (r5 Designer, 2026-12-03)
 FORMAT_REPAIR_LIMIT = 2
 
 
@@ -57,11 +59,12 @@ def run_plan_graph(
     project_profile_id: str,
     k: int,
     step_review: dict[str, object],
+    phase_worker_config: dict[str, str] | None = None,
 ) -> PlanGraphResult:
     return _PlanFlow(
         settings=settings, store=store, run_id=run_id, model=model, design_trace=design_trace,
         design_markdown=design_markdown, requirement_trace=requirement_trace, project_profile_id=project_profile_id,
-        k=k, step_review=step_review,
+        k=k, step_review=step_review, phase_worker_config=phase_worker_config,
     ).run()
 
 
@@ -79,9 +82,10 @@ class _PlanFlow:
         project_profile_id: str,
         k: int,
         step_review: dict[str, object],
+        phase_worker_config: dict[str, str] | None,
     ):
         self.store, self.run_id = store, run_id
-        self.worker = OpenCodeWorker(settings, run_id=run_id, model=model)
+        self.worker = phase_worker(settings, run_id=run_id, pin=phase_worker_config, opencode=OpenCodeWorker, model=model)
         self.review_mode = step_review if step_review.get("enabled") else {"review_input": False, "review_output": False}
         self.trace = design_trace
         self.design_markdown = design_markdown
@@ -101,12 +105,16 @@ class _PlanFlow:
         design_ref = self.worker.stage("plan-design", ".md", self.design_markdown)
         report_ref = self.worker.stage("plan-graph-report", ".md", report)
         output_ref = self.worker.local_ref(pp.PLANNER_OUTPUT_NAME)
+        self_check = phase_self_check.instruction(
+            self.worker, "planner-self-check", output_ref, _planner_issues,
+            {"plan": plan_all, "requirement": self.requirement},
+        )
 
         attempts: list[dict[str, object]] = self.record.setdefault("planner", [])
         if not attempts:
             prompt = pp.planner_prompt(design_ref=design_ref, report_ref=report_ref, output_ref=output_ref,
                                        plan_all=plan_all, requirement=self.requirement)
-            self._turn("plan-planner", "Planner", prompt, output_ref, fresh=True)
+            self._turn("plan-planner", "Planner", prompt + self_check, output_ref, fresh=True)
             self._add_attempt(attempts, output_ref, plan_all)
         while attempts[-1]["issues"]:
             if len(attempts) > FORMAT_REPAIR_LIMIT:
@@ -120,10 +128,11 @@ class _PlanFlow:
                 f"The Harness checked your answer at {output_ref} mechanically and found these issues:\n"
                 + "\n".join(f"- {issue}" for issue in attempts[-1]["issues"])
                 + "\n\nFix only these and keep every other row and decision as it is. Keep the layout of the first "
-                "instruction (## Reliance, ## Base, ## Stubs, ## Tests, ## Notes).\n\n"
+                "instruction, including ## Test owners when requested.\n\n"
                 f"When you are done, reply with only this relative path: {output_ref}"
             )
-            self._turn(f"plan-planner-fix-r{len(attempts) + 1}", "Planner format fix", prompt, output_ref, fresh=False)
+            self._turn(f"plan-planner-fix-r{len(attempts) + 1}", "Planner format fix", prompt + self_check,
+                       output_ref, fresh=False)
             self._add_attempt(attempts, output_ref, plan_all)
 
         parsed = attempts[-1]["parsed"]
@@ -131,7 +140,8 @@ class _PlanFlow:
         kept = pp.kept_reliance(parsed, plan_all)
         intents = pp.test_intents(parsed, plan_all)
         plan = pg.build_plan_graph(self.trace, facts, k=self.k, reliance=kept, fixed_base=option["base"],
-                                   fixed_stubs=option["stubs"], test_intents=intents)
+                                   fixed_stubs=option["stubs"], test_intents=intents,
+                                   test_owners=parsed.get("test_owners", ()))
         rows = parsed["rows"]
         plan["planner"] = {
             "output_artifact": attempts[-1]["artifact"],
@@ -287,6 +297,10 @@ class _PlanFlow:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         return self.store.relative(path)
+
+
+def _planner_issues(text: str, data: dict, _repo_file_exists: Callable[[str], bool]) -> list[str]:
+    return pp.planner_issues(pp.parse_planner(text), data["plan"], data["requirement"])
 
 
 def _notes(plan: dict[str, object]) -> str:

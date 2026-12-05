@@ -7,6 +7,7 @@ All event dicts carry type, agent_id and version. The additional fields are:
   Scope rejections may include causes (file, cause and detail for each rejected path).
 - MergeFinished: sha, result, integration_head, optional gate, files, suspects, held,
   released and carried (the last three are lists of SHAs affected by the merge).
+  preexisting_gate records the H commit and files when G11's failure is proven to predate the merge.
 - FixRequested: groups, kind (scope, gate, conflict, reviewer or integration), optional sha, finding_id or route_id.
 - ScopeExtended: groups, files.
 - Delivered: delivered_version, the version of the snapshot the agent received.
@@ -17,13 +18,21 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 
-_EVENT_TYPES = {"TurnStarted", "TurnChecked", "MergeFinished", "FixRequested", "ScopeExtended", "Delivered", "AgentStopped"}
+_EVENT_TYPES = {"TurnStarted", "TurnChecked", "MergeFinished", "FixRequested", "ScopeExtended", "Delivered", "AgentStopped",
+                "TestFirstChecked"}
 _CHECK_RESULTS = {"queued", "own_gate_failed", "held"}
 _NO_COMMIT_RESULTS = {"scope_rejected", "no_changes"}
 _MERGE_RESULTS = {"merged", "merge_conflict", "integration_gate_failed"}
 _REPAIR_RESULTS = {"own_gate_failed", "merge_conflict", "integration_gate_failed"}
 _FIX_KINDS = _REPAIR_RESULTS | {"scope_rejected", "reviewer", "integration"}
-_SCOPE_CAUSES = {"parallel", "review_rejected", "finding_test_locked", "finding_test_only_tests", "protected_path", "qa_journey_scope"}
+_SCOPE_CAUSES = {"parallel", "review_rejected", "finding_test_locked", "finding_test_only_tests", "protected_path",
+                 "qa_journey_scope", "test_first_locked"}
+
+
+def repair_scope_rejected(event: Mapping[str, object]) -> bool:
+    return event.get("result") == "scope_rejected" and any(
+        item["verdict"] == "reject" for item in event.get("repair_scope_review", {}).values()
+    )
 
 
 def _agent_events(agent_id: str, events: Iterable[Mapping[str, object]]) -> list[Mapping[str, object]]:
@@ -92,7 +101,7 @@ def project_agent(
     extensions = []
     for event in history:
         kind, version = event["type"], event["version"]
-        if kind in {"TurnStarted", "TurnChecked", "FixRequested", "ScopeExtended"}:
+        if kind in {"TurnStarted", "TurnChecked", "FixRequested", "ScopeExtended", "TestFirstChecked"}:
             task_groups = tuple(event["groups"])
             if not task_groups or set(task_groups) - groups.keys():
                 raise ValueError(f"Unknown or empty H-OC groups {task_groups!r} for {agent_id}")
@@ -101,6 +110,8 @@ def project_agent(
             if event.get("fix", False):
                 for group in task_groups:
                     attempts[group] += 1
+        elif kind == "TestFirstChecked":
+            checked = version
         elif kind == "TurnChecked":
             checked = version
             result = event["result"]
@@ -113,7 +124,10 @@ def project_agent(
                             raise ValueError(f"Unknown scope rejection cause {cause.get('cause')!r}")
                     for group in task_groups:
                         requests[group] = version
-                        routed.discard(group)
+                        if repair_scope_rejected(event):
+                            routed.add(group)
+                        else:
+                            routed.discard(group)
                 elif event.get("fulfilled"):
                     for group in task_groups:
                         requests[group] = 0
@@ -147,7 +161,7 @@ def project_agent(
             delivered = cursor
         elif kind == "AgentStopped":
             stopped = True
-        if kind in {"TurnStarted", "TurnChecked"} and event.get("session_id") is not None:
+        if kind in {"TurnStarted", "TurnChecked", "TestFirstChecked"} and event.get("session_id") is not None:
             session_id = event["session_id"]
 
     # Finishes can arrive alongside checks of other commits without replacing the checked turn.
@@ -177,14 +191,16 @@ def project_agent(
                     commits[other].update(result=next_result, result_version=event["version"])
 
     ordered = sorted(commits.values(), key=lambda commit: commit["seq"])
+    preexisting_failures = {event["sha"] for event in finishes if event.get("preexisting_gate")}
     working = started > checked
     group_states = []
     for group_id, units in groups.items():
         related = [commit for commit in ordered if group_id in commit["groups"]]
         last = related[-1] if related else None
         status = last["result"] if last else "pending"
-        if requests[group_id] > (last["created_version"] if last else 0) or status in _REPAIR_RESULTS:
-            external = requests[group_id] > (last["created_version"] if last else 0) and group_id in routed
+        new_request = requests[group_id] > (last["created_version"] if last else 0)
+        if new_request or status in _REPAIR_RESULTS:
+            external = group_id in routed if new_request else last["sha"] in preexisting_failures
             status = "fix_requested"
         else:
             external = False

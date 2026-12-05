@@ -313,6 +313,31 @@ def test_g11_rejects_barrel_that_stops_being_reexports(repo):
     assert failed.integration_head == git(repo, "rev-parse", "HEAD") == head
 
 
+@pytest.mark.parametrize("incoming", ["valid", "new_violation", "duplicate", "other_barrel", "other_gate"])
+def test_g11_proves_a_preexisting_failure_only_when_the_merge_adds_no_violation(repo, incoming):
+    branch = agent(repo, "a")
+    base = 'export { base } from "./base";\n'
+    head = commit(repo, {BARREL: base + 'export type ArticleStatus = "draft";\n'
+                         'export { a as shared } from "./one";\n'})
+    additions = {"valid": 'export { a } from "./a";\n',
+                 "new_violation": 'export type AgentStatus = "new";\n',
+                 "duplicate": 'export { b as shared } from "./two";\n'}
+    files = {BARREL: base + additions.get(incoming, additions["valid"])}
+    if incoming == "other_barrel":
+        files["src/other/index.ts"] = 'export type Other = "invalid";\n'
+    sha = commit(branch, files)
+    gate = (lambda _: RED) if incoming == "other_gate" else green
+    failure = merge_commit(repo, sha, attributes_file=attributes(repo, *files), barrels=set(files), gate=gate)
+    assert failure.result == "integration_gate_failed"
+    assert failure.gate.stage == ("unit" if incoming == "other_gate" else "G11")
+    assert git(repo, "rev-parse", "HEAD") == head
+    if incoming == "valid":
+        assert failure.preexisting_gate.head == head
+        assert failure.preexisting_gate.files == (BARREL,)
+    else:
+        assert failure.preexisting_gate is None
+
+
 def test_git_error_is_explicit_and_h_stays_at_previous_head(repo):
     head = git(repo, "rev-parse", "HEAD")
     missing = "f" * 40

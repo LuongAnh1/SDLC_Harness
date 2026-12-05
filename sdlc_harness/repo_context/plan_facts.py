@@ -12,7 +12,7 @@ Plan `docs/maintenance/2026-11-27-h-oc-phase3-plan-graph.md` sections 2.2, 2.3 a
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -163,7 +163,7 @@ def build_repo_facts(
         for component in check_component_ids
         for root_path in component_roots.get(component, ())
     ]
-    entries = _stage_entry_files(root, stage_argvs, names)
+    entries = stage_entry_files(stage_argvs, names, read_manifest=lambda path: (root / path).read_bytes())
     check_files = frozenset(
         path
         for path in all_files
@@ -223,10 +223,13 @@ def repo_facts_for_profile(
     )
 
 
+def barrel_statements(text: str) -> list[str]:
+    return [item.strip() for item in _COMMENTS.sub("", text).split(";") if item.strip()]
+
+
 def is_barrel(text: str) -> bool:
     """True when every statement of a module is an `export ... from` re-export (order carries no meaning)."""
-
-    statements = [item.strip() for item in _COMMENTS.sub("", text).split(";") if item.strip()]
+    statements = barrel_statements(text)
     return bool(statements) and all(_REEXPORT.fullmatch(item) for item in statements)
 
 
@@ -244,8 +247,8 @@ def _dependents(package: str, imports: Mapping[str, frozenset[str]]) -> set[str]
     return found
 
 
-def _stage_entry_files(
-    root: Path, stage_argvs: Iterable[tuple[Sequence[str], str]], names: Mapping[str, str]
+def stage_entry_files(
+    stage_argvs: Iterable[tuple[Sequence[str], str]], names: Mapping[str, str], *, read_manifest: Callable[[str], bytes],
 ) -> set[str]:
     """Files a stage runs as a program (`tsx file`, `node file`), following `npm run` scripts across workspaces."""
 
@@ -254,10 +257,11 @@ def _stage_entry_files(
     def package_scripts(directory: str) -> dict[str, str]:
         if directory not in scripts:
             try:
-                manifest = json.loads((root / directory / "package.json").read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+                manifest = json.loads(read_manifest(posixpath.join(directory, "package.json")))
+            except (OSError, ValueError):
                 manifest = {}
-            raw = manifest.get("scripts") if isinstance(manifest.get("scripts"), dict) else {}
+            raw = manifest.get("scripts") if isinstance(manifest, dict) else None
+            raw = raw if isinstance(raw, dict) else {}
             scripts[directory] = {str(key): str(value) for key, value in raw.items()}
         return scripts[directory]
 
@@ -382,6 +386,21 @@ def reliance_candidates(
 _MOCK = re.compile(r"""\b(?:vi|jest)\.mock\(\s*["']([^"']+)["']""")
 
 
+def test_bundles(files_by_unit: Mapping[str, Sequence[str]], check_files: set[str] | frozenset[str],
+                 test_suffixes: Sequence[str]) -> dict[str, list[str]]:
+    """Test-only Design units whose local test files can be assigned to product owners."""
+    writers = {}
+    for paths in files_by_unit.values():
+        for path in set(paths):
+            writers[path] = writers.get(path, 0) + 1
+    bundles = {}
+    for unit, paths in files_by_unit.items():
+        local = [path for path in paths if path not in check_files]
+        if local and all(path.endswith(tuple(test_suffixes)) and writers[path] == 1 for path in local):
+            bundles[unit] = local
+    return bundles
+
+
 def existing_tests(
     root: Path,
     files_by_unit: Mapping[str, Sequence[str]],
@@ -394,7 +413,8 @@ def existing_tests(
 
     A test touches unit U when it imports a name whose defining file belongs to U (barrels are followed to the
     defining file, because a barrel is written by many units), or when it mocks a module that belongs to U. Test files
-    that are themselves Design unit files are left out: their unit already owns them. `check` marks whole-system
+    owned by a product unit are left out. Tests in standalone Design test bundles also carry import evidence
+    for the Planner, including an empty list if imports do not identify the owner. `check` marks whole-system
     checks (inside an e2e component or run directly by a stage).
     """
 
@@ -420,7 +440,12 @@ def existing_tests(
             if path.is_file() and path.name.endswith(tuple(test_suffixes)) and not set(relative.split("/")) & _SKIPPED_PARTS:
                 candidates.add(relative)
     result: list[dict[str, object]] = []
-    for test in sorted(candidates - unit_files):
+    checks = {p for p in unit_files if p in entries or any(p.startswith(r.rstrip("/") + "/") for r in check_roots)}
+    bundled = {p for paths in test_bundles(files_by_unit, checks, test_suffixes).values() for p in paths}
+    for test in sorted((candidates - unit_files) | bundled):
+        if not (root / test).is_file():
+            result.append({"path": test, "units": [], "check": False, "new": True})
+            continue
         text = (root / test).read_text(encoding="utf-8", errors="replace")
         touched: set[str] = set()
         for clause, specifier in _IMPORT.findall(text):
@@ -434,7 +459,7 @@ def existing_tests(
             if module:
                 touched.add(module)
         units = sorted({unit for path in touched for unit in owners.get(path, [])}, key=_unit_number)
-        if units:
+        if units or test in bundled:
             check = test in entries or any(test.startswith(item.rstrip("/") + "/") for item in check_roots)
             result.append({"path": test, "units": units, "check": check})
     return result

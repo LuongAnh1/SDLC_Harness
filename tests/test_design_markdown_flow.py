@@ -6,16 +6,24 @@ from __future__ import annotations
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
+from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
+from sdlc_harness.events import event_scope
 from sdlc_harness.llm.client import LlmCompletion
+from sdlc_harness.llm.phase_worker import pin_phase_worker
 from sdlc_harness.llm.step_review import LlmStepReviewRequired
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.workflows import design_markdown_flow as flow
+from sdlc_harness.workflows.phase2 import PhaseTwoWorkflow
+from tests.test_codex_worker import phase_runner, phase_worktree
 from tests.test_design_trace_v1 import DESIGN, FILES, TRACE as BASE_TRACE
 
 RUN_ID = "run_20261126_120000_abcdef12"
@@ -55,6 +63,14 @@ class FakeWorker:
         self.model = model
         self.counter = 0
 
+    def self_check(self, task: str, code: int) -> str:
+        command = re.search(r"`python (\S+) ([^`]+)`", task)
+        assert command, "every Designer turn names the Harness frame check"
+        result = subprocess.run([sys.executable, command[1], *command[2].split()], cwd=self.root,
+                                capture_output=True, encoding="utf-8")
+        assert result.returncode == code, result.stdout + result.stderr
+        return result.stdout
+
     def stage(self, label: str, suffix: str, text: str) -> str:
         ref = f"docs/sdlc-local/{label}-{sha256(text.encode()).hexdigest()[:16]}{suffix}"
         (self.root / ref).write_text(text, encoding="utf-8")
@@ -81,6 +97,9 @@ class FakeWorker:
         return self.root
 
     def repo_file_checker(self):
+        for name in FILES:  # The staged self-check looks at real files in the worktree.
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).touch()
         return lambda path: path in FILES
 
     def paths_outside_worktree(self, session_id: str) -> list[str]:
@@ -93,14 +112,19 @@ class FakeWorker:
         if "# Design the change" in task:
             kind = "draft"
             design.write_text(UNFRAMED, encoding="utf-8")
+            self.self_check(task, 1)  # r5 P9: the Designer sees the frame issues in its own turn.
         elif "checked the frame of your design" in task:
             kind = "frame"
             design.write_text(DESIGN, encoding="utf-8")
+            self.self_check(task, 0)
         elif "resolves these findings: F-1" in task:
             kind = "revise-1"
             assert "not reviewed again" not in task
             design.write_text(REVISED, encoding="utf-8")
+            out.write_text("- F-1 fixed U-2 takes a row lock\n", encoding="utf-8")
+            assert "- F-1: no response line" in self.self_check(task, 1)
             out.write_text("- F-1: fixed - U-2 takes a row lock\n", encoding="utf-8")
+            self.self_check(task, 0)
         elif "resolves these findings: F-2" in task:
             kind = "revise-2"
             assert "not reviewed again" in task
@@ -217,6 +241,53 @@ class DesignFlowTests(unittest.TestCase):
         with self.assertRaises(HarnessError) as raised:
             self.run_flow({"enabled": False})
         self.assertEqual(raised.exception.error_code, "design_read_outside_worktree")
+
+    def test_pinned_codex_design_runs_independent_reviewers_in_parallel(self) -> None:
+        settings = load_settings(root=self.store.repo_root, runtime_root=self.store.runtime_root)
+        pinned = load_settings(root=self.store.repo_root, runtime_root=self.store.runtime_root, overrides={
+            "SDLC_PHASE_WORKER": "codex", "SDLC_PHASE_CODEX_MODEL": "pinned-designer",
+            "SDLC_PHASE_CODEX_REVIEWER_MODEL": "pinned-reviewer",
+        })
+        trace = self.store.write_json_artifact(RUN_ID, "requirement-trace.json", TRACE)
+        markdown = self.store.artifact_path(RUN_ID, "requirements.md")
+        markdown.write_text("# Requirements\n", encoding="utf-8")
+        state = {"run_id": RUN_ID, "phase_worker_config": pin_phase_worker(pinned), "latest_artifacts": {
+            "requirement_trace": self.store.relative(trace), "requirement_markdown_draft": self.store.relative(markdown),
+        }}
+        for name in FILES:
+            path = FakeWorker.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        fake = FakeWorker(settings, run_id=RUN_ID, model="fixture")
+        working_together = threading.Barrier(2, timeout=10)
+
+        def script(root, task, role, model):
+            self.assertEqual(root, FakeWorker.root.resolve())
+            if "This turn is group 1" in task or "This turn checks what no single scenario owns" in task:
+                working_together.wait()
+            output = task.rsplit("relative path: ", 1)[1].split()[0]
+            completion, _ = fake.turn(task=task, timeout=1, role=role, output_ref=output)
+            changed = [output]
+            if "resolves these findings:" in task:
+                changed.append("docs/sdlc-local/design.md")
+            return completion.content, changed
+
+        with phase_worktree(FakeWorker.root), phase_runner(script) as calls, event_scope(
+            runtime_root=self.store.runtime_root, command="approve-checkpoint", run_id=RUN_ID,
+        ) as events:
+            response = PhaseTwoWorkflow(settings)._start_hoc_design(state=state, run_id=RUN_ID)
+        self.assertEqual(response["status"], "waiting_design_approval", response.get("last_error"))
+        self.assertEqual(len(calls), 12)
+        for role, model, effort, _ in calls:
+            self.assertEqual((model, effort), ("pinned-designer", "max") if role == "designer" else
+                             ("pinned-reviewer", "high"))
+        for role in ("reviewer-g1", "reviewer-global", "reviewer-final"):
+            self.assertEqual([previous for name, _, _, previous in calls if name == role], [0, 1])
+        rows = [json.loads(line) for line in events.store.event_path(RUN_ID).read_text(encoding="utf-8").splitlines()]
+        reviews = [row for row in rows if row["type"] == "codex_call_completed" and
+                   row["data"]["role"].startswith("phase-reviewer-")]
+        self.assertEqual(len(reviews), 6)
+        self.assertTrue(all(row["data"]["total_tokens"] == 112 for row in reviews))
 
 
 if __name__ == "__main__":
