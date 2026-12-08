@@ -39,7 +39,7 @@ class Pipeline:
         self.failures = list(failures)
         self.calls = []
 
-    def run_harness_stages(self, *, target_path, run_id, verification_policy, stage_ids):
+    def run_harness_stages(self, *, target_path, run_id, verification_policy, stage_ids, seed_test_env=None):
         assert stage_ids == tuple(stage for stage in verification_policy.stage_ids if stage not in HARNESS_LANE_STAGES)
         self.calls.append((target_path, stage_ids))
         fail = self.failures.pop(0) if self.failures else None
