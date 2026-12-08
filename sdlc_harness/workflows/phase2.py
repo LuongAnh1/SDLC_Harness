@@ -1423,6 +1423,10 @@ class PhaseTwoWorkflow:
         latest = {**_dict_value(state.get("latest_artifacts")), **result.artifacts, "design_trace": self.store.relative(path)}
         unreviewed = result.unreviewed_revision
         summary = "Design (Markdown + trace + sơ đồ) đã sẵn sàng để anh xem; duyệt sẽ bắt đầu Plan H-OC (đồ thị task)."
+        if result.consolidation_skipped:
+            summary += " Không reviewer nào báo blocking; đã bỏ qua lượt hợp nhất."
+        if result.minor_findings:
+            summary += f" Có {len(result.minor_findings)} nhận xét minor ghi tại checkpoint."
         if unreviewed:
             summary += (
                 f" Lần sửa {unreviewed['revision']} ({', '.join(unreviewed['findings'])}) là lần cuối và không được "
@@ -1450,6 +1454,8 @@ class PhaseTwoWorkflow:
                         "agent_decisions": len(trace.get("design_decisions_from_questions") or []),
                     },
                     "open_findings": result.open_findings,
+                    "minor_findings": result.minor_findings,
+                    "consolidation_skipped": result.consolidation_skipped,
                     "unreviewed_revision": unreviewed,
                 },
                 "allowed_next_actions": ["approve_checkpoint", "get_status", "cancel_run"],

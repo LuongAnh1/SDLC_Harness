@@ -32,9 +32,149 @@ UC text
     -> S6 báo cáo -> checkpoint cuối -> hoc_execution_approved
 ```
 
-## Việc đang làm (cập nhật 2026-12-08, giờ VN; người làm tiếp: Codex)
+## Việc đang làm (cập nhật 09-12-2026)
 
-### Phiên tới chạy A1 và A2 — tạm dừng N6 sau S5
+Mục 10.4 đã đối chiếu thời gian và token với nhật ký Codex chính thức. A1 mất 13′05″, A2 mất 59′06″ kể cả chờ. Theo yêu cầu của anh, công sức người dùng là số lần tác động tối thiểu theo quy trình, tính cả lượt đầu: A1 là 1, A2 là 5. Lượt trả lời 14 câu của A2 đồng thời duyệt bước kế tiếp.
+
+Mục 10.3 và bảng 2b của `docs/evaluation/UC4-question-log.md` đã đối chiếu I1–I3 và N1–N5 cho A1/A2 Codex. Cả hai khớp ba phép thử I ban đầu. A1 chỉ khớp một phần I1 khi xét thêm tiêu đề toàn khoảng trắng và yêu cầu chỉ gửi trường tiêu đề. A2 ghi rõ và làm đúng cả năm quyết định N. Phần hồi quy vẫn để ngoài báo cáo, bằng chứng ở `docs/evaluation/UC4/regression-results.json`.
+
+Mục 10.2 so số test và độ phủ hành vi trên 24 AC chính thức. A1 thêm 0 unit, 3 Playwright; A2 thêm 15 unit, 11 Playwright, sửa kỳ vọng 1 ca cũ. Chạy lại bộ test sản phẩm trên DB riêng cho kết quả 226/226 và 12/12 ở A1, 241/241 và 20/20 ở A2. Bảng đủ/một phần/chưa kiểm cho A1 là 1/17/6, A2 là 5/18/1. Có dẫn chứng từng AC trong `docs/evaluation/UC4-test-coverage.md`. Cả hai thiếu ca Alice đăng nháp mẫu rồi nạp lại.
+
+Mục 6.2 của báo cáo liệt kê 29 ca, giữ 24 mã ban đầu và đánh số AC-25 đến AC-29 cho S6, D1, D5, D6, D7. Mục 10 dùng cùng mẫu số 29, ghi nguyên nhân và bằng chứng của sáu ca A1 trượt cùng một ca A2 trượt (AC-25).
+
+Owner đã duyệt adapter A1/A2. Đã chấm hai bản sao ghim theo diff cuối, A1 trước rồi A2, DB độc lập và T18 chạy riêng. Bộ 24 AC ở manifest `644c99ff` cho A1 23/24 (trượt U4 vì khách bị chuyển về trang chủ), A2 24/24. Sáu ca bổ sung đầu cho cùng 5/6, cùng lỗi Feed ở AC-13. Đối chiếu tiếp 16 AC A2 và 15 AC H-OC, kiểm chín tình huống trên hai bản sao. A1 5/9, A2 9/9. D1 cho thấy A1 còn 0 nháp mẫu sau khi Alice đăng rồi nạp lại. D5 cho thấy phép thử I1 ban đầu bỏ sót việc A1 chấp nhận tiêu đề toàn khoảng trắng. Hai khác biệt còn lại là phân trang nháp riêng và liên kết cũ sau đăng. Kiểm cả Feed ở AC-13 và D1 ở AC-21 sẽ cho A1 21/24, A2 23/24. Số này là đối chiếu sau chấm. Điểm và bằng chứng chính thức ở mục 10 của `docs/evaluation/UC4-arms-comparison.md`. N6 vẫn dừng.
+
+### Phase 2 thử lại từ kết quả hợp nhất — đã đến checkpoint lúc 23:35 ngày 08-12
+
+Run riêng `run_20261208_160044_86479300` dừng ở `waiting_design_approval`. Vòng hai xác nhận 9/10 block cũ đã sửa.
+Designer nhận F-4 còn lại và ba block F-24, F-25, F-26, rồi nộp bản cuối và ghi cả bốn là `fixed`.
+Checkpoint giữ bốn mã với `reviewed: false` vì đã đủ hai lượt sửa, cùng 14 ghi chú minor. Bản Design qua kiểm tra
+cấu trúc và đối chiếu trace, có 26 unit, 7 quyết định thiết kế và 15 đường đi kịch bản. Dung lượng qua ba bản là
+46.528 → 51.094 → 60.973 byte. Chờ owner duyệt. Đã đối chiếu trực tiếp bản cuối với A2, kết quả ở mục 9.2
+của `docs/evaluation/UC4-arms-comparison.md`. H-OC nhỉnh hơn ở luồng đăng từ hai tab, địa chỉ dành cho bảng tin
+và bảo vệ nội dung nháp khi đổi tài khoản. Đây là lần đọc trực tiếp, khác lượt chấm mù trên Design N6 cũ.
+
+Owner cho chạy riêng `run_20261208_160044_86479300`, runtime `.runtime/uc4-design-blocking-r2`.
+Đã đối chiếu bản nháp `15f8ceec…`, báo cáo hợp nhất `7c7228a8…`, cùng Conduit nền `6ca6cff`.
+Designer mở phiên mới và chỉ nhận F-1 đến F-10; 13 minor ghi để xem tại checkpoint. Đã thấy lượt Codex Designer
+trong run mới. Theo dõi `watch.log` và `result.json`. Reviewer vòng 2 mở phiên mới, được cấp lại báo cáo vòng 1
+của vai mình để đối chiếu. Driver chỉ chạy Phase 2. N6 và run thử cũ vẫn dừng.
+
+### Thử nghiệm riêng Phase 2 từ bản Design đầu của N6 — đã dừng
+
+Owner chốt sau lần thử: Phase 2 chỉ giao Designer các finding `blocking`. Luồng mới đã sửa cục bộ. Khi đủ báo cáo
+nhóm và toàn cục hợp lệ mà không bên nào báo blocking, bỏ lượt gọi model hợp nhất vòng 1. Nếu có blocking thì
+hợp nhất, xét lại mức độ rồi chỉ giao phần còn blocking. Minor cùng nguồn được lưu tại checkpoint. Vòng 2 xác minh
+những blocking đã giao; tối đa hai lượt sửa, lượt cuối chỉ kiểm máy và được ghi rõ là chưa chấm lại.
+29 test liên quan qua; đã thử đọc lại báo cáo UC4 (10 blocking, 13 minor). Chưa chạy lại model, chưa commit.
+Chính sách được ghim từ lúc mở review vòng 1. Run thử đã dừng dùng chính sách cũ.
+
+22:38 giờ VN, owner yêu cầu dừng. Harness đã ghi `design_blocked` ở lượt Designer sửa lần 1 vì ba script
+tạm ngoài phạm vi ghi. Driver và watcher đã thoát. Reviewer vòng 1 nộp 10 blocking và 13 minor. Bảng đang viết
+ghi fixed 23/23 nhưng Harness chưa nhận bản sửa. Chưa chạy review vòng 2. Chờ owner quyết định.
+
+Theo yêu cầu owner, đã mở run `run_20261208_150543_7b5783e2` ở `.runtime/uc4-design-review-r1` lúc 22:05.
+Run dùng worktree riêng tại Conduit `6ca6cff`, cùng Requirement, trace, cấu hình model và bản Design đầu
+`15f8ceec…`. Đã kiểm lại khung, cả sáu nhóm reviewer có hoạt động ở vòng 1. Driver chỉ chạy Phase 2 và dừng tại
+checkpoint Design hoặc khi có lỗi. Xem `watch.log`, `result.json` và `error.log` (nếu có) trước khi tiếp tục.
+Chấm riêng tác động của prompt review và sửa Design trên cùng bản đầu. Kết quả code vẫn thuộc N6 tại v251.
+Mục 9 của `docs/evaluation/UC4-arms-comparison.md` nay dành cho A2 và H-OC, mục 9.1 ghi kết quả Requirement.
+
+### Đã viết tài liệu so sánh, chấm mù Design A2↔H-OC, sửa prompt reviewer Design (chưa commit)
+
+**Phiên tới:**
+
+1. Viết adapter test ẩn cho A1, A2, H-OC (`conduit-port/uc4-hidden-tests/adapters/`); owner duyệt adapter rồi mới
+   chạy `run-hidden.sh` từng bên, tuần tự; T18 chạy riêng. H-OC chấm trên clone riêng ở `070694b`, không đụng worktree
+   của N6. Bộ test chưa có kiểm dương: test trượt nào cũng xem tay trước khi tính.
+2. Điền bảng 2 của `docs/evaluation/UC4-question-log.md`, thêm cột A1-codex, A2-codex, H-OC N6. Mức "hỏi" lấy từ nhật
+   ký hội thoại, không lấy từ tài liệu: người chấm mù xếp A2 là "tự quyết" vì `REQUIREMENTS.md` không ghi ai trả lời,
+   dù A2 đã hỏi 14 câu.
+3. Bản sửa prompt Design (4 file, xem dưới) chưa commit. Theo luật owner, chỉ commit sau khi run thật chứng minh,
+   `clean_check.sh` xanh và owner duyệt. `a0026ea`, `6bf8843` vẫn chưa push.
+4. Chưa xem prompt Phase 1: Requirement của H-OC có 23 câu hỏi và nghĩa vụ tự suy ra (ví dụ ràng buộc seed trên dữ
+   liệu thật), cũng là nguồn làm Design phình.
+
+**Tài liệu so sánh** `docs/evaluation/UC4-arms-comparison.md` (owner đọc, "ổn"): viết cho người ngoài đọc, nên không
+có tên file, hash, mã chỉ số hay thuật ngữ nội bộ. Gồm ba bên, hai cặp (A1↔A2 đo prompt có kỷ luật; A2↔H-OC đo lớp
+điều khiển), mong đợi, cấu hình bằng lời thường, UC gốc và bản dịch, điểm để ngỏ I1–I3 và N1–N5, bẫy B1–B9, 24 AC dạng
+cho trước/khi/thì lấy 1:1 từ test ẩn T1–T18 và U1–U6, cách chấm, tiêu chí để sau, giới hạn.
+
+**Sai lệch giao thức ở N6 Phase 1:** Codex chọn phương án đề xuất cho cả 21 câu chặn, không dùng luật niêm phong. Q-1,
+Q-6, Q-10 trùng ý định I1–I3, nhưng Q-23 (phần đăng bài của I1) chọn 400 thay vì 422 niêm phong. Vì vậy I1 của H-OC
+lệch do cách trả lời câu hỏi, không do H-OC; ghi rõ khi chấm.
+
+**Chấm mù Design A2↔H-OC** (`docs/evaluation/UC4/compare-arms-design/`, khóa `blind-key.md`): mỗi gói là Requirement đã
+trả lời và Design đã duyệt (A2: `UC4/A2-codex-r1/turn-2/`; H-OC: `requirement_markdown_answered_r3.md`,
+`design_markdown_rev2_a1.md` hash `84aa328d…`). Agent Claude mới chỉ đọc thư mục mù, hai lượt đảo thứ tự, hai lượt
+cùng hướng.
+
+- Theo tiêu chí: hòa, cả hai 24/24 AC, 9/9 bẫy; khớp ý định I: A2 3/3, H-OC 2/3 (do Q-23).
+- Nội dung kỹ thuật (người chấm đọc thêm Conduit `6ca6cff` qua `git archive`, bỏ `.sdlc`, trung tính `AGENTS.md`): A2
+  1–3 lỗi nhẹ, 8 mục hợp lý phần lớn "tốt". H-OC 5 lỗi nhẹ: đổi JWT buộc mọi phiên đăng nhập lại, đảo thứ tự kiểm khi
+  xóa comment phải sửa test có sẵn, seed mới không khôi phục dữ liệu demo, mâu thuẫn 404/401; độ phức tạp "sai" hoặc
+  "có vấn đề".
+- Bản H-OC phình qua vòng sửa: 46 → 65 → 74 KB. Vòng review 1 có 22 finding (21 `blocking`), Designer sửa 22/22 rồi
+  16/16, không bác cái nào. Định danh tài khoản bất biến, khóa advisory, seed provenance sinh từ F-1 và F-14–F-17.
+- Kết luận cho UC4: Design H-OC không thắng A2. Khác biệt, nếu có, phải tìm ở code: test ẩn, hồi quy, lỗi S5 bắt được.
+
+**Sửa prompt Design (owner đồng ý 08-12, chưa commit, chỉ áp cho run sau; N6 giữ Design đã khóa):**
+`design_review_common.md`, `design_markdown_draft.md`, `design_markdown_flow.py`, `tests/test_design_markdown_flow.py`.
+Reviewer chấm thay đổi chứ không chấm repo (điểm yếu có sẵn không là finding); `blocking` chỉ khi vi phạm trong tình
+huống UC mô tả hoặc làm hỏng hành vi đang đúng, chuỗi sự kiện hiếm là `minor`; finding nêu thay đổi nhỏ nhất; phần thêm
+không cần là finding. Lượt hợp nhất nhận luật chung và hạ mức. Designer sửa nhỏ nhất, được bác finding ngoài phạm vi
+hoặc `minor` không đáng sửa; vòng 2 chấp nhận lời bác có lý do đúng. Luật dữ liệu thật thu lại: migration giữ dữ liệu
+cũ, seed tạo và khôi phục demo như hiện nay nhưng không xóa hay đổi dữ liệu người dùng tạo. Test trượt 3/3 trên prompt
+cũ, qua 3/3 sau sửa; `test_design_trace_v1.py` và 5 test `-k design` của `test_acceptance_lane.py` qua. Ghi ở cuối
+`docs/evaluation/UC4/H-OC-r6/phase1-and-findings.md`.
+
+**Model chấm phụ (owner hỏi 08-12):** Ollama 0.40.21 và `nimble:latest` (`6aa3fde96874`, 9B Q8) đều mới nhất. nimble là
+model phân loại, prompt tối đa khoảng 8.192 token, không giải thích, nên không chấm được cả bản design. Jev (TypeSafe,
+32k token mỗi câu, dữ liệu gửi ra ngoài) đủ độ dài nhưng cũng không giải thích và nghiêng về lựa chọn đứng đầu. Đã chọn
+chấm mù bằng agent Claude; nimble/Jev chỉ hợp làm bên đối chiếu cho câu hỏi nhỏ.
+
+**Repo Harness:** chưa commit 4 file sửa prompt ở trên; `a0026ea`, `6bf8843` chưa push (xem mốc dưới).
+
+### Mốc trước — A1 và A2 trên UC4 đã chạy xong (trưa 08-12)
+
+**Kế hoạch lúc đó (owner 08-12):** so sánh theo cặp **A1 với A2** (cùng người thực thi, khác cách điều khiển: một prompt so
+với năm bước có duyệt) và **A2 với H-OC** (cùng các bước, khác bên điều khiển: người dùng so với Harness). Việc cần
+làm trước khi so: chấm A1, A2 bằng test ẩn trên `acceptance_head`, điền bảng 2 của `docs/evaluation/UC4-question-log.md`
+(I1–I3, N1–N5: hỏi/ghi lại/chọn ngầm/bỏ sót, khớp hay lệch ý định) bằng cách đọc code cuối. N6 vẫn dừng ở v251 (S5
+xong, lane `waiting_sa`); chỉ tiếp tục khi owner yêu cầu.
+
+**Cấu hình A1/A2 (owner chốt 08-12, ghi ở `docs/evaluation/UC4-codex-arms.md`):** Codex CLI 0.174.0 TUI trong
+Windows Terminal của owner, `codex -m gpt-6-sol -c model_reasoning_effort=high -s danger-full-access -a never`, clone
+`--single-branch` main của Conduit ở `6ca6cff`, gỡ remote, `npm ci` sẵn; agent tự bật Postgres (`npm run db:up`).
+Prompt dán vào TUI bằng `docs/maintenance/codex-tools/cx_send.ps1` (theo handle cửa sổ: chụp, dán, chụp kiểm, Enter).
+Lý do full access: sandbox `workspace-write` của Codex trên Windows không chạy được Docker (user sandbox bị từ chối cả
+`docker.exe` trong AppData lẫn pipe `docker_engine`) nên agent bỏ qua migrate/e2e; owner coi full access là cách người
+dùng bình thường chạy. Khác H-OC thuộc lớp điều khiển: không sandbox, tự lo môi trường, không có G15.
+`UC4-opencode-prompts.md` là file đã đăng ký trước (hash `e8403d1c…`): không sửa.
+
+**A1** (`docs/evaluation/UC4/A1-codex-r1/`, bằng chứng chính thức `full-20261208T1234/`, `effort-log.md`): một prompt,
+12:34:23 → 12:47:28 (13′05″), 0 câu hỏi, 21 file +610/−12, bảng `Draft` riêng, agent báo typecheck, 226 unit, 12/12 e2e.
+Bốn lần thử trước (sandbox, không Docker) lưu trong cùng thư mục, không tính. Clone `D:\eval-uc4\uc4-a1-full-r1`
+(container Postgres đã tắt, volume còn).
+
+**A2** (`docs/evaluation/UC4/A2-codex-r1/`, `turn-1..5/`, `rollout.jsonl`, `effort-log.md`): năm lượt một thread,
+12:51:49 → 13:50:55. Lượt 1 nêu 14 câu hỏi; Claude trả lời thay owner theo ủy quyền và luật niêm phong (I1 Q3, I3 một
+phần Q5, I2 một phần Q6, còn lại "Choose what you think is best and write it down."), rồi duyệt A2-2..A2-5 theo ủy
+quyền. Kết quả cuối 39 file +1832/−53, agent báo 16/16 AC đạt, 241 unit, 20 e2e. Sự cố: lượt 1 agent đặt `DATABASE_URL`
+sai cú pháp nên `migrate/seed/smoke` chạy nhầm vào DB A1 (Claude để Postgres A1 chiếm cổng 54329); không lộ dữ liệu A1,
+DB A1 nguyên. Lượt 4 sửa `packages/contracts/src/index.ts` ngoài plan mà không dừng hỏi. Clone
+`D:\eval-uc4\uc4-a2-full-r1`, container Postgres cổng 54330 còn chạy.
+
+**Kiểm toán cách ly (cả hai):** ngoài clone chỉ đọc file hướng dẫn skill (`RTK.md`, `ponytail`, `modern-web-guidance`)
+và file tạm của skill; không chạm Harness, worktree H-OC, `~/.codex/sessions`, `~/.claude/projects`, `docs/evaluation`.
+Cả hai chạy `npx -y modern-web-guidance@latest` (M12). TUI báo "Hook failed (exit 1)" sau mỗi lượt do hook trong cấu
+hình Codex của owner; chưa xem nguyên nhân.
+
+**Repo Harness:** hai commit cục bộ chưa push trên `feature/l5.1.8-plan-entity-units`: `a0026ea` (sửa S5, seed tool,
+sửa spec dùng chung) và `6bf8843` (cập nhật test giả). `clean_check` trên worktree sạch: 657 passed, 9 skipped sau sửa.
+Hỏi owner trước khi push.
+
+### Mốc trước — tạm dừng N6 sau S5
 
 Ngày 08-12, anh chốt phiên tới chạy **A1 và A2**. Tạm dừng N6 (`run_20261204_070928_39733d38`) tại v251, sau khi S5 hoàn tất trên commit `070694b`. Lane nghiệm thu đang ở `waiting_sa`. Chỉ tiếp tục N6 khi anh yêu cầu.
 
