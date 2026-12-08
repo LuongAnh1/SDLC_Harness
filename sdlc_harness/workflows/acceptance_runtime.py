@@ -693,7 +693,7 @@ _SEED_ACCOUNTS = {"typescript_fullstack_v1": ("User", ("username", "email"))}
 
 
 class Baseline:
-    def __init__(self, root, store, run_id, policy):
+    def __init__(self, root, store, run_id, policy, *, database_running=False):
         self.root, self.store, self.run_id = root, store, run_id
         self.spec = parallel_services_spec(policy.project_profile_id)
         self.stages = {spec.stage_id: spec for spec in resolve_verification_stage_specs(policy, run_id=run_id)}
@@ -702,7 +702,8 @@ class Baseline:
             raise ValueError("The pinned profile has no acceptance API/database recipe")
         ready = self.stages["database_ready"]
         self.scoped = {**dict(ready.fixed_env), **_run_scoped_env(run_id)}
-        _must_run(root / ready.cwd, ready.argv, self.scoped, timeout=ready.timeout_seconds)
+        if not database_running:
+            _must_run(root / ready.cwd, ready.argv, self.scoped, timeout=ready.timeout_seconds)
 
     @contextmanager
     def database(self):
@@ -719,12 +720,12 @@ class Baseline:
             yield url, env
 
     @contextmanager
-    def application(self):
+    def application(self, *, artifact_prefix="acceptance"):
         spec = self.spec
         with self.database() as (url, env), ExitStack() as stack:
             port, = pick_ports(self.run_id + ":acceptance", 1)
             api_url = f"http://127.0.0.1:{port}"
-            log = self.store.artifact_path(self.run_id, f"acceptance_api_{uuid4().hex}.log")
+            log = self.store.artifact_path(self.run_id, f"{artifact_prefix}_api_{uuid4().hex}.log")
             handle = stack.enter_context(log.open("wb"))
             proc = subprocess.Popen(_resolve(spec.api_argv), cwd=self.root / spec.api_cwd, stdout=handle,
                                     stderr=subprocess.STDOUT, env={**os.environ, **env, spec.api_host_env: "127.0.0.1",

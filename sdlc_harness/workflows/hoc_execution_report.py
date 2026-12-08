@@ -65,7 +65,7 @@ def test_first_report(events: Sequence[dict[str, object]]) -> dict[str, object]:
 
 def is_finding_repair_round(event: Mapping[str, object]) -> bool:
     return event["type"] == "FindingRepairStarted" and bool(
-        {"green_failed", "recheck_not_ok"}.intersection(event["reasons"])
+        event.get("final_revision") or {"green_failed", "recheck_not_ok"}.intersection(event["reasons"])
     )
 
 
@@ -166,7 +166,8 @@ def execution_metrics(events: Sequence[dict[str, object]], *, ux_epoch: int | No
             routes.append({"agent_id": agent, "groups": event["groups"], "requests": event["requests"]})
         elif kind == "FindingDisposition":
             dispositions.setdefault(event["finding_id"], set()).add(event["result"])
-            disposition_counts[event["result"]] += 1
+            result = event["result"]
+            disposition_counts[result] = disposition_counts.get(result, 0) + 1
         elif kind == "FindingTest":
             if event["phase"] == "red" and event["status"] == "failed":
                 tests["red"] += 1

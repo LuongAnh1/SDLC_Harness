@@ -63,7 +63,7 @@ export default async function browserSlot() {
 QA_BROWSER_SLOT = f"{QA_LOCAL}/browser-slot.ts"
 _ROLE_SQL = """
 const { Client } = require("pg");
-const [action, role, password] = process.argv.slice(1);
+const [action, role, password, access] = process.argv.slice(1);
 if (!/^sdlc_qa_[a-f0-9]+$/.test(role) || !/^[a-f0-9]+$/.test(password)) throw Error("Invalid role identity");
 const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000 });
 (async () => {
@@ -76,8 +76,13 @@ const client = new Client({ connectionString: process.env.DATABASE_URL, connecti
       await client.query("CREATE ROLE " + role + " LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '" + password + "'");
       await client.query("GRANT CONNECT ON DATABASE " + quoted + " TO " + role);
       await client.query("GRANT USAGE ON SCHEMA public TO " + role);
-      await client.query("GRANT SELECT ON ALL TABLES IN SCHEMA public TO " + role);
-      await client.query("ALTER ROLE " + role + " SET default_transaction_read_only = on");
+      if (access === "seed") {
+        await client.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO " + role);
+        await client.query("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO " + role);
+      } else {
+        await client.query("GRANT SELECT ON ALL TABLES IN SCHEMA public TO " + role);
+        await client.query("ALTER ROLE " + role + " SET default_transaction_read_only = on");
+      }
     } else {
       await client.query("DROP OWNED BY " + role);
       await client.query("DROP ROLE " + role);
@@ -119,15 +124,15 @@ _ADMIN_KEYS = ("POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB", "SDLC_POSTGR
 
 
 @contextmanager
-def readonly_role(root, admin):
-    """A SELECT-only Postgres role on the database of `admin`; yields its connection URL, drops it at the end."""
+def database_role(root, admin, *, seed=False):
+    """Issue temporary table privileges in this database only, then revoke and drop the login."""
 
     role, password = "sdlc_qa_" + uuid4().hex, uuid4().hex
     parsed = urlsplit(admin)
     readonly = urlunsplit(parsed._replace(netloc=f"{role}:{password}@{parsed.hostname}:{parsed.port}"))
 
     def manage(action):
-        result = _run_bounded([_node(), "-e", _ROLE_SQL, action, role, password], cwd=str(root),
+        result = _run_bounded([_node(), "-e", _ROLE_SQL, action, role, password, "seed" if seed else "read"], cwd=str(root),
                               env={**os.environ, "DATABASE_URL": admin}, timeout=30)
         if result.returncode:
             raise _failure(f"Could not {action} the QA read-only database role")
@@ -137,6 +142,9 @@ def readonly_role(root, admin):
         yield readonly
     finally:
         manage("drop")
+
+
+readonly_role = database_role
 
 
 @contextmanager

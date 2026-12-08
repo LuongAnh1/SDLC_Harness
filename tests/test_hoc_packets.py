@@ -13,6 +13,8 @@ from sdlc_harness.agents.developer.hoc_packets import (
     TurnEnd,
     classify_outside_files,
     parse_existing_check_review,
+    parse_finding_tests,
+    parse_dispute_review,
     parse_out_of_scope,
     parse_product_fixes,
     parse_scope_review,
@@ -26,6 +28,37 @@ from sdlc_harness.agents.developer.hoc_packets import (
     turn_packet,
     write_scope,
 )
+
+
+def test_disputed_red_requires_an_action_and_an_assigned_target():
+    case = "tests/e2e/list.spec.ts:12"
+    context = {"F-1": {"disputed": True, "units": ["U-1", "U-2"], "tests": [case], "status": "failed"}}
+    header = "| F-n | Decision | Units | Tests | Evidence |\n| --- | --- | --- | --- | --- |\n"
+    def parse(action, units="-", tests="-"):
+        return parse_dispute_review(header + f"| F-1 | {action} | {units} | {tests} | Fixture uses two sessions |", context)
+    assert parse("repair_test", tests=case)["F-1"]["tests"] == [case]
+    assert parse("repair_product", units="U-2")["F-1"]["units"] == ["U-2"]
+    assert parse("invalid_finding", tests=case)["F-1"]["verdict"] == "invalid_finding"
+    for args in [("ok",), ("resolved",), ("repair_product", "U-9"), ("repair_test", "-", "unknown")]:
+        with pytest.raises(ValueError):
+            parse(*args)
+
+
+def test_finding_owns_each_selected_case():
+    path = "tests/e2e/list.spec.ts"
+    answer = ("## Finding tests\n| F-n | Test | Level | Untestable reason |\n| --- | --- | --- | --- |\n"
+              f"| F-1 | {path}:12; {path}:18 | ui | |\n| F-2 | {path}:24 | api | |\n\nDONE")
+    args = (["F-1", "F-2"], {path}, ["tests/e2e"])
+    rows = parse_finding_tests(answer, *args)
+    assert [case["line"] for case in rows[0]["selectors"]] == [12, 18]
+    for conflict in (path, f"{path}:18"):
+        with pytest.raises(ValueError, match="F-1.*F-2|F-2.*F-1"):
+            parse_finding_tests(answer.replace(f"{path}:24", conflict), *args)
+    retry = answer.splitlines()
+    del retry[3]
+    with pytest.raises(ValueError, match="F-1.*F-2"):
+        parse_finding_tests("\n".join(retry).replace(f"{path}:24", f"{path}:12"), ["F-2"], *args[1:],
+                            correction=True, previous_selections=rows)
 
 
 @pytest.fixture

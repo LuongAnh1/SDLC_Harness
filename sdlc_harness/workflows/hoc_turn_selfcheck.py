@@ -7,6 +7,7 @@ import sys
 
 from ..agents.developer import hoc_merge_queue as git, hoc_packets as packets
 from ..core.console import utf8_console
+from . import hoc_finding_edits
 
 
 def stage(worktrees, agent, **context) -> str:
@@ -21,10 +22,13 @@ def stage(worktrees, agent, **context) -> str:
     )
     script_ref = worktrees.stage_local_file(agent, name="turn_check.py", text=script)
     command = f"python -B {script_ref} -"
-    draft = "complete verdict table" if "recheck_findings" in context else "complete draft (including its last line)"
+    draft = "complete verdict table" if "recheck_findings" in context or "dispute_context" in context else "complete draft (including its last line)"
     return (
         "\n\n## Check your draft answer\n\n"
-        f"Before replying, pipe your {draft} to `{command}`. "
+        + (f"Run `python -B {script_ref} --regions` to inspect shared-spec edits and protected cases. "
+           "You can edit the file or explain the displayed diff before submitting. An explained diff still needs "
+           "scope review.\n" if context.get("region_targets") else "")
+        + f"Before replying, pipe your {draft} to `{command}`. "
         "Fix the reported error and repeat until it prints OK, then submit that same answer. "
         "For PowerShell, for example:\n\n"
         f"```powershell\n@'\n<your complete draft answer>\n'@ | {command}\n```\n"
@@ -32,6 +36,9 @@ def stage(worktrees, agent, **context) -> str:
 
 
 def check(root: Path, data: dict, answer: str) -> None:
+    if "dispute_context" in data:
+        packets.parse_dispute_review(answer, data["dispute_context"])
+        return
     if "recheck_findings" in data:
         packets.parse_finding_recheck(answer, data["recheck_findings"])
         return
@@ -57,6 +64,13 @@ def check(root: Path, data: dict, answer: str) -> None:
     locks = data.get("locked_tests", {})
     edits = git.locked_test_edits(root, locks, changed | set(data.get("required_locked_tests", ())))
     outside = data.get("outside_files") or sorted(changed - scope - edits.keys())
+    if data.get("region_targets"):
+        _, regions, feedback = hoc_finding_edits.assess(root, data["region_base"],
+                                                       {p: set(lines) for p, lines in data["region_targets"].items()}, answer)
+        if feedback:
+            raise ValueError("\n".join(f"{p}: {message}" for p, message in feedback.items()))
+        if regions:
+            print("Shared edits with writer explanations, pending scope review: " + ", ".join(regions))
     if outside or any(line.strip() == "## Out of scope" for line in answer.splitlines()):
         packets.parse_out_of_scope(answer, files=outside or None)
     disputes = packets.parse_test_disputes(answer)
@@ -72,18 +86,32 @@ def check(root: Path, data: dict, answer: str) -> None:
 def main(root: Path, data_ref: str, argv: list[str]) -> int:
     utf8_console()
     parser = argparse.ArgumentParser(prog="turn_check.py", description="Check a draft Phase 4 answer.")
-    parser.add_argument("answer", choices=["-"], help="read the answer from standard input")
-    parser.parse_args(argv)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("answer", nargs="?", choices=["-"], help="read the answer from standard input")
+    inputs.add_argument("--regions", action="store_true", help="inspect shared finding test edits in this worktree")
+    args = parser.parse_args(argv)
     try:
         data = json.loads((root / data_ref).read_bytes())
-        answer = sys.stdin.buffer.read().decode("utf-8")
+        if not args.regions:
+            answer = sys.stdin.buffer.read().decode("utf-8")
     except (OSError, ValueError) as exc:
         print(f"Cannot read the turn-check inputs: {exc}")
         return 2
     try:
+        if args.regions:
+            if not data.get("region_targets"):
+                parser.error("This turn has no shared finding tests assigned")
+            regions = {}
+            hoc_finding_edits.verify(root, data["region_base"], {p: set(lines) for p, lines in data["region_targets"].items()},
+                                     regions=regions)
+            for path, edit in regions.items():
+                print(f"{path} requires an Out of scope reason and scope review:\n{edit['diff']}")
+            if not regions:
+                print("OK: no shared edits require a scope review.")
+            return 0
         check(root, data, answer)
     except ValueError as exc:
-        print(f"Fix the draft answer and run the check again: {exc}")
+        print(f"Check failed: {exc}")
         return 1
     except (OSError, git._GitError) as exc:
         print(f"Cannot check the worktree: {exc}")

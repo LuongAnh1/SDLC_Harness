@@ -12,7 +12,7 @@ Playwright config without `webServer` that the agent runs against them. G15 lets
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -42,7 +42,8 @@ _READY_TIMEOUT = 240
 _AGENT_CONFIG_TEXT = """import base from "../../playwright.config";
 
 // Written by the SDLC Harness for one integration turn: the services already run, started by the Harness.
-export default { ...base, testDir: "../../tests/e2e", outputDir: "../../test-results", webServer: undefined };
+export default { ...base, testDir: "../../tests/e2e", outputDir: "../../test-results", webServer: undefined,
+  ...(!process.env.SEED_CASE_API_URL ? { testIgnore: [base.testIgnore ?? [], "**/*.seed.spec.ts"].flat() } : {}) };
 """
 _HOLD_CONFIG_TEXT = """import base from "../../playwright.config";
 
@@ -266,6 +267,7 @@ def _selected_status(report, root: Path, test: SelectedTest, returncode: int) ->
 
 def run_selected_tests(
     root: Path, tests: list[SelectedTest], *, run_id: str, policy: VerificationStagePolicy, store: RuntimeStore,
+    seed_session=None,
 ) -> list[SelectedTestResult]:
     """Run browser selectors against Harness-started services and audit Playwright's JSON result."""
 
@@ -281,7 +283,8 @@ def run_selected_tests(
         if spec is None:
             raise ValueError("The pinned verification policy has no browser_e2e stage")
         npx = _npx(failure)
-        with integration_e2e_session(root, store=store, run_id=run_id, verification_policy=policy) as scoped:
+        with integration_e2e_session(root, store=store, run_id=run_id, verification_policy=policy) as scoped, \
+                (seed_session(root) if seed_session else nullcontext({})) as seed_env:
             for test in tests:
                 entry = {"test": test}
                 logs.append(entry)
@@ -299,10 +302,15 @@ def run_selected_tests(
                 argv = [npx, "playwright", "test", selector, "--config", AGENT_CONFIG, "--reporter=json",
                         "--retries=0", "--pass-with-no-tests"]
                 try:
-                    result = _run_bounded(
-                        argv, cwd=str(root), timeout=spec.timeout_seconds,
-                        env={**os.environ, **scoped, "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report_path)},
-                    )
+                    env = {**os.environ, **scoped, **seed_env}
+                    portable = path.name.endswith(".seed.spec.ts")
+                    from .hoc_seed_spec import child_env, seed_spec_environment
+                    with (seed_spec_environment(seed_env) if portable else nullcontext({})) as case:
+                        result = _run_bounded(
+                            argv, cwd=str(root), timeout=spec.timeout_seconds,
+                            env={**(child_env(env, case) if portable else env),
+                                 "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report_path)},
+                        )
                     entry.update(argv=argv, returncode=result.returncode, stdout=result.stdout, stderr=result.stderr)
                     report = json.loads(report_path.read_text(encoding="utf-8"))
                     entry["report"] = report

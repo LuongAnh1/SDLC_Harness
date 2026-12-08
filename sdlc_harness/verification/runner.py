@@ -9,6 +9,7 @@ vào `test_report_v{n}.md`.
 from __future__ import annotations
 
 from collections.abc import Collection
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -353,6 +354,7 @@ class VerificationRunner:
         stage_ids: tuple[str, ...],
         report_unit_tests: bool = False,
         unit_file: str | None = None,
+        seed_test_env: dict[str, str] | None = None,
     ) -> VerificationResult:
         """Run an ordered selection of pinned stages with optional Harness-owned unit evidence."""
 
@@ -373,6 +375,7 @@ class VerificationRunner:
             run_id=run_id,
             report_unit_tests=report_unit_tests,
             unit_file=unit_file,
+            seed_test_env=seed_test_env,
         )
 
     def prepare_worktree(
@@ -441,6 +444,7 @@ class VerificationRunner:
         run_id: str | None = None,
         report_unit_tests: bool = False,
         unit_file: str | None = None,
+        seed_test_env: dict[str, str] | None = None,
     ) -> VerificationResult:
         """Chạy ordered smoke suite bằng registry, không đọc executable data từ packet."""
 
@@ -450,6 +454,8 @@ class VerificationRunner:
         planned = set(selected_stage_ids or ()) if work_packet is None else {spec.stage_id for spec in specs}
         # Harness-owned env reaches exactly one stage each; no other stage sees these keys.
         stage_extra_env = {
+            "browser_e2e": {k: seed_test_env[k] for k in ("SDLC_SEED_TOOL", "SDLC_SEED_URL", "SDLC_SEED_TOKEN")}
+                           if seed_test_env else {},
             "runtime_probe": (
                 _runtime_probe_stand_in_env(runtime_probe, run_id=run_id) if "runtime_probe" in planned else {}
             ),
@@ -704,12 +710,13 @@ class VerificationRunner:
                 ]
                 completed_steps: list[subprocess.CompletedProcess[str]] = []
                 for _, step_argv in command_steps:
-                    completed_step = _run_bounded(
-                        step_argv,
-                        cwd=str(stage_cwd),
-                        env=env,
-                        timeout=spec.timeout_seconds,
-                    )
+                    portable = (spec.stage_id == "browser_e2e" and seed_test_env
+                                and any((target_root / "tests/e2e").rglob("*.seed.spec.ts")))
+                    from ..workflows.hoc_seed_spec import seed_spec_environment
+                    with (seed_spec_environment(seed_test_env) if portable else nullcontext({})) as case:
+                        completed_step = _run_bounded(
+                            step_argv, cwd=str(stage_cwd), env={**env, **case}, timeout=spec.timeout_seconds,
+                        )
                     completed_steps.append(completed_step)
                     if completed_step.returncode != 0:
                         break

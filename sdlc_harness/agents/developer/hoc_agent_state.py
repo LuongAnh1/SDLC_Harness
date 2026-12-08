@@ -26,13 +26,22 @@ _MERGE_RESULTS = {"merged", "merge_conflict", "integration_gate_failed"}
 _REPAIR_RESULTS = {"own_gate_failed", "merge_conflict", "integration_gate_failed"}
 _FIX_KINDS = _REPAIR_RESULTS | {"scope_rejected", "reviewer", "integration"}
 _SCOPE_CAUSES = {"parallel", "review_rejected", "finding_test_locked", "finding_test_only_tests", "protected_path",
-                 "qa_journey_scope", "test_first_locked"}
+                 "qa_journey_scope", "test_first_locked", "finding_region"}
 
 
 def repair_scope_rejected(event: Mapping[str, object]) -> bool:
     return event.get("result") == "scope_rejected" and any(
         item["verdict"] == "reject" for item in event.get("repair_scope_review", {}).values()
     )
+
+
+def finding_file_scope_rejected(event: Mapping[str, object]) -> bool:
+    # Also recognize journal entries written before the finding writer had a writable reviewer retry.
+    return bool(event.get("result") == "scope_rejected" and event.get("finding_tests") and
+                not event.get("route_id") and event.get("causes") and
+                all(c["cause"] == "review_rejected" and
+                    event.get("existing_check_review", {}).get(c["file"], {}).get("verdict") != "weakened"
+                    for c in event["causes"]))
 
 
 def _agent_events(agent_id: str, events: Iterable[Mapping[str, object]]) -> list[Mapping[str, object]]:
@@ -124,7 +133,7 @@ def project_agent(
                             raise ValueError(f"Unknown scope rejection cause {cause.get('cause')!r}")
                     for group in task_groups:
                         requests[group] = version
-                        if repair_scope_rejected(event):
+                        if repair_scope_rejected(event) or finding_file_scope_rejected(event) or event.get("finding_region_repair"):
                             routed.add(group)
                         else:
                             routed.discard(group)

@@ -22,7 +22,9 @@ from ..workspaces.agent_worktrees import AgentWorktrees, make_merge_gate
 from .acceptance_lane import lane_root
 from .acceptance_runtime import cleanup_staged_sources
 from .acceptance_stage import EVIDENCE_JSON as SA_JSON, EVIDENCE_MD as SA_MD
-from .hoc_e2e import integration_e2e_session
+from .hoc_e2e import integration_e2e_session, run_selected_tests
+from .hoc_qa_control import seed_argv
+from .hoc_seed_tool import seed_test_session
 from .hoc_qa_runtime import calibrate_browser, qa_group_session, qa_session
 from .hoc_ux import web_package
 from .hoc_ux_runtime import acceptance_browser, ux_session
@@ -711,6 +713,9 @@ class HocExecutionWorkflow:
         known_ids.update(row["scenario"] for row in design.get("scenario_paths", []))
         web_roots = ((state.get("profile_snapshot") or {}).get("resolved_component_roots") or {}).get("web", ())
         ux_web_package = web_package(facts.get("package_dirs", ()), web_roots)
+        seed_session = None
+        if parallel_services_spec(policy.project_profile_id) and seed_argv(policy, run_id=run_id):
+            seed_session = partial(seed_test_session, store=self.store, run_id=run_id, verification_policy=policy)
         return HocExecutionContext(
             settings=self.settings, store=self.store, run_id=run_id, plan=plan, mode=config["mode"],
             requirement_markdown=data["requirement_markdown"], design_markdown=data["design_markdown"],
@@ -724,6 +729,7 @@ class HocExecutionWorkflow:
             worktrees=worktrees, timeout=int(config.get("turn_timeout", self.settings.hoc_turn_timeout)),
             gate_factory=partial(make_merge_gate, store=self.store, run_id=run_id, verification_policy=policy),
             e2e_session=partial(integration_e2e_session, store=self.store, run_id=run_id, verification_policy=policy),
+            seed_test_session=seed_session, selected_test_runner=partial(run_selected_tests, seed_session=seed_session),
             pause_after_base=config["pause_after_base"] and not execution["base_approved"],
             approval_commit=baseline, new_design_files=design_files - tracked,
             plan_report=data["plan_graph_report"], integration_facts=_integration_facts(policy.stage_ids, plan),
