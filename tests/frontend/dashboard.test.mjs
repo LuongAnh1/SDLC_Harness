@@ -17,8 +17,8 @@ test("maps workflow phases to stable dashboard nodes", () => {
 });
 
 test("shows only API-backed actions and hides all actions while busy", () => {
-  const run = { allowed_next_actions: ["approve_checkpoint", "request_change", "get_status"] };
-  const schema = { actions: { approve_checkpoint: {} } };
+  const run = { allowed_next_actions: ["approve_checkpoint", "request_change", "get_status", "answer_markdown_questions"] };
+  const schema = { actions: { approve_checkpoint: {}, answer_markdown_questions: { required_arguments: ["answers"] } } };
   assert.deepEqual(dashboard.visibleActions(run, schema), ["approve_checkpoint"]);
   assert.deepEqual(dashboard.visibleActions(run, schema, true), []);
 });

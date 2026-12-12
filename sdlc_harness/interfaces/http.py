@@ -427,7 +427,14 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
         for key in sorted(required | optional):
             if key not in arguments:
                 continue
-            value = _required_text(arguments, key)
+            if key in spec.get("string_maps", ()):
+                value = arguments[key]
+                if not isinstance(value, dict) or not all(
+                    isinstance(name, str) and name and isinstance(answer, str) for name, answer in value.items()
+                ):
+                    raise HarnessError("invalid_request", f"{key} must map non-empty string keys to string values.")
+            else:
+                value = _required_text(arguments, key)
             command_arguments[key] = value
             normalized_arguments[key] = value
         settings_overrides = {"SDLC_SYNC_MODE": sync_mode}

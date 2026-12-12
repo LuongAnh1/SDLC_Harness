@@ -23,6 +23,15 @@ ACTION_SPECS: dict[str, dict[str, Any]] = {
         "overrides": set(),
         "confirmation": "standard",
     },
+    "answer_markdown_questions": {
+        "command": "answer-markdown-questions",
+        "required": {"answers"},
+        "string_maps": {"answers"},
+        "optional": set(),
+        "overrides": set(),
+        "actor_argument": "answered_by",
+        "confirmation": "standard",
+    },
     "approve_checkpoint": {
         "command": "approve-checkpoint",
         "required": set(),
