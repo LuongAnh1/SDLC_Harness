@@ -11,6 +11,8 @@ from unittest.mock import Mock, patch
 
 from sdlc_harness.profiles import CURRENT_CONTRACT_PINS
 from sdlc_harness.application import ApplicationCommand, ApplicationService
+from sdlc_harness.core.config import load_settings
+from sdlc_harness.llm.phase_worker import pin_phase_worker
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.interfaces.cli import _settings_from_args, build_parser, command_from_args
 from sdlc_harness.profiles import build_profile_snapshot
@@ -145,6 +147,7 @@ class ApplicationServiceTests(unittest.TestCase):
             **CURRENT_CONTRACT_PINS,
         }
         if hoc:
+            state["phase_worker_config"] = pin_phase_worker(load_settings(root=self.root))
             state["requirement_opencode_flow"] = "markdown_first_v3"
         if profiled:
             state["profile_snapshot"] = build_profile_snapshot(
@@ -387,7 +390,7 @@ class ApplicationServiceTests(unittest.TestCase):
         self.assertEqual(ctx.exception.run_id, "run_1")
         dispatch.assert_not_called()
 
-    def test_new_h_api_starts_require_codex(self) -> None:
+    def test_new_starts_reject_retired_worker(self) -> None:
         for name, source in (("start-or-get-run", {"dataset": "eTour", "use_case": "UC1"}),
                              ("start-from-jira", {"issue_key": "SDLC-1"})):
             with self.subTest(command=name), patch.object(self.service, "_execute_unlocked") as dispatch:
@@ -395,9 +398,27 @@ class ApplicationServiceTests(unittest.TestCase):
                     self.service.execute(self.command(name, {**source, "requested_by": "owner"}, {
                         "SDLC_PHASE_WORKER": "opencode", "SDLC_LLM_MODE": "fake",
                     }))
-                self.assertEqual(ctx.exception.error_code, "h_api_run_retired")
-                self.assertIn("SDLC_PHASE_WORKER=codex", str(ctx.exception))
+                self.assertEqual(ctx.exception.error_code, "config_invalid")
+                self.assertIn("SDLC_PHASE_WORKER", str(ctx.exception))
+                self.assertIn("codex", str(ctx.exception))
                 dispatch.assert_not_called()
+
+    def test_phase_worker_does_not_recover_or_write_a_run_with_a_retired_or_missing_pin(self) -> None:
+        store = RuntimeStore(repo_root=self.root, runtime_root=self.runtime_root)
+        for pin in (None, {"worker": "opencode"}):
+            with self.subTest(pin=pin):
+                self.write_state(status="design_investigating")
+                state = store.read_state("run_1")
+                if pin is None:
+                    del state["phase_worker_config"]
+                else:
+                    state["phase_worker_config"] = pin
+                store.write_state(state)
+                before = store.state_path("run_1").read_bytes()
+                with self.assertRaises(HarnessError) as error:
+                    self.service.execute(self.command("continue-run", {"run_id": "run_1"}))
+                self.assertEqual(error.exception.error_code, "phase_worker_pin_invalid")
+                self.assertEqual(store.state_path("run_1").read_bytes(), before)
 
     def test_existing_h_api_run_is_returned_for_same_source(self) -> None:
         source_ref = "dataset_use_case:eTour:UC1"

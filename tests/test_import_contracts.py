@@ -9,9 +9,8 @@ import unittest
 
 
 def _is_h_api_module(name: str) -> bool:
-    # llm.opencode stays until R3 removes OpenCode: CodexPhaseWorker still subclasses OpenCodeWorker.
     # verification.runner stays until R3.6 removes the H-API verification lanes.
-    if name in {"llm.client", "llm.fake", "workflows.approval", "workflows.phase1", "workflows.phase2",
+    if name in {"llm.opencode", "llm.client", "llm.fake", "workflows.approval", "workflows.phase1", "workflows.phase2",
                 "workflows.phase3", "workflows.phase4"} or name.startswith("workflows.phase4_"):
         return True
     package, _, child = name.partition(".")

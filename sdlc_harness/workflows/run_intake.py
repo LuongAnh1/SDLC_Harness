@@ -1,7 +1,6 @@
 """Run intake, frozen inputs, checkpoint sync and public status shared by the two requirement workflows."""
 from __future__ import annotations
 
-from typing import Any
 
 from ..agents.requirements.source_tools import RequirementSourceCatalog
 from ..core.config import Settings
@@ -10,7 +9,7 @@ from ..core.run_state import (
     DESIGNER_CONTRACT_STATE_KEY, IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY, REPO_DISCOVERY_CONTRACT_STATE_KEY,
     UIUX_CONTRACT_STATE_KEY, UIUX_MODE_STATE_KEY, VERTICAL_TRACE_STATE_KEY,
 )
-from ..llm.phase_worker import pin_phase_worker
+from ..llm.phase_worker import pin_phase_worker, require_phase_worker_pin
 from ..llm.step_review import LlmStepReviewRequired
 from ..profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot, profile_status_metadata, retired_contract_pins
 from ..sources.fixtures import UseCaseSource, load_use_case, source_provenance_entry
@@ -19,7 +18,7 @@ from ..sources.snapshot import load_source_snapshot_v2, read_source_snapshot_v2,
 from ..storage.requirement_gaps import finish_gap_report, gap_report_summary, read_requirement_gap_report, write_requirement_gap_report
 from ..storage.requirement_session import SESSION_FILENAME, read_requirement_session, requirement_session_summary
 from ..storage.runtime import RuntimeStore, utc_now_iso
-from .requirement_markdown_flow import FLOW_RECORD, MARKDOWN_FLOW_VERSION
+from .requirement_markdown_flow import FLOW_RECORD
 
 ALLOWED_REQUIREMENT_DRAFTING_ACTIONS = ["continue_run", "get_status", "cancel_run"]
 ALLOWED_CODE_REVIEW_READY_ACTIONS = ["approve_checkpoint", "get_status", "sync_run", "cancel_run"]
@@ -41,20 +40,6 @@ class RunIntake:
         if not isinstance(value, dict):
             raise HarnessError("sync_not_ready", "Run artifacts are not ready.", run_id=str(state.get("run_id") or ""))
         return {str(key): str(item) for key, item in value.items()}
-
-    def _opencode_model(self, state: dict[str, Any], *, run_id: str) -> str | None:
-        """The run's OpenCode model; a run pinned to a retired OpenCode Phase 1 flow cannot continue."""
-
-        model = state.get("requirement_opencode_model")
-        if not model:
-            return None
-        if state.get("requirement_opencode_flow") != MARKDOWN_FLOW_VERSION:
-            raise HarnessError(
-                "requirement_session_not_resumable",
-                "This run uses a retired OpenCode Phase 1 flow; start a new run.",
-                run_id=run_id,
-            )
-        return str(model)
 
     def start_or_get_run(self, *, dataset: str, use_case: str, requested_by: str) -> dict[str, object]:
         """Tạo run mới hoặc trả active run hiện tại cho cùng source_ref."""
@@ -127,6 +112,7 @@ class RunIntake:
                 f"Requirement run cannot continue from status {state.get('status')!r}.",
                 run_id=run_id,
             )
+        require_phase_worker_pin(state.get("phase_worker_config"), run_id=run_id)
         artifacts = self._normalized_artifacts(state)
         source_snapshot_ref = artifacts.get("requirement_source_snapshot")
         if not source_snapshot_ref:
@@ -360,7 +346,7 @@ class RunIntake:
         persisted_execution = state.get("requirement_execution")
         step_review = persisted_execution.get("step_review") if isinstance(persisted_execution, dict) else None
         if requirement_execution is None and isinstance(step_review, dict):
-            requirement_execution = {}  # The OpenCode flow has no source-loop session, only its step review.
+            requirement_execution = {}  # The Markdown flow has no source-loop session, only its step review.
         if requirement_execution is not None:
             if isinstance(step_review, dict):
                 requirement_execution["step_review"] = dict(step_review)
@@ -474,7 +460,7 @@ class RunIntake:
             if path.exists():
                 latest_artifacts[key] = self.store.relative(path)
         if isinstance(exc, LlmStepReviewRequired):
-            # The OpenCode flow keeps no source-loop session, so the summary may be empty.
+            # The Markdown flow keeps no source-loop session, so the summary may be empty.
             requirement_execution = self._requirement_execution_summary(run_id) or {}
             requirement_execution["step_review"] = exc.progress
             state.update(

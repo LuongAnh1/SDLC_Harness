@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from ..core.config import Settings
+from ..llm.phase_worker import require_phase_worker_pin
 from ..core.errors import HarnessError
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..core.run_state import (
@@ -129,13 +130,14 @@ class HocPlanWorkflow(PlanWorkflowState):
     def _start_hoc_plan(
         self, *, state: dict[str, object], run_id: str, checkpoint_id: str | None
     ) -> dict[str, object]:
-        """The owner approved the Markdown design of an OpenCode run: freeze it and start the plan graph."""
+        """The owner approved the Markdown design of a Markdown run: freeze it and start the plan graph."""
 
         checkpoint = _dict_value(state.get("pending_checkpoint"))
         if str(state.get("status")) != "waiting_design_approval" or checkpoint.get("type") != "design_approval":
             raise HarnessError("checkpoint_not_current", f"Run is not waiting for design approval: {run_id}", run_id=run_id)
         if checkpoint_id and checkpoint_id != str(checkpoint.get("checkpoint_id") or ""):
             raise HarnessError("checkpoint_not_current", f"Checkpoint is not current: {checkpoint_id}", run_id=run_id)
+        require_phase_worker_pin(state.get("phase_worker_config"), run_id=run_id)
         artifacts = _dict_value(state.get("latest_artifacts"))
         for key in ("design_trace", "design_markdown"):
             if not artifacts.get(key):
@@ -154,7 +156,6 @@ class HocPlanWorkflow(PlanWorkflowState):
                 },
                 "pending_checkpoint": None,
                 "plan_opencode_flow": PLAN_FLOW_VERSION,
-                "plan_opencode_model": state.get("design_opencode_model") or self.settings.phase1_opencode_model,
                 "plan_parallel_agents": self.settings.hoc_parallel_agents,
                 "status": "implementation_planning",
                 "current_phase": "implementation_planning",
@@ -176,6 +177,7 @@ class HocPlanWorkflow(PlanWorkflowState):
         """Run or resume the plan graph flow; pause on step review, stay resumable on transport failure, else block."""
 
         state = self.store.read_state(run_id)
+        require_phase_worker_pin(state.get("phase_worker_config"), run_id=run_id)
         approved = _dict_value(state.get("approved_artifacts"))
         root = self.store.repo_root
         trace = json.loads((root / str(approved["design_trace"])).read_text(encoding="utf-8"))
@@ -191,7 +193,6 @@ class HocPlanWorkflow(PlanWorkflowState):
                 settings=self.settings,
                 store=self.store,
                 run_id=run_id,
-                model=str(state["plan_opencode_model"]),
                 design_trace=trace,
                 design_markdown=markdown,
                 requirement_trace=requirement,
@@ -271,7 +272,7 @@ class HocPlanWorkflow(PlanWorkflowState):
 
 
     def restart_plan(self, *, run_id: str, reason: str) -> dict[str, object]:
-        """Owner action: rebuild an OpenCode run's plan graph from the frozen Design (plan section 11.4).
+        """Owner action: rebuild a Markdown run's plan graph from the frozen Design (plan section 11.4).
 
         The previous plan artifacts, the Planner session and the step-review exchanges move into
         `audit/plan_restart_<time>/` so nothing is replayed; the run plans again with a new Planner turn.
@@ -288,10 +289,11 @@ class HocPlanWorkflow(PlanWorkflowState):
         ):
             raise HarnessError(
                 "plan_restart_not_allowed",
-                f"Only an OpenCode run's plan can restart (plan checkpoint, plan step review or blocked plan), "
+                f"Only a Markdown run's plan can restart (plan checkpoint, plan step review or blocked plan), "
                 f"not status {status!r}.",
                 run_id=run_id,
             )
+        require_phase_worker_pin(state.get("phase_worker_config"), run_id=run_id)
         run_dir = self.store.run_dir(run_id)
         stamp = utc_now_iso().replace(":", "").replace("-", "")
         audit = run_dir / "audit" / f"plan_restart_{stamp}"
@@ -299,7 +301,10 @@ class HocPlanWorkflow(PlanWorkflowState):
         (audit / "state.json").write_bytes(self.store.state_path(run_id).read_bytes())
         moved: list[str] = []
         artifacts = run_dir / "artifacts"
-        for path in sorted(artifacts.glob("plan_*")) + sorted(artifacts.glob("opencode_planner_session_v1.json")):
+        sessions = ("codex_phase_planner_session_v1.json", "opencode_planner_session_v1.json")
+        paths = sorted(artifacts.glob("plan_*"))
+        paths.extend(artifacts / name for name in sessions if (artifacts / name).is_file())
+        for path in paths:
             path.rename(audit / path.name)
             moved.append(path.name)
         if (run_dir / "plan_execution").is_dir():

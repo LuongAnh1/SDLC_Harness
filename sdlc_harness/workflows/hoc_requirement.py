@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ..core.config import Settings
+from ..llm.phase_worker import require_phase_worker_pin
 from ..core.errors import HarnessError
 from ..storage.runtime import utc_now_iso
 from .run_intake import ALLOWED_REQUIREMENT_DRAFTING_ACTIONS, RunIntake
@@ -31,15 +31,9 @@ ALLOWED_MARKDOWN_QUESTION_ACTIONS = ["answer_markdown_questions", "get_status", 
 _MARKDOWN_REVIEW_LIMIT_SUMMARY = " Đã dùng hết lượt sửa và qua kiểm tra bằng máy. Xem phản hồi reviewer kèm checkpoint."
 
 
-def starts_hoc_requirement(settings: Settings) -> bool:
-    return settings.llm_mode == "deepseek" or settings.phase_worker == "codex"
-
-
 class HocRequirementWorkflow(RunIntake):
     def _pin_requirement_flow(self, state: dict[str, object]) -> None:
         state["requirement_opencode_flow"] = MARKDOWN_FLOW_VERSION
-        state["requirement_opencode_model"] = self.settings.phase1_opencode_model
-        state["requirement_opencode_reviewer_model"] = self.settings.phase1_opencode_reviewer_model
 
     def _process_requirement(
         self,
@@ -49,13 +43,15 @@ class HocRequirementWorkflow(RunIntake):
         resume: bool,
     ) -> dict[str, object]:
         run_id = str(state["run_id"])
+        require_phase_worker_pin(state.get("phase_worker_config"), run_id=run_id)
+        if state.get("requirement_opencode_flow") != MARKDOWN_FLOW_VERSION:
+            raise HarnessError(
+                "requirement_session_not_resumable", "This run uses a retired Phase 1 flow; start a new run.", run_id=run_id,
+            )
         try:
             _, source_catalog = self._prepare_requirement_inputs(source, state, resume=resume)
-            model = self._opencode_model(state, run_id=run_id)
-            if not model:
-                raise HarnessError("requirement_session_not_resumable", "Requirement run has no pinned model.", run_id=run_id)
             result = self._run_markdown_requirement(
-                state=state, source=source, source_catalog=source_catalog, opencode_model=model,
+                state=state, source=source, source_catalog=source_catalog,
             )
             return self._status_response(result, created_new_run=not resume)
         except MarkdownQuestionsPending as pending:
@@ -66,15 +62,12 @@ class HocRequirementWorkflow(RunIntake):
 
     def _run_markdown_requirement(
         self, *, state: dict[str, object], source: UseCaseSource, source_catalog: RequirementSourceCatalog,
-        opencode_model: str,
     ) -> dict[str, object]:
         run_id = str(state["run_id"])
         workspace = RunWorkspaceManager(self.settings).create_for_run(run_id)
         worktree = Path(workspace.worktree_path)
         if not (worktree / ".codegraph").exists():
-            phase_pin = state.get("phase_worker_config") or {}
-            fake_index = self.settings.llm_mode == "fake" and phase_pin.get("worker") != "codex"
-            CodeGraphContextProvider(fake_mode=fake_index).prepare_index(worktree)
+            CodeGraphContextProvider().prepare_index(worktree)
         # The error handler needs the workspace identity just persisted by create_for_run.
         current_state = self.store.read_state(run_id)
         state.clear()
@@ -84,10 +77,6 @@ class HocRequirementWorkflow(RunIntake):
             settings=self.settings,
             store=self.store,
             run_id=run_id,
-            model=opencode_model,
-            reviewer_model=str(
-                state.get("requirement_opencode_reviewer_model") or self.settings.phase1_opencode_reviewer_model
-            ),
             source=source,
             catalog=source_catalog,
             step_review=self.requirement_step_review,
@@ -131,7 +120,7 @@ class HocRequirementWorkflow(RunIntake):
         markdown: MarkdownRequirementResult,
         artifacts: dict[str, str],
     ) -> dict[str, object]:
-        """Store the requirement trace of an OpenCode run and open its Requirement checkpoint (Markdown + trace)."""
+        """Store the requirement trace of a Markdown run and open its Requirement checkpoint (Markdown + trace)."""
 
         run_id = str(state["run_id"])
         trace = {
@@ -192,7 +181,7 @@ class HocRequirementWorkflow(RunIntake):
         answers: dict[str, str],
         answered_by: str,
     ) -> dict[str, object]:
-        """Store one batch of owner answers for an OpenCode run, then let the Refiner write them into the draft.
+        """Store one batch of owner answers for a Markdown run, then let the Refiner write them into the draft.
 
         A question left blank takes its recommended option (or the suggested answer); one without either must be
         answered. An answer that names an option key is stored as that option's text.
@@ -210,6 +199,7 @@ class HocRequirementWorkflow(RunIntake):
                 f"Run is not waiting for the owner's answers to the Markdown questions: {run_id}",
                 run_id=run_id,
             )
+        require_phase_worker_pin(state.get("phase_worker_config"), run_id=run_id)
         questions = [item for item in checkpoint.get("questions", []) if isinstance(item, dict)]
         unknown = sorted(set(answers) - {str(item.get("id")) for item in questions})
         if unknown:

@@ -80,8 +80,12 @@ class RuntimeConfigTests(unittest.TestCase):
             })
             with self.assertRaisesRegex(HarnessError, "SDLC_PHASE_WORKER"):
                 load_settings(root=self.root, runtime_root=self.runtime_root, overrides={"SDLC_PHASE_WORKER": "other"})
+            for key in ("SDLC_PHASE_WORKER", "SDLC_HOC_WORKER"):
+                with self.subTest(key=key), self.assertRaisesRegex(HarnessError, key):
+                    load_settings(root=self.root, runtime_root=self.runtime_root, overrides={key: "opencode"})
+        self.assertEqual(default.hoc_worker, "codex")
         self.assertEqual((default.phase_worker, default.phase_codex_model, default.phase_codex_effort),
-                         ("opencode", "gpt-6-luna", "max"))
+                         ("codex", "gpt-6-luna", "max"))
         self.assertEqual((default.phase_codex_reviewer_model, default.phase_codex_reviewer_effort), ("gpt-6-sol", "high"))
         self.assertEqual((custom.phase_worker, custom.phase_codex_model, custom.phase_codex_effort),
                          ("codex", "doing", "medium"))

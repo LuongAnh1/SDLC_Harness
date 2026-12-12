@@ -108,13 +108,11 @@ class Settings:
     api_token: str
     api_queue_limit: int
     api_shutdown_timeout_seconds: int
-    phase1_opencode_model: str = "deepseek/deepseek-flash#high"
-    phase_worker: str = "opencode"
+    phase_worker: str = "codex"
     phase_codex_model: str = "gpt-6-luna"
     phase_codex_effort: str = "max"
     phase_codex_reviewer_model: str = "gpt-6-sol"
     phase_codex_reviewer_effort: str = "high"
-    phase1_opencode_reviewer_model: str = "deepseek/deepseek-v4-pro#high"
     hoc_parallel_agents: int = 3
     hoc_worker: str = "codex"
     hoc_codex_model: str = "gpt-6-luna"
@@ -498,17 +496,13 @@ def load_settings(
         llm_api_key=merged.get("SDLC_LLM_API_KEY", ""),
         llm_base_url=merged.get("SDLC_LLM_BASE_URL", "https://api.deepseek.com"),
         llm_model=llm_model,
-        phase1_opencode_model=merged["SDLC_PHASE1_OPENCODE_MODEL"].strip() or Settings.phase1_opencode_model,
         phase_worker=str(normalize_config_value(config_field_index()["SDLC_PHASE_WORKER"], merged["SDLC_PHASE_WORKER"])),
         phase_codex_model=merged["SDLC_PHASE_CODEX_MODEL"].strip() or Settings.phase_codex_model,
         phase_codex_effort=merged["SDLC_PHASE_CODEX_EFFORT"].strip() or Settings.phase_codex_effort,
         phase_codex_reviewer_model=merged["SDLC_PHASE_CODEX_REVIEWER_MODEL"].strip() or Settings.phase_codex_reviewer_model,
         phase_codex_reviewer_effort=(merged["SDLC_PHASE_CODEX_REVIEWER_EFFORT"].strip() or Settings.phase_codex_reviewer_effort),
-        phase1_opencode_reviewer_model=(
-            merged["SDLC_PHASE1_OPENCODE_REVIEWER_MODEL"].strip() or Settings.phase1_opencode_reviewer_model
-        ),
         hoc_parallel_agents=_int_value(merged.get("SDLC_HOC_PARALLEL_AGENTS"), default=3, minimum=1, maximum=8),
-        hoc_worker=merged.get("SDLC_HOC_WORKER", "").strip() or "codex",
+        hoc_worker=str(normalize_config_value(config_field_index()["SDLC_HOC_WORKER"], merged["SDLC_HOC_WORKER"])),
         hoc_codex_model=merged.get("SDLC_HOC_CODEX_MODEL", "").strip() or "gpt-6-luna",
         hoc_codex_effort=merged.get("SDLC_HOC_CODEX_EFFORT", "").strip() or "max",
         hoc_codex_reviewer_model=merged["SDLC_HOC_CODEX_REVIEWER_MODEL"].strip() or Settings.hoc_codex_reviewer_model,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from ..core.config import Settings
+from ..llm.phase_worker import require_phase_worker_pin
 from ..core.errors import HarnessError
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..core.run_state import (
@@ -21,7 +22,7 @@ from ..llm.step_review import LlmStepReviewRequired
 from .acceptance_lane import lane_state, lane_visibility, pending_checkpoint_view, pin_lane, spawn_lane
 from .design_markdown_flow import DESIGN_FLOW_VERSION, TRACE_ARTIFACT as HOC_DESIGN_TRACE, run_markdown_design
 
-# H-OC (OpenCode) runs: these statuses mean the Markdown design flow may resume from its record.
+# H-OC runs: these statuses mean the Markdown design flow may resume from its record.
 _HOC_DESIGN_RESUMABLE = frozenset({"design_paused", "design_investigating"})
 # Transport and environment failures pause (continue_run retries the same turn); everything else blocks fail-closed.
 _HOC_DESIGN_PAUSE_CODES = frozenset({"llm_transport_failed", "run_workspace_locked"})
@@ -116,12 +117,13 @@ class HocDesignWorkflow(DesignWorkflowState):
         return self._run_hoc_design(run_id=run_id)
 
     def _start_hoc_design(self, *, state: dict[str, object], run_id: str) -> dict[str, object]:
-        """The owner approved the Markdown requirement of an OpenCode run: freeze it and start the Markdown design."""
+        """The owner approved the Markdown requirement of a Markdown run: freeze it and start the Markdown design."""
 
         artifacts = _dict_value(state.get("latest_artifacts"))
         for key in ("requirement_trace", "requirement_markdown_draft"):
             if not artifacts.get(key):
                 raise HarnessError("requirement_input_missing", f"The approved requirement has no {key}.", run_id=run_id)
+        require_phase_worker_pin(state.get("phase_worker_config"), run_id=run_id)
         now = utc_now_iso()
         state.update(
             {
@@ -133,10 +135,6 @@ class HocDesignWorkflow(DesignWorkflowState):
                 },
                 "pending_checkpoint": None,
                 "design_opencode_flow": DESIGN_FLOW_VERSION,
-                "design_opencode_model": state.get("requirement_opencode_model") or self.settings.phase1_opencode_model,
-                "design_opencode_reviewer_model": (
-                    state.get("requirement_opencode_reviewer_model") or self.settings.phase1_opencode_reviewer_model
-                ),
                 "status": "design_investigating",
                 "current_phase": "design_investigating",
                 "allowed_next_actions": list(ALLOWED_DESIGN_PAUSED_ACTIONS),
@@ -162,6 +160,7 @@ class HocDesignWorkflow(DesignWorkflowState):
         """Run or resume the Markdown design flow; pause on step review or transport failure, block on anything else."""
 
         state = self.store.read_state(run_id)
+        require_phase_worker_pin(state.get("phase_worker_config"), run_id=run_id)
         approved = _dict_value(state.get("approved_artifacts"))
         harness_root = self.store.repo_root
         trace = json.loads((harness_root / str(approved["requirement_trace"])).read_text(encoding="utf-8"))
@@ -175,8 +174,6 @@ class HocDesignWorkflow(DesignWorkflowState):
                 settings=self.settings,
                 store=self.store,
                 run_id=run_id,
-                model=str(state["design_opencode_model"]),
-                reviewer_model=str(state["design_opencode_reviewer_model"]),
                 requirement_markdown=markdown,
                 requirement_trace=trace,
                 component_roots={str(key): list(value) for key, value in roots.items()},

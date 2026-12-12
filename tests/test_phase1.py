@@ -611,7 +611,7 @@ class PhaseOneTest(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["last_sync"]["status"], "mock_synced")
 
-    def test_cli_start_from_jira_returns_json(self) -> None:
+    def test_cli_start_from_jira_rejects_retired_worker(self) -> None:
         stdout = io.StringIO()
         with (
             patch.dict(
@@ -638,7 +638,7 @@ class PhaseOneTest(unittest.TestCase):
             ])
         payload = json.loads(stdout.getvalue())
         self.assertEqual(code, 1)
-        self.assertEqual(payload["error_code"], "h_api_run_retired")
+        self.assertEqual(payload["error_code"], "config_invalid")
         load_source.assert_not_called()
 
     def test_real_sync_writes_jira_and_confluence_targets(self) -> None:

@@ -128,6 +128,33 @@ def test_phase_worker_checks_delivered_files_and_file_changes(tmp_path, case):
                                                   "llm_transport_failed")
 
 
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_phase_turn_holds_workspace_lock_only_for_exclusive_calls(tmp_path, exclusive):
+    settings = load_settings(root=tmp_path, runtime_root=tmp_path / "runtime")
+    worker = CodexPhaseWorker(settings, run_id=RUN, model="pinned", effort="high")
+    output = "docs/sdlc-local/review.md"
+    root = tmp_path / "worktree"
+    (root / output).parent.mkdir(parents=True)
+    held = []
+
+    @contextmanager
+    def locked_root():
+        held.append(True)
+        try:
+            yield root
+        finally:
+            held.pop()
+
+    def script(root, task, role, model):
+        assert bool(held) == exclusive
+        (root / output).write_text("finding", encoding="utf-8")
+        return output, [output]
+
+    with patch.object(worker, "_root", locked_root), phase_runner(script):
+        completion, thread = worker.turn(task="review", timeout=10, role="reviewer", output_ref=output, exclusive=exclusive)
+    assert (completion.content, thread) == (output, "test-phase-reviewer")
+
+
 envs = []
 
 

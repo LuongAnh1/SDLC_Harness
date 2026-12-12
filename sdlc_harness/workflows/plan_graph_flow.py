@@ -2,7 +2,7 @@
 
 The Harness reads the repository facts once (archived, so a resumed run plans from the same facts), builds the plan with
 every `reliance` candidate assumed kept, and fails closed if any mechanical check (G0-G7) fails before an LLM is called.
-The Planner (OpenCode, the worker model) keeps or drops each candidate and confirms a base option in one turn; format
+The Planner (Codex, the worker model) keeps or drops each candidate and confirms a base option in one turn; format
 problems get at most two fixes in the same session. The final plan is rebuilt with the kept edges and the confirmed
 option, checked again and archived with its report and task diagram. Every turn runs under step review, and a turn that
 touched a path outside the run worktree fails closed.
@@ -23,7 +23,6 @@ from ..agents.developer import plan_planner_v1 as pp
 from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..llm.types import LlmCompletion
-from ..llm.opencode import OpenCodeWorker
 from ..llm.phase_worker import phase_worker
 from ..llm.step_review import ReviewableLlmClient
 from ..repo_context.plan_facts import RepoFacts, repo_facts_for_profile
@@ -52,7 +51,6 @@ def run_plan_graph(
     settings: Settings,
     store: RuntimeStore,
     run_id: str,
-    model: str,
     design_trace: dict[str, object],
     design_markdown: str,
     requirement_trace: dict[str, object],
@@ -62,7 +60,7 @@ def run_plan_graph(
     phase_worker_config: dict[str, str] | None = None,
 ) -> PlanGraphResult:
     return _PlanFlow(
-        settings=settings, store=store, run_id=run_id, model=model, design_trace=design_trace,
+        settings=settings, store=store, run_id=run_id, design_trace=design_trace,
         design_markdown=design_markdown, requirement_trace=requirement_trace, project_profile_id=project_profile_id,
         k=k, step_review=step_review, phase_worker_config=phase_worker_config,
     ).run()
@@ -75,7 +73,6 @@ class _PlanFlow:
         settings: Settings,
         store: RuntimeStore,
         run_id: str,
-        model: str,
         design_trace: dict[str, object],
         design_markdown: str,
         requirement_trace: dict[str, object],
@@ -85,7 +82,7 @@ class _PlanFlow:
         phase_worker_config: dict[str, str] | None,
     ):
         self.store, self.run_id = store, run_id
-        self.worker = phase_worker(settings, run_id=run_id, pin=phase_worker_config, opencode=OpenCodeWorker, model=model)
+        self.worker = phase_worker(settings, run_id=run_id, pin=phase_worker_config)
         self.review_mode = step_review if step_review.get("enabled") else {"review_input": False, "review_output": False}
         self.trace = design_trace
         self.design_markdown = design_markdown
@@ -242,12 +239,12 @@ class _PlanFlow:
         prompt: str,
         call: Callable[[str], tuple[LlmCompletion, dict[str, object], tuple[str, ...]]],
     ) -> dict[str, object]:
-        """Run one OpenCode turn under step review. The receipt binds the files the owner reviewed."""
+        """Run one Codex turn under step review. The receipt binds the files the owner reviewed."""
 
         def provide(*, system: str, prompt: str, **_options: object) -> LlmCompletion:
             completion, receipt, bound = call(prompt)
             if completion.finish_reason != "stop":
-                raise HarnessError("llm_transport_failed", f"OpenCode did not finish the {label} turn.", run_id=self.run_id)
+                raise HarnessError("llm_transport_failed", f"Codex did not finish the {label} turn.", run_id=self.run_id)
             receipt["files"] = {ref: _sha(self.worker.read(ref)) for ref in bound}
             return replace(completion, content=json.dumps(receipt, sort_keys=True))
 

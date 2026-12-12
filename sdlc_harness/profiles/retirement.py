@@ -130,6 +130,13 @@ def require_run_command_allowed(state: dict[str, object], *, command_name: str, 
             _h_api_retirement_message(run_id),
             run_id=run_id,
         )
+    execution = state.get("hoc_execution")
+    config = execution.get("config") if isinstance(execution, Mapping) else None
+    if isinstance(config, Mapping) and config.get("worker") == "opencode" and command_name in {
+        "approve-checkpoint", "continue-run", "resume-execution", "restart-execution",
+        "rerun-qa", "rerun-qa-review", "rerun-ux", "adjust-budget",
+    }:
+        raise HarnessError("hoc_worker_unavailable", "The pinned H-OC execution worker opencode is unavailable.", run_id=run_id)
 
 
 def public_allowed_actions(

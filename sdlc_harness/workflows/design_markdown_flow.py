@@ -2,7 +2,7 @@
 
 Flow (plan `docs/maintenance/2026-11-26-h-oc-phase2-design-plan.md`, section 2, owner decisions of 2026-11-26):
 
-1. The Designer (OpenCode, its own session) reads the approved requirements Markdown and the repository and writes
+1. The Designer (Codex, its own session) reads the approved requirements Markdown and the repository and writes
    `docs/sdlc-local/design.md`; the Harness checks the frame mechanically and asks for format fixes (bounded).
 2. Review round 1, in parallel threads, each turn in its own reviewer session writing only its own file: one turn per
    scenario group (an AC ledger) and one global turn (invariants, data consistency, changes to existing behavior). The
@@ -17,9 +17,9 @@ Flow (plan `docs/maintenance/2026-11-26-h-oc-phase2-design-plan.md`, section 2, 
 5. The Designer converts the design to `design_trace_v1` JSON; the Harness checks it against the document and adds the
    Designer's own requirement decisions as decisions D-n.
 
-Every OpenCode turn runs under the same step review as Phase 1 (one exchange per call prefix). Parallel turns pause one
-at a time; a pending output is re-raised without a new LLM call until the owner approves it. After every turn the
-Harness reads the session export and fails closed when a file tool touched a path outside the run worktree.
+Every Codex turn runs under the same step review as Phase 1 (one exchange per call prefix). Parallel turns pause one
+at a time; a pending output is re-raised without a new LLM call until the owner approves it. The worker checks the file changes
+reported by Codex against the paths assigned to the turn.
 """
 
 from __future__ import annotations
@@ -39,7 +39,6 @@ from ..agents.designer import design_trace_v1 as dt
 from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..llm.types import LlmCompletion
-from ..llm.opencode import OpenCodeWorker
 from ..llm.phase_worker import CodexPhaseWorker, phase_worker
 from ..llm.step_review import LlmStepReviewRequired, ReviewableLlmClient
 from ..storage.runtime import RuntimeStore
@@ -96,8 +95,6 @@ def run_markdown_design(
     settings: Settings,
     store: RuntimeStore,
     run_id: str,
-    model: str,
-    reviewer_model: str,
     requirement_markdown: str,
     requirement_trace: dict[str, object],
     component_roots: dict[str, list[str]],
@@ -106,7 +103,7 @@ def run_markdown_design(
     phase_worker_config: dict[str, str] | None = None,
 ) -> DesignMarkdownResult:
     return _DesignFlow(
-        settings=settings, store=store, run_id=run_id, model=model, reviewer_model=reviewer_model,
+        settings=settings, store=store, run_id=run_id,
         requirement_markdown=requirement_markdown, requirement_trace=requirement_trace,
         component_roots=component_roots, step_review=step_review, acceptance_enabled=acceptance_enabled,
         phase_worker_config=phase_worker_config,
@@ -120,8 +117,6 @@ class _DesignFlow:
         settings: Settings,
         store: RuntimeStore,
         run_id: str,
-        model: str,
-        reviewer_model: str,
         requirement_markdown: str,
         requirement_trace: dict[str, object],
         component_roots: dict[str, list[str]],
@@ -130,10 +125,9 @@ class _DesignFlow:
         phase_worker_config: dict[str, str] | None = None,
     ):
         self.store, self.run_id = store, run_id
-        self.designer = phase_worker(settings, run_id=run_id, pin=phase_worker_config, opencode=OpenCodeWorker, model=model)
+        self.designer = phase_worker(settings, run_id=run_id, pin=phase_worker_config)
         # Reviewers judge the Designer's work, so they run on the stronger evaluation model.
-        self.reviewer = phase_worker(settings, run_id=run_id, pin=phase_worker_config, opencode=OpenCodeWorker,
-                                     model=reviewer_model, reviewer=True)
+        self.reviewer = phase_worker(settings, run_id=run_id, pin=phase_worker_config, reviewer=True)
         self.review_mode = step_review if step_review.get("enabled") else {"review_input": False, "review_output": False}
         self.requirement_markdown = requirement_markdown
         self.trace = requirement_trace
@@ -815,7 +809,7 @@ class _DesignFlow:
     def _frame_issues(self, text: str) -> list[str]:
         return dt.frame_issues(text, self.trace, self.record["routes"], self.repo_exists)
 
-    def _audit(self, worker: OpenCodeWorker, session_id: str, role: str) -> None:
+    def _audit(self, worker: CodexPhaseWorker, session_id: str, role: str) -> None:
         """Fail closed when a file tool of the turn touched a path outside the run worktree (owner, 2026-11-26)."""
 
         outside = worker.paths_outside_worktree(session_id)
@@ -841,13 +835,13 @@ class _DesignFlow:
 
     def _reviewed(
         self,
-        worker: OpenCodeWorker,
+        worker: CodexPhaseWorker,
         prefix: str,
         label: str,
         prompt: str,
         call: Callable[[str], tuple[LlmCompletion, dict[str, object], tuple[str, ...]]],
     ) -> dict[str, object]:
-        """Run one OpenCode turn under step review. The receipt binds the files the owner reviewed."""
+        """Run one Codex turn under step review. The receipt binds the files the owner reviewed."""
 
         if self.acceptance_enabled:
             ref = worker.stage("acceptance", "-addendum.md", design_addendum(self.store, self.run_id))
@@ -856,7 +850,7 @@ class _DesignFlow:
         def provide(*, system: str, prompt: str, **_options: object) -> LlmCompletion:
             completion, receipt, bound = call(prompt)
             if completion.finish_reason != "stop":
-                raise HarnessError("llm_transport_failed", f"OpenCode did not finish the {label} turn.", run_id=self.run_id)
+                raise HarnessError("llm_transport_failed", f"Codex did not finish the {label} turn.", run_id=self.run_id)
             receipt["files"] = {ref: _sha(worker.read(ref)) for ref in bound}
             return replace(completion, content=json.dumps(receipt, sort_keys=True))
 

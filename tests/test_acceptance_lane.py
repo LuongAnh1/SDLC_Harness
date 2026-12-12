@@ -19,6 +19,7 @@ import pytest
 from sdlc_harness.application import ApplicationCommand, ApplicationReadService, ApplicationService
 from sdlc_harness.application.action_specs import ACTION_SPECS
 from sdlc_harness.core.config import load_settings
+from sdlc_harness.llm.phase_worker import pin_phase_worker
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore, emit_current
 from sdlc_harness.interfaces.cli import build_parser, command_from_args
@@ -92,7 +93,8 @@ def rig(tmp_path, monkeypatch):
     pins = {**lane.pin_lane(settings, store, RUN, approved), "target": 0}
     store.write_state({
         "run_id": RUN, "status": "design_investigating", "current_phase": "design_investigating",
-        "requirement_opencode_flow": "markdown_first_v3", **CURRENT_CONTRACT_PINS,
+        "requirement_opencode_flow": "markdown_first_v3", "phase_worker_config": pin_phase_worker(settings),
+        **CURRENT_CONTRACT_PINS,
         "profile_snapshot": build_profile_snapshot(
             project_profile_id="typescript_fullstack_v1", target_remote="local-target", target_base_branch="main",
         ).to_dict(),

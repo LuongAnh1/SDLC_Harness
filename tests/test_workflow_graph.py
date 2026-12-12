@@ -12,6 +12,7 @@ from sdlc_harness.application.action_specs import public_dashboard_schema
 from sdlc_harness.application.commands import ApplicationCommand
 from sdlc_harness.application.service import ApplicationService
 from sdlc_harness.core.config import load_settings
+from sdlc_harness.llm.phase_worker import pin_phase_worker
 from sdlc_harness.profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.workflows import graph
@@ -181,7 +182,8 @@ class WorkflowGraphParityTest(unittest.TestCase):
     def test_approvals_match_approval_dispatcher(self) -> None:
         for node in (*graph.NODES, graph.Node("not_a_status", "", "", "terminal")):
             calls: list[tuple[str, str, tuple[str, ...]]] = []
-            state = {"status": node.status, "requirement_opencode_flow": "markdown_first_v3"}
+            state = {"status": node.status, "requirement_opencode_flow": "markdown_first_v3",
+                     "phase_worker_config": pin_phase_worker(self.settings)}
             service = ApplicationService(root=self.settings.repo_root)
             with patch.multiple("sdlc_harness.application.service", **self._recorders(calls, state)):
                 try:
@@ -204,7 +206,8 @@ class WorkflowGraphParityTest(unittest.TestCase):
         service = ApplicationService(root=Path(self.temp_dir.name))
         for node in (*graph.NODES, graph.Node("not_a_status", "", "", "terminal")):
             calls: list[tuple[str, str, tuple[str, ...]]] = []
-            state = {"status": node.status, "requirement_opencode_flow": "markdown_first_v3"}
+            state = {"status": node.status, "requirement_opencode_flow": "markdown_first_v3",
+                     "phase_worker_config": pin_phase_worker(self.settings)}
             with (
                 patch.multiple("sdlc_harness.application.service", **self._recorders(calls, state)),
                 patch("sdlc_harness.application.service.RuntimeStore") as store,

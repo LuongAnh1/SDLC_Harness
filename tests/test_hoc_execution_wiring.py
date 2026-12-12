@@ -187,7 +187,7 @@ def test_plan_approval_exposes_each_stage_and_pins_inputs_and_config(run):
     assert execute("continue-run")["status"] == BASE
     assert len(fakes["worker"].calls) == calls
     new_settings = {
-        "SDLC_HOC_WORKER": "opencode", "SDLC_HOC_EXECUTION_MODE": "b",
+        "SDLC_HOC_EXECUTION_MODE": "b",
         "SDLC_HOC_CODEX_MODEL": "different", "SDLC_HOC_CODEX_EFFORT": "low",
         "SDLC_HOC_CODEX_REVIEWER_MODEL": "different-review", "SDLC_HOC_CODEX_REVIEWER_EFFORT": "max",
     }
@@ -270,13 +270,29 @@ def test_base_pause_off_still_advances_one_stage_per_call(run):
     assert not (h / "tests/api.spec.ts").exists()
 
 
-def test_opencode_refused_with_plan_checkpoint_unchanged(run):
+def test_opencode_setting_refused_with_plan_checkpoint_unchanged(run):
     execute, store, _, _, _, checkpoint, fakes = run
     with pytest.raises(HarnessError) as error:
         execute("approve-checkpoint", {"SDLC_HOC_WORKER": "opencode"})
-    assert error.value.error_code == "hoc_worker_unavailable"
+    assert error.value.error_code == "config_invalid"
     assert store.read_state(RUN)["pending_checkpoint"] == checkpoint
     assert not fakes["contexts"]
+
+
+def test_persisted_opencode_worker_refused_with_base_checkpoint_unchanged(run):
+    execute, store, _, _, _, _, fakes = run
+    checkpoint = execute("approve-checkpoint")["pending_checkpoint"]
+    calls = len(fakes["contexts"])
+    state = store.read_state(RUN)
+    state["hoc_execution"]["config"]["worker"] = "opencode"
+    store.write_state(state)
+    before = store.state_path(RUN).read_bytes()
+    with pytest.raises(HarnessError) as error:
+        execute("approve-checkpoint")
+    assert error.value.error_code == "hoc_worker_unavailable"
+    assert store.state_path(RUN).read_bytes() == before
+    assert store.read_state(RUN)["pending_checkpoint"] == checkpoint
+    assert len(fakes["contexts"]) == calls
 
 
 @pytest.mark.parametrize("role", ["base", "reviewer-base", "agent-1"])

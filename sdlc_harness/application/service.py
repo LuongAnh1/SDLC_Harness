@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .commands import ApplicationCommand
 from ..core.config import Settings, load_settings, repo_root as default_repo_root
+from ..llm.phase_worker import require_phase_worker_pin
 from ..core.errors import HarnessError
 from ..events import current_event_context, event_scope
 from ..profiles import (
@@ -28,7 +29,7 @@ from ..workflows.graph import (
 )
 from ..workflows.hoc_design import HocDesignWorkflow
 from ..workflows.hoc_plan import HocPlanWorkflow
-from ..workflows.hoc_requirement import HocRequirementWorkflow, starts_hoc_requirement
+from ..workflows.hoc_requirement import HocRequirementWorkflow
 from ..workflows.hoc_execution import HocExecutionWorkflow
 from ..workflows.target_repo import TargetRepoPreparationWorkflow
 from ..workflows.workspace_adoption import WorkspaceAdoptionWorkflow
@@ -91,11 +92,6 @@ class ApplicationService:
                     self._required_text(command, "requested_by")
                     response = HocRequirementWorkflow(settings).get_status(run_id=active_run_id)
                     return self._project_run_response(state=active_state, response=response)
-                if not starts_hoc_requirement(settings):
-                    raise HarnessError(
-                        "h_api_run_retired",
-                        "H-API run creation is retired. Set SDLC_PHASE_WORKER=codex to start an H-OC run.",
-                    )
                 return self._execute_unlocked(command, settings=settings)
         if name in {
             "sync-run",
@@ -292,6 +288,8 @@ class ApplicationService:
                 return getattr(workflows[pause.workflow](settings, **step_reviews), pause.method)(run_id=run_id)
             if node is not None and node.continue_routes:
                 if node.kind == "running" and (node.workflow != PHASE_HOC or state.get("hoc_call_active")):
+                    if node.workflow in {HOC_REQUIREMENT, HOC_DESIGN, HOC_PLAN}:
+                        require_phase_worker_pin(state.get("phase_worker_config"), run_id=run_id)
                     # We hold the run lock, so the command that set this in-progress status is gone.
                     state.setdefault("recoveries", []).append(
                         {

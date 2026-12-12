@@ -46,21 +46,10 @@ def main() -> int:
     runtime_root = Path(args.runtime_root).resolve()
     target_repo = Path(args.target_repo).resolve()
     worktree_root = Path(args.worktree_root).resolve()
-    base = load_settings(root=ROOT)
-    if not base.llm_api_key:
-        raise HarnessError("phase3_step_review_missing_key", "Configured SDLC_LLM_API_KEY is required.")
     settings = load_settings(
         root=ROOT,
         runtime_root=runtime_root,
         overrides={
-            "SDLC_LLM_MODE": "deepseek",
-            "SDLC_LLM_API_KEY": base.llm_api_key,
-            "SDLC_LLM_BASE_URL": base.llm_base_url,
-            "SDLC_LLM_MODEL": base.llm_model,
-            "SDLC_LLM_THINKING_MODE": base.llm_thinking_mode,
-            "SDLC_LLM_TIMEOUT_SECONDS": str(base.llm_timeout_seconds),
-            "SDLC_LLM_STRUCTURED_MAX_TOKENS": str(base.llm_structured_max_tokens),
-            "SDLC_LLM_CONTEXT_WINDOW_TOKENS": str(base.llm_context_window_tokens),
             "SDLC_SYNC_MODE": "mock",
             "SDLC_IMPLEMENTATION_PLAN_REPAIR_LIMIT": str(max(0, args.repair_limit)),
             "SDLC_TARGET_REPO_PATH": str(target_repo),
