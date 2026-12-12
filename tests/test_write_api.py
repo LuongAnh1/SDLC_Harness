@@ -15,6 +15,7 @@ from urllib.request import Request, urlopen
 
 from sdlc_harness.application import ApplicationCommand, ApplicationReadService
 from sdlc_harness.interfaces.http import ApiServerConfig, _http_status_for_error, create_server
+from sdlc_harness.profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot
 from sdlc_harness.operations import OperationManager, OperationStore
 
 
@@ -129,6 +130,20 @@ class WriteApiTests(unittest.TestCase):
             time.sleep(0.01)
         self.fail(f"Operation did not finish: {operation_id}")
 
+    def test_h_api_actions_return_conflict_before_queueing(self) -> None:
+        snapshot = build_profile_snapshot(project_profile_id="typescript_fullstack_v1",
+                                          target_remote="local-target", target_base_branch="main")
+        self.read_service.store.write_state({"run_id": "run_old", **CURRENT_CONTRACT_PINS,
+                                             "profile_snapshot": snapshot.to_dict()})
+        for action in ("continue_run", "approve_checkpoint"):
+            with self.subTest(action=action):
+                status, _, result = self.request("/api/v1/runs/run_old/actions", method="POST", token=self.token,
+                                                 body={"action": action, "requested_by": "owner"},
+                                                 idempotency_key=action)
+                self.assertEqual(status, 409)
+                self.assertEqual(result["error_code"], "h_api_run_retired")
+        self.assertEqual(self.recording_service.commands, [])
+
     def test_create_run_from_dataset_defaults_to_mock_and_returns_operation(self) -> None:
         body = {
             "source": {"type": "dataset", "dataset": "eTour", "use_case": "UC1"},
@@ -173,6 +188,7 @@ class WriteApiTests(unittest.TestCase):
     def test_all_supported_run_actions_map_to_commands_and_overrides(self) -> None:
         cases = [
             ("answer_clarification", {"question_id": "Q-1", "answer": "Use 5", "answered_by": "owner"}, "answer-clarification"),
+            ("answer_markdown_questions", {"answers": {"Q-1": "  A  ", "Q-2": ""}}, "answer-markdown-questions"),
             ("approve_checkpoint", {"checkpoint_id": "cp-1", "design_repair_limit": 3}, "approve-checkpoint"),
             ("continue_run", {"implementation_repair_limit": 4}, "continue-run"),
             ("sync_run", {}, "sync-run"),
@@ -209,6 +225,9 @@ class WriteApiTests(unittest.TestCase):
                 command = self.recording_service.commands[-1]
                 self.assertEqual(command.name, expected_command)
                 self.assertEqual(command.arguments["run_id"], "run_actions")
+                if action == "answer_markdown_questions":
+                    self.assertEqual(command.arguments["answers"], arguments["answers"])
+                    self.assertEqual(command.arguments["answered_by"], "telegram:owner")
         approve_command = next(
             command for command in self.recording_service.commands if command.name == "approve-checkpoint"
         )
@@ -250,6 +269,38 @@ class WriteApiTests(unittest.TestCase):
         self.assertTrue(replay["idempotency_replayed"])
         self.assertEqual(conflict_status, 409)
         self.assertEqual(conflict["error_code"], "idempotency_conflict")
+
+    def post_markdown_answers(self, answers, key):
+        return self.request(
+            "/api/v1/runs/run_answers/actions",
+            method="POST",
+            body={"action": "answer_markdown_questions", "requested_by": "owner", "arguments": {"answers": answers}},
+            token=self.token,
+            idempotency_key=key,
+        )
+
+    def test_markdown_answers_validate_object_and_allow_empty_mapping(self) -> None:
+        for invalid in ('{"Q-1":"A"}', {"Q-1": 1}, {"": "A"}):
+            with self.subTest(invalid=invalid):
+                status, _, error = self.post_markdown_answers(invalid, "invalid-answers")
+                self.assertEqual(status, 400)
+                self.assertEqual(error["error_code"], "invalid_request")
+        status, _, receipt = self.post_markdown_answers({}, "all-recommended")
+        self.assertEqual(status, 202)
+        self.wait_operation(receipt["operation_id"])
+        self.assertEqual(self.recording_service.commands[-1].arguments["answers"], {})
+
+    def test_markdown_answer_mapping_participates_in_idempotency(self) -> None:
+        key = "same-answer-key"
+        status, _, first = self.post_markdown_answers({"Q-1": "A", "Q-2": ""}, key)
+        self.assertEqual(status, 202)
+        status, _, replay = self.post_markdown_answers({"Q-2": "", "Q-1": "A"}, key)
+        self.assertEqual(status, 202)
+        self.assertTrue(replay["idempotency_replayed"])
+        self.assertEqual(replay["operation_id"], first["operation_id"])
+        status, _, error = self.post_markdown_answers({"Q-1": "B", "Q-2": ""}, key)
+        self.assertEqual(status, 409)
+        self.assertEqual(error["error_code"], "idempotency_conflict")
 
     def test_operation_result_and_dashboard_are_public_projections(self) -> None:
         status, _, receipt = self.request(

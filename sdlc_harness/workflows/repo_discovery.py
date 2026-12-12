@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..core.run_state import REPO_DISCOVERY_CONTRACT_STATE_KEY
+
 import json
 from pathlib import Path
 from typing import Callable
@@ -14,7 +16,6 @@ from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..workspaces import RunWorkspaceManager
 
 
-REPO_DISCOVERY_CONTRACT_STATE_KEY = "repo_discovery_contract_version"
 REPO_DISCOVERY_CONTRACT_VERSION = "repo_landscape_v1"
 REPO_LANDSCAPE_FILENAME = "repo_landscape_v1.json"
 REPO_CODEGRAPH_SNAPSHOT_FILENAME = "repo_codegraph_snapshot_v1.json"

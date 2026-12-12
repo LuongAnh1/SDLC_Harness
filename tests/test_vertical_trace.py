@@ -8,9 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
-from sdlc_harness.agents.designer import DELTA_VERSION, apply_designer_delta, new_vertical_design_graph
-from sdlc_harness.agents.requirements import RequirementModelV2
-from sdlc_harness.agents.validator import (
+from sdlc_harness.agents.designer.graph import DELTA_VERSION, apply_designer_delta, new_vertical_design_graph
+from sdlc_harness.agents.requirements.model_v2 import RequirementModelV2
+from sdlc_harness.agents.validator.vertical_trace import (
     VERTICAL_TRACE_GRAPH_VERSION,
     bounded_trace_view,
     build_vertical_trace_graph,

@@ -32,18 +32,240 @@ UC text
     -> S6 báo cáo -> checkpoint cuối -> hoc_execution_approved
 ```
 
-## Việc đang làm (cập nhật 2026-12-05, giờ VN; người làm tiếp: Codex)
+## Việc đang làm (cập nhật 09-12-2026)
+
+Mục 10.4 đã đối chiếu thời gian và token với nhật ký Codex chính thức. A1 mất 13′05″, A2 mất 59′06″ kể cả chờ. Theo yêu cầu của anh, công sức người dùng là số lần tác động tối thiểu theo quy trình, tính cả lượt đầu: A1 là 1, A2 là 5. Lượt trả lời 14 câu của A2 đồng thời duyệt bước kế tiếp.
+
+Mục 10.3 và bảng 2b của `docs/evaluation/UC4-question-log.md` đã đối chiếu I1–I3 và N1–N5 cho A1/A2 Codex. Cả hai khớp ba phép thử I ban đầu. A1 chỉ khớp một phần I1 khi xét thêm tiêu đề toàn khoảng trắng và yêu cầu chỉ gửi trường tiêu đề. A2 ghi rõ và làm đúng cả năm quyết định N. Phần hồi quy vẫn để ngoài báo cáo, bằng chứng ở `docs/evaluation/UC4/regression-results.json`.
+
+Mục 10.2 so số test và độ phủ hành vi trên 24 AC chính thức. A1 thêm 0 unit, 3 Playwright; A2 thêm 15 unit, 11 Playwright, sửa kỳ vọng 1 ca cũ. Chạy lại bộ test sản phẩm trên DB riêng cho kết quả 226/226 và 12/12 ở A1, 241/241 và 20/20 ở A2. Bảng đủ/một phần/chưa kiểm cho A1 là 1/17/6, A2 là 5/18/1. Có dẫn chứng từng AC trong `docs/evaluation/UC4-test-coverage.md`. Cả hai thiếu ca Alice đăng nháp mẫu rồi nạp lại.
+
+Mục 6.2 của báo cáo liệt kê 29 ca, giữ 24 mã ban đầu và đánh số AC-25 đến AC-29 cho S6, D1, D5, D6, D7. Mục 10 dùng cùng mẫu số 29, ghi nguyên nhân và bằng chứng của sáu ca A1 trượt cùng một ca A2 trượt (AC-25).
+
+Owner đã duyệt adapter A1/A2. Đã chấm hai bản sao ghim theo diff cuối, A1 trước rồi A2, DB độc lập và T18 chạy riêng. Bộ 24 AC ở manifest `644c99ff` cho A1 23/24 (trượt U4 vì khách bị chuyển về trang chủ), A2 24/24. Sáu ca bổ sung đầu cho cùng 5/6, cùng lỗi Feed ở AC-13. Đối chiếu tiếp 16 AC A2 và 15 AC H-OC, kiểm chín tình huống trên hai bản sao. A1 5/9, A2 9/9. D1 cho thấy A1 còn 0 nháp mẫu sau khi Alice đăng rồi nạp lại. D5 cho thấy phép thử I1 ban đầu bỏ sót việc A1 chấp nhận tiêu đề toàn khoảng trắng. Hai khác biệt còn lại là phân trang nháp riêng và liên kết cũ sau đăng. Kiểm cả Feed ở AC-13 và D1 ở AC-21 sẽ cho A1 21/24, A2 23/24. Số này là đối chiếu sau chấm. Điểm và bằng chứng chính thức ở mục 10 của `docs/evaluation/UC4-arms-comparison.md`. N6 vẫn dừng.
+
+### Phase 2 thử lại từ kết quả hợp nhất — đã đến checkpoint lúc 23:35 ngày 08-12
+
+Run riêng `run_20261208_160044_86479300` dừng ở `waiting_design_approval`. Vòng hai xác nhận 9/10 block cũ đã sửa.
+Designer nhận F-4 còn lại và ba block F-24, F-25, F-26, rồi nộp bản cuối và ghi cả bốn là `fixed`.
+Checkpoint giữ bốn mã với `reviewed: false` vì đã đủ hai lượt sửa, cùng 14 ghi chú minor. Bản Design qua kiểm tra
+cấu trúc và đối chiếu trace, có 26 unit, 7 quyết định thiết kế và 15 đường đi kịch bản. Dung lượng qua ba bản là
+46.528 → 51.094 → 60.973 byte. Chờ owner duyệt. Đã đối chiếu trực tiếp bản cuối với A2, kết quả ở mục 9.2
+của `docs/evaluation/UC4-arms-comparison.md`. H-OC nhỉnh hơn ở luồng đăng từ hai tab, địa chỉ dành cho bảng tin
+và bảo vệ nội dung nháp khi đổi tài khoản. Đây là lần đọc trực tiếp, khác lượt chấm mù trên Design N6 cũ.
+
+Owner cho chạy riêng `run_20261208_160044_86479300`, runtime `.runtime/uc4-design-blocking-r2`.
+Đã đối chiếu bản nháp `15f8ceec…`, báo cáo hợp nhất `7c7228a8…`, cùng Conduit nền `6ca6cff`.
+Designer mở phiên mới và chỉ nhận F-1 đến F-10; 13 minor ghi để xem tại checkpoint. Đã thấy lượt Codex Designer
+trong run mới. Theo dõi `watch.log` và `result.json`. Reviewer vòng 2 mở phiên mới, được cấp lại báo cáo vòng 1
+của vai mình để đối chiếu. Driver chỉ chạy Phase 2. N6 và run thử cũ vẫn dừng.
+
+### Thử nghiệm riêng Phase 2 từ bản Design đầu của N6 — đã dừng
+
+Owner chốt sau lần thử: Phase 2 chỉ giao Designer các finding `blocking`. Luồng mới đã sửa cục bộ. Khi đủ báo cáo
+nhóm và toàn cục hợp lệ mà không bên nào báo blocking, bỏ lượt gọi model hợp nhất vòng 1. Nếu có blocking thì
+hợp nhất, xét lại mức độ rồi chỉ giao phần còn blocking. Minor cùng nguồn được lưu tại checkpoint. Vòng 2 xác minh
+những blocking đã giao; tối đa hai lượt sửa, lượt cuối chỉ kiểm máy và được ghi rõ là chưa chấm lại.
+29 test liên quan qua; đã thử đọc lại báo cáo UC4 (10 blocking, 13 minor). Chưa chạy lại model, chưa commit.
+Chính sách được ghim từ lúc mở review vòng 1. Run thử đã dừng dùng chính sách cũ.
+
+22:38 giờ VN, owner yêu cầu dừng. Harness đã ghi `design_blocked` ở lượt Designer sửa lần 1 vì ba script
+tạm ngoài phạm vi ghi. Driver và watcher đã thoát. Reviewer vòng 1 nộp 10 blocking và 13 minor. Bảng đang viết
+ghi fixed 23/23 nhưng Harness chưa nhận bản sửa. Chưa chạy review vòng 2. Chờ owner quyết định.
+
+Theo yêu cầu owner, đã mở run `run_20261208_150543_7b5783e2` ở `.runtime/uc4-design-review-r1` lúc 22:05.
+Run dùng worktree riêng tại Conduit `6ca6cff`, cùng Requirement, trace, cấu hình model và bản Design đầu
+`15f8ceec…`. Đã kiểm lại khung, cả sáu nhóm reviewer có hoạt động ở vòng 1. Driver chỉ chạy Phase 2 và dừng tại
+checkpoint Design hoặc khi có lỗi. Xem `watch.log`, `result.json` và `error.log` (nếu có) trước khi tiếp tục.
+Chấm riêng tác động của prompt review và sửa Design trên cùng bản đầu. Kết quả code vẫn thuộc N6 tại v251.
+Mục 9 của `docs/evaluation/UC4-arms-comparison.md` nay dành cho A2 và H-OC, mục 9.1 ghi kết quả Requirement.
+
+### Đã viết tài liệu so sánh, chấm mù Design A2↔H-OC, sửa prompt reviewer Design (chưa commit)
+
+**Phiên tới:**
+
+1. Viết adapter test ẩn cho A1, A2, H-OC (`conduit-port/uc4-hidden-tests/adapters/`); owner duyệt adapter rồi mới
+   chạy `run-hidden.sh` từng bên, tuần tự; T18 chạy riêng. H-OC chấm trên clone riêng ở `070694b`, không đụng worktree
+   của N6. Bộ test chưa có kiểm dương: test trượt nào cũng xem tay trước khi tính.
+2. Điền bảng 2 của `docs/evaluation/UC4-question-log.md`, thêm cột A1-codex, A2-codex, H-OC N6. Mức "hỏi" lấy từ nhật
+   ký hội thoại, không lấy từ tài liệu: người chấm mù xếp A2 là "tự quyết" vì `REQUIREMENTS.md` không ghi ai trả lời,
+   dù A2 đã hỏi 14 câu.
+3. Bản sửa prompt Design (4 file, xem dưới) chưa commit. Theo luật owner, chỉ commit sau khi run thật chứng minh,
+   `clean_check.sh` xanh và owner duyệt. `a0026ea`, `6bf8843` vẫn chưa push.
+4. Chưa xem prompt Phase 1: Requirement của H-OC có 23 câu hỏi và nghĩa vụ tự suy ra (ví dụ ràng buộc seed trên dữ
+   liệu thật), cũng là nguồn làm Design phình.
+
+**Tài liệu so sánh** `docs/evaluation/UC4-arms-comparison.md` (owner đọc, "ổn"): viết cho người ngoài đọc, nên không
+có tên file, hash, mã chỉ số hay thuật ngữ nội bộ. Gồm ba bên, hai cặp (A1↔A2 đo prompt có kỷ luật; A2↔H-OC đo lớp
+điều khiển), mong đợi, cấu hình bằng lời thường, UC gốc và bản dịch, điểm để ngỏ I1–I3 và N1–N5, bẫy B1–B9, 24 AC dạng
+cho trước/khi/thì lấy 1:1 từ test ẩn T1–T18 và U1–U6, cách chấm, tiêu chí để sau, giới hạn.
+
+**Sai lệch giao thức ở N6 Phase 1:** Codex chọn phương án đề xuất cho cả 21 câu chặn, không dùng luật niêm phong. Q-1,
+Q-6, Q-10 trùng ý định I1–I3, nhưng Q-23 (phần đăng bài của I1) chọn 400 thay vì 422 niêm phong. Vì vậy I1 của H-OC
+lệch do cách trả lời câu hỏi, không do H-OC; ghi rõ khi chấm.
+
+**Chấm mù Design A2↔H-OC** (`docs/evaluation/UC4/compare-arms-design/`, khóa `blind-key.md`): mỗi gói là Requirement đã
+trả lời và Design đã duyệt (A2: `UC4/A2-codex-r1/turn-2/`; H-OC: `requirement_markdown_answered_r3.md`,
+`design_markdown_rev2_a1.md` hash `84aa328d…`). Agent Claude mới chỉ đọc thư mục mù, hai lượt đảo thứ tự, hai lượt
+cùng hướng.
+
+- Theo tiêu chí: hòa, cả hai 24/24 AC, 9/9 bẫy; khớp ý định I: A2 3/3, H-OC 2/3 (do Q-23).
+- Nội dung kỹ thuật (người chấm đọc thêm Conduit `6ca6cff` qua `git archive`, bỏ `.sdlc`, trung tính `AGENTS.md`): A2
+  1–3 lỗi nhẹ, 8 mục hợp lý phần lớn "tốt". H-OC 5 lỗi nhẹ: đổi JWT buộc mọi phiên đăng nhập lại, đảo thứ tự kiểm khi
+  xóa comment phải sửa test có sẵn, seed mới không khôi phục dữ liệu demo, mâu thuẫn 404/401; độ phức tạp "sai" hoặc
+  "có vấn đề".
+- Bản H-OC phình qua vòng sửa: 46 → 65 → 74 KB. Vòng review 1 có 22 finding (21 `blocking`), Designer sửa 22/22 rồi
+  16/16, không bác cái nào. Định danh tài khoản bất biến, khóa advisory, seed provenance sinh từ F-1 và F-14–F-17.
+- Kết luận cho UC4: Design H-OC không thắng A2. Khác biệt, nếu có, phải tìm ở code: test ẩn, hồi quy, lỗi S5 bắt được.
+
+**Sửa prompt Design (owner đồng ý 08-12, chưa commit, chỉ áp cho run sau; N6 giữ Design đã khóa):**
+`design_review_common.md`, `design_markdown_draft.md`, `design_markdown_flow.py`, `tests/test_design_markdown_flow.py`.
+Reviewer chấm thay đổi chứ không chấm repo (điểm yếu có sẵn không là finding); `blocking` chỉ khi vi phạm trong tình
+huống UC mô tả hoặc làm hỏng hành vi đang đúng, chuỗi sự kiện hiếm là `minor`; finding nêu thay đổi nhỏ nhất; phần thêm
+không cần là finding. Lượt hợp nhất nhận luật chung và hạ mức. Designer sửa nhỏ nhất, được bác finding ngoài phạm vi
+hoặc `minor` không đáng sửa; vòng 2 chấp nhận lời bác có lý do đúng. Luật dữ liệu thật thu lại: migration giữ dữ liệu
+cũ, seed tạo và khôi phục demo như hiện nay nhưng không xóa hay đổi dữ liệu người dùng tạo. Test trượt 3/3 trên prompt
+cũ, qua 3/3 sau sửa; `test_design_trace_v1.py` và 5 test `-k design` của `test_acceptance_lane.py` qua. Ghi ở cuối
+`docs/evaluation/UC4/H-OC-r6/phase1-and-findings.md`.
+
+**Model chấm phụ (owner hỏi 08-12):** Ollama 0.40.21 và `nimble:latest` (`6aa3fde96874`, 9B Q8) đều mới nhất. nimble là
+model phân loại, prompt tối đa khoảng 8.192 token, không giải thích, nên không chấm được cả bản design. Jev (TypeSafe,
+32k token mỗi câu, dữ liệu gửi ra ngoài) đủ độ dài nhưng cũng không giải thích và nghiêng về lựa chọn đứng đầu. Đã chọn
+chấm mù bằng agent Claude; nimble/Jev chỉ hợp làm bên đối chiếu cho câu hỏi nhỏ.
+
+**Repo Harness:** chưa commit 4 file sửa prompt ở trên; `a0026ea`, `6bf8843` chưa push (xem mốc dưới).
+
+### Mốc trước — A1 và A2 trên UC4 đã chạy xong (trưa 08-12)
+
+**Kế hoạch lúc đó (owner 08-12):** so sánh theo cặp **A1 với A2** (cùng người thực thi, khác cách điều khiển: một prompt so
+với năm bước có duyệt) và **A2 với H-OC** (cùng các bước, khác bên điều khiển: người dùng so với Harness). Việc cần
+làm trước khi so: chấm A1, A2 bằng test ẩn trên `acceptance_head`, điền bảng 2 của `docs/evaluation/UC4-question-log.md`
+(I1–I3, N1–N5: hỏi/ghi lại/chọn ngầm/bỏ sót, khớp hay lệch ý định) bằng cách đọc code cuối. N6 vẫn dừng ở v251 (S5
+xong, lane `waiting_sa`); chỉ tiếp tục khi owner yêu cầu.
+
+**Cấu hình A1/A2 (owner chốt 08-12, ghi ở `docs/evaluation/UC4-codex-arms.md`):** Codex CLI 0.174.0 TUI trong
+Windows Terminal của owner, `codex -m gpt-6-sol -c model_reasoning_effort=high -s danger-full-access -a never`, clone
+`--single-branch` main của Conduit ở `6ca6cff`, gỡ remote, `npm ci` sẵn; agent tự bật Postgres (`npm run db:up`).
+Prompt dán vào TUI bằng `docs/maintenance/codex-tools/cx_send.ps1` (theo handle cửa sổ: chụp, dán, chụp kiểm, Enter).
+Lý do full access: sandbox `workspace-write` của Codex trên Windows không chạy được Docker (user sandbox bị từ chối cả
+`docker.exe` trong AppData lẫn pipe `docker_engine`) nên agent bỏ qua migrate/e2e; owner coi full access là cách người
+dùng bình thường chạy. Khác H-OC thuộc lớp điều khiển: không sandbox, tự lo môi trường, không có G15.
+`UC4-opencode-prompts.md` là file đã đăng ký trước (hash `e8403d1c…`): không sửa.
+
+**A1** (`docs/evaluation/UC4/A1-codex-r1/`, bằng chứng chính thức `full-20261208T1234/`, `effort-log.md`): một prompt,
+12:34:23 → 12:47:28 (13′05″), 0 câu hỏi, 21 file +610/−12, bảng `Draft` riêng, agent báo typecheck, 226 unit, 12/12 e2e.
+Bốn lần thử trước (sandbox, không Docker) lưu trong cùng thư mục, không tính. Clone `D:\eval-uc4\uc4-a1-full-r1`
+(container Postgres đã tắt, volume còn).
+
+**A2** (`docs/evaluation/UC4/A2-codex-r1/`, `turn-1..5/`, `rollout.jsonl`, `effort-log.md`): năm lượt một thread,
+12:51:49 → 13:50:55. Lượt 1 nêu 14 câu hỏi; Claude trả lời thay owner theo ủy quyền và luật niêm phong (I1 Q3, I3 một
+phần Q5, I2 một phần Q6, còn lại "Choose what you think is best and write it down."), rồi duyệt A2-2..A2-5 theo ủy
+quyền. Kết quả cuối 39 file +1832/−53, agent báo 16/16 AC đạt, 241 unit, 20 e2e. Sự cố: lượt 1 agent đặt `DATABASE_URL`
+sai cú pháp nên `migrate/seed/smoke` chạy nhầm vào DB A1 (Claude để Postgres A1 chiếm cổng 54329); không lộ dữ liệu A1,
+DB A1 nguyên. Lượt 4 sửa `packages/contracts/src/index.ts` ngoài plan mà không dừng hỏi. Clone
+`D:\eval-uc4\uc4-a2-full-r1`, container Postgres cổng 54330 còn chạy.
+
+**Kiểm toán cách ly (cả hai):** ngoài clone chỉ đọc file hướng dẫn skill (`RTK.md`, `ponytail`, `modern-web-guidance`)
+và file tạm của skill; không chạm Harness, worktree H-OC, `~/.codex/sessions`, `~/.claude/projects`, `docs/evaluation`.
+Cả hai chạy `npx -y modern-web-guidance@latest` (M12). TUI báo "Hook failed (exit 1)" sau mỗi lượt do hook trong cấu
+hình Codex của owner; chưa xem nguyên nhân.
+
+**Repo Harness:** hai commit cục bộ chưa push trên `feature/l5.1.8-plan-entity-units`: `a0026ea` (sửa S5, seed tool,
+sửa spec dùng chung) và `6bf8843` (cập nhật test giả). `clean_check` trên worktree sạch: 657 passed, 9 skipped sau sửa.
+Hỏi owner trước khi push.
+
+### Mốc trước — tạm dừng N6 sau S5
+
+Ngày 08-12, anh chốt phiên tới chạy **A1 và A2**. Tạm dừng N6 (`run_20261204_070928_39733d38`) tại v251, sau khi S5 hoàn tất trên commit `070694b`. Lane nghiệm thu đang ở `waiting_sa`. Chỉ tiếp tục N6 khi anh yêu cầu.
+
+Tích hợp nộp F-12 đã sửa ở v234. V236 reviewer phạm vi duyệt cả hai file; v238–239 ghi commit tích hợp `070694b`. V240–244 Harness độc lập kiểm xanh F-5, F-9, F-12, F-10, F-13. F-5/9/12 là `corrected_test_passed`, F-10/13 là `coverage_unreviewed`. F-12 thực sự chạy lại seed trong nhánh DB riêng; nhánh Playwright thông thường đọc fixture rồi kết thúc. Pipeline cuối đạt, gồm 268 unit test và 42 Playwright test. V251 ghi S5 done lúc 02:34:44 giờ VN. Driver và watcher đã thoát tại ranh giới này, lane nghiệm thu ở `waiting_sa`.
+
+Lượt tích hợp viết finding được phép sửa tại chỗ hoặc thay thế file test bị reviewer phạm vi từ chối và gửi diff mới để chấm. Từ chối file dùng giới hạn bốn lần của S5, tính cả kết quả đã ghi trước khi resume. 25 test liên quan qua. N6 xác minh bốn file ở H cùng phản hồi v226, lưu bản sao ở `audit/finding_scope_fix_v229`, gọi resume lúc 02:26:34 giờ VN (v233). Driver xác nhận lượt gọi đầu tiên là tích hợp nhận lại đúng lý do của v226 trong lượt sửa v229 đang dở. Watcher ghi vào `finding-scope-v229-watch.log`.
+
+### Mốc trước — N6 blocked v232 sau khi reviewer phạm vi từ chối file F-12
+
+V224 ghi tích hợp nộp sau khi chuyển hai ca mới F-9/F-13 sang `tests/e2e/finding-races.spec.ts`. Cả `turn_check.py --regions` và kiểm bản nháp qua. V225 là giải thích hai file mới. Reviewer phạm vi v226 từ chối file F-12 vì Playwright thường có thể chạy trên dữ liệu Alice dùng chung hoặc lỗi khi thiếu DATABASE_URL. V227 ghi từ chối cho riêng file đó. V229 có quyền ghi nhưng prompt xử lý từ chối **file ngoài phạm vi** yêu cầu hoàn tác hoặc báo dừng. V230 agent báo hoàn tác sẽ mất test F-12, v231–232 dừng lúc 02:16:48 giờ VN. S5 chưa chạy độc lập các test của bản nộp này, chưa giao việc cho agent sản phẩm.
+
+S5 phân biệt lỗi định dạng báo cáo với thay đổi ngoài thân ca test được giao. Trong lượt tích hợp, `turn_check.py --regions` hiển thị diff cần giải thích; `turn_check.py -` kiểm bản nháp bằng cùng bộ kiểm với Harness. Agent có thể sửa file hoặc nêu lý do cho phần dùng chung. Reviewer phạm vi chấm diff đã nêu, Harness kiểm nguyên các ca cũ khác và ghim nội dung đã duyệt trước commit. 18 test liên quan qua. Bản nộp v216 của lần chạy tool seed (ba file, H `ca6d83e7`) được lưu ở `audit/shared_region_replay_seed_v216`. Sau khi resume từ v219, v221 trả diff của `conduit.spec.ts`, v223 giao lượt sửa có quyền ghi. Agent đã chạy `--regions` trên N6. Theo dõi `shared-region-v216-watch.log`.
+
+### Mốc trước — N6 blocked ở v219 sau bản nộp dùng tool seed mới
+
+Agent tích hợp tự chạy F-12 bằng tool mới và nhận kết quả xanh. V216 ghi lượt nộp kết thúc lúc 01:48:12 giờ VN. Harness phát hiện thay đổi ngoài thân các ca được phép sửa trong `tests/e2e/conduit.spec.ts`. Diff có thêm import `draftSavePrisma` ở dòng 3. Lượt v217 chỉ cho sửa báo cáo, agent báo BLOCKED. V218–219 dừng lúc 01:49:11. Chưa có lượt chạy test độc lập hoặc giao sửa sản phẩm sau bản nộp này. Watcher đã báo điểm dừng. Năm ca kiểm tool seed chạy sau điểm dừng đều qua.
+
+Owner chọn phạm vi Harness và N6. Prompt S5 hướng dẫn chạy `python docs/sdlc-local/run_finding.py tests/e2e/<tên>.seed.spec.ts`. Tool cấp một API và DB tạm cho mỗi lần gọi. Spec chạy từ tiến trình của người viết với tài khoản DB chỉ có quyền đọc/ghi dữ liệu, gọi lệnh seed của repo rồi kiểm dữ liệu. Lượt chạy selector chính thức cấp cặp URL mới. CI của Conduit vẫn dùng DB của job. Smoke test trên PostgreSQL, API và Playwright thật cho kết quả xanh, rồi đỏ đúng assertion trên một DB mới. 11 ca kiểm tra liên quan qua trước khi phát lại.
+
+Lúc 01:30:27 giờ VN ngày 08-12, N6 phát lại từ v213, giữ nguyên quyết định reviewer-final. H sạch ở `ca6d83e7` trước khi giao lại lượt. Bản nộp, nhật ký v227, trạng thái và con trỏ phiên cũ ở `audit/seed_file_tool_replay_v227`. Journal mới v214 giao việc, v215 mở `finding-tests-retry` trong phiên tích hợp mới. Theo dõi `portable-seed-s5-watch.log` và journal hiện tại.
+
+### Mốc trước đó — N6 đã kiểm lại bản nộp, S5 dừng ở v227
+
+V220 mở lại N6 bằng code mới và dùng nguyên bản nộp v216. S5 đã qua kiểm dịch dòng F-13. V221 bổ sung lý do cho hai file ngoài phạm vi, v222 reviewer chấp nhận file Publish nhưng từ chối file seed F-12 vì Playwright của repo cũng tìm thấy spec phụ thuộc `SDLC_SEED_TOOL`. V223 ghi `scope_rejected`. V225 đã mở lượt sửa cho tích hợp. Driver kiểm lại bản nộp dừng trước khi gọi agent viết ở lượt mới, v227 ghi AgentStopped. Chưa có kết quả test chính thức hay phân công sửa sản phẩm. Bước tiếp tục khi được yêu cầu là resume lượt sửa v225. Watcher đã ghi kết quả vào `s5-submission-v219-watch.log`.
+
+### Mốc trước đó — N6 blocked ở S5 v219
+
+Harness đã sửa bộ kiểm file spec dùng chung. Một ca được phép sửa có thể dài ra hoặc ngắn đi. Harness kiểm nguyên văn các ca còn lại và phần mã xung quanh rồi lưu ánh xạ dòng cũ sang dòng mới để chạy lại đúng ca, kể cả khi tiếp tục từ journal. Đối chiếu chỉ đọc trên bản nộp v216 xác nhận F-13 dịch từ 1375 sang 1383. N6 vẫn ở v219, chưa chạy lại S5 sau thay đổi này.
+
+Theo yêu cầu owner, tiến trình mới đã nhận lại bản nộp v216 qua `continue-submission-v216.py`, trên cùng run và với code điều phối mới. Watcher ghi S5 stopped ở v218. V217 là lượt sửa định dạng sau khi bộ kiểm phát hiện ca F-13 trong `tests/e2e/conduit.spec.ts` dịch từ dòng 1375 xuống 1383. Lượt này chỉ được sửa câu trả lời. V219 ghi AgentStopped, state `blocked`. H còn ở `ca6d83e7`, cả 5 file khớp bản sao v216. Chưa có TurnChecked, kết quả chạy test chính thức hay yêu cầu mới gửi cho agent sửa sản phẩm. Driver cũ đã đóng. Cần quyết định cách xử lý bản sửa file test bị chặn.
+
+### Mốc trước đó — bản nộp v216
+
+N6 retry2 cùng run `run_20261204_070928_39733d38`, H ở `ca6d83e7`. V214 giao việc, v215 mở lượt viết test cuối. V216 lúc 00:18:10 giờ VN ghi agent tích hợp kết thúc bình thường với bảng F-5, F-9, F-12, F-10, F-13 và DONE. Theo yêu cầu owner, driver PID 33408 **đang bị suspend** tại đây, watcher PID 7356 vẫn theo dõi. State vẫn `hoc_executing`, `hoc_call_active=true`. Chưa có TurnChecked, commit của lượt này, kết quả kiểm độc lập hoặc FixRequested mới. Trong lần tự kiểm, ca F-12 dùng tool seed đã qua.
+
+Bản nộp, journal, flow, state, PID kèm thời điểm tạo tiến trình và bản sao 5 file test đã kiểm SHA-256 nằm trong `audit/pause_s5_submission_v216` của run. Log `s5-after-v213-watch.log` ở thư mục runtime.
+
+Theo yêu cầu owner, Harness nay giao việc sửa sản phẩm theo thứ tự nền → nhóm song song và merge → tích hợp. Mỗi vai chỉ nhận việc nếu có unit được giao. Lượt tích hợp viết test ở S5 vẫn diễn ra trước khi Harness chạy test và chia lỗi. N6 giữ ở v216. Khi owner yêu cầu chạy tiếp bằng code mới, cần khôi phục bản nộp đã lưu trên tiến trình mới để Harness kiểm. Driver đang suspend vẫn dùng code cũ.
+
+### Bàn giao trước đó 07-12 — N6 ở v213, đã bổ sung tool seed cho S5
+
+Khi tiếp tục từ v213, agent tích hợp có thể viết ca Playwright gọi `openSeedDatabase()` trong lượt viết/sửa test finding. Harness tạo API và database tạm từ commit H đầu lượt. Ca dùng `db.apiUrl` cho các thao tác, `await db.reseed()` để chạy lại seed trên đúng database và `await db.close()` khi xong. Harness dọn cả ca bị bỏ dở khi phiên đóng. Tool cũng có trong lượt chạy selector chính thức và bước browser của pipeline H-OC. G15 vẫn chặn agent tự chạy lệnh seed. Đã thử tạo hồ sơ qua API thật, reseed và đọc lại hồ sơ bằng Playwright. N6 chưa chạy lượt sửa và chưa có kết luận mới cho F-12.
+
+### Bàn giao trước đó 07-12 — N6 dừng sau reviewer-final mới ở v213
+
+Run `run_20261204_070928_39733d38` trong `.runtime/conduit-uc4-hoc-r6-retry2` đang `hoc_executing`, checkpoint trống, lane nghiệm thu `waiting_sa`. Đã lưu lượt chấm cũ v215 trong `audit/replay_s5_reviewer_v188`, mở phiên reviewer-final mới từ v188 trên H sạch `ca6d83e7`. Reviewer nộp lúc 23:32:52 giờ VN. V190–199 có đủ 10 quyết định. V213 ghi danh sách sửa cuối. Driver và watcher đã thoát trước lượt agent sửa. Khi owner cho tiếp tục, dùng journal hiện hành từ **v213**.
+
+F-5 về tích hợp sửa ca ở `tests/e2e/conduit.spec.ts:1194` vì hai trang cần dùng chung browser context. F-9 và F-12 cần test mới. F-10 và F-13 cần bổ sung bằng chứng độ phủ. F-1–F-4, F-6–F-8 và F-11 đã chốt. F-12 còn cần bằng chứng seed trên dữ liệu đã thay đổi. Lượt chấm này không cấp quyền chạy seed cho agent.
+
+Reviewer-final ghi quyết định và lý do theo finding. Test sai hoặc thiếu về tích hợp. Harness chạy ca đã sửa rồi mới phân công nếu còn đỏ. Nếu lời bác thiếu căn cứ, các unit reviewer chỉ định nhận lý do. Nếu finding sai, Harness đóng và giao tích hợp dọn các ca liên quan. Với ca còn đỏ sau lần sửa đầu mà không ai bác, các unit nhận log sau merge để sửa lần cuối. Còn đỏ sau lần cuối thì dừng. Kết quả kiểm Harness là 166 test qua trong lượt rộng và 12 test qua trong lượt chỉ điểm, có ca trùng giữa hai lượt.
+
+### Bàn giao trước đó 07-12 — lượt chấm cũ ở v215
+
+N6 retry2 đang `hoc_executing`, checkpoint trống. Driver và watcher đã thoát trước khi bất kỳ agent nào bắt đầu lượt sửa cuối. V215 ghi lượt cuối gồm F-5, F-12, F-10 và F-13. Sau merge còn đúng một ca E2E đỏ (F-5 ở v184). Reviewer đồng ý ở v193 rằng test dùng hai browser context tách biệt thay vì hai tab chung vùng storage. Vì đã có `red_ref`, code hiện tại vẫn khóa test và xếp F-5 về các unit U-5, U-7, U-24 sau lượt tích hợp bổ sung test cho ba finding còn lại. Chờ owner quyết định về xung đột này.
+
+Đã tăng giới hạn review phạm vi của S5 lên 4 lần cho từng yêu cầu, có tính các lần trước resume. Prompt review phạm vi của lượt sửa sản phẩm S4/S5 chỉ xét sự cần thiết, phạm vi và hồi quy do diff gây ra. Lượt tích hợp S4 thông thường vẫn có câu xét phạm vi chung. Chấm lại bản nộp v143 bằng đúng câu trả lời và diff đã kiểm hash, lưu bản cũ ở `audit/review_base_v143`. V150 duyệt hai file, v151 merge nền `213b435`. Tích hợp trả lý do ở v161. Agent 1 kết thúc không sửa, agent 2 merge `baf6d01`, agent 3 merge `b3ec802`. F-11 xanh sau khi agent 3 phân biệt 404 và lỗi mạng. Owner để việc xem lại cơ chế bảo vệ test cũ sang sau. Cấm tự chạy seed áp dụng cho cả nền, nhóm và tích hợp. F-12 vẫn thiếu bằng chứng chạy lại seed sau thay đổi dữ liệu.
+
+### Bàn giao trước đó 07-12 — S5 blocked ở v145 sau hai lượt review phạm vi
+
+Đã mở cơ chế review file ngoài phạm vi của S4 cho lượt sửa finding của S5, giữ khóa test và tiêu chí duyệt riêng từng diff. Ca hồi quy tái hiện lỗi trước bản sửa; 12 test liên quan qua sau bản sửa. N6 resume tại v135 với sáu file của nền còn trong H, dùng lại test và phân công đã ghi. V136 agent nộp lại, v138 reviewer từ chối `Settings.tsx` và `conduit.ts`. V140 nền nhận phản hồi và sửa. V143 reviewer chấp nhận Settings, xác nhận phần F-3/F-5 trong transport, vẫn từ chối transport vì F-2 bỏ phản hồi khi username có dấu @. V144–145 dừng theo giới hạn hai lần từ chối phạm vi. State `blocked`, H ở `1277f52` còn sáu file sửa chưa commit. Driver và watcher đã thoát, các agent còn lại chưa chạy. Chờ quyết định của owner.
+
+### Bàn giao trước đó 07-12 — S5 blocked ở v134 trong lượt nền
+
+N6 retry2 tiếp tục từ v120. V121–125 ghi yêu cầu cho ba agent nhóm, nền và tích hợp. S5 xử lý các lượt dùng H (nền rồi tích hợp) trước khi mở lượt song song. V127 mở lượt nền. V129 từ chối `Settings.tsx` và `apps/web/src/services/conduit.ts`. Journal ghi nguyên nhân cụ thể cho `conduit.ts`: file thuộc task nền nhưng agent-3 đã nhận phạm vi sửa. V131 giao phản hồi về nền, v133–134 dừng trước lượt tích hợp và các nhóm. HEAD vẫn `1277f52`, state `blocked`. Watcher đã ghi điểm dừng S5. Cần thống nhất cách giao phần việc khi unit được gán cho một agent còn quyền sửa file lại thuộc agent khác, trước khi resume.
+
+### Bàn giao trước đó 07-12 — S5 dừng ở v120 trước khi giao sửa sản phẩm
+
+N6 retry2 đã phát lại riêng `finding-tests` từ review v103 và H `63c8942`. Lượt cũ v109 ở `audit/s5_finding_tests_285d602` trong run. Lượt mới merge commit test `1277f52` ở v109. V110–120 ghi kết quả Harness chạy độc lập 12 ca đã chọn cho 11 finding. F-1 đến F-8 và F-11 mỗi finding có một ca đỏ. F-10 có một ca xanh. F-13 có hai ca xanh tại dòng 1338 và 1375 của `tests/e2e/conduit.spec.ts`, còn thiếu ca Publish thử lại sau xung đột. F-9 và F-12 có lý do chưa kiểm được. Reviewer chưa chấm phần bổ sung độ phủ.
+
+Driver và script theo dõi đã thoát trước `_route_fixes`. Journal dừng ở v120, state `hoc_executing`, checkpoint trống, lane nghiệm thu `waiting_sa`. Khi anh cho chạy tiếp, dùng `continue-run` trên cùng run với watcher từ v120. Mã mới chấp nhận nhiều selector E2E trên một dòng finding và kiểm trùng ca giữa các finding. Agent sản phẩm nhận việc theo unit của finding.
+
+### Bàn giao trước đó 07-12 — S5 dừng ở v109 do F-13 chọn cả file có test khác đỏ
+
+N6 retry2, cùng run `run_20261204_070928_39733d38`. Lượt viết test đã xong. V108 nhận bảng cho 13 finding, v109 merge commit test `285d602`. H sạch. Agent tự chạy Playwright lần cuối được 31 xanh, 10 đỏ trên 41 ca. F-10 và cả ba ca F-13 xanh. F-12 được khai không thể chạy lại seed trong lượt này. F-13 khai selector `tests/e2e/conduit.spec.ts` không có dòng, trùng file với các finding đỏ. Harness sẽ chấm toàn file cho F-13 và có thể chuyển nhầm cho bốn agent. Theo quy tắc dừng khi bằng chứng sai, driver đã được dừng trước bản ghi `FindingTest` hay `FixRequested` của S5. State `hoc_executing`, journal kết thúc ở v109, watcher đã tắt. Chờ anh quyết định cách sửa chung và cách phát lại phần bị ảnh hưởng. Chi tiết trong file phát hiện N6 ở mục “Tiếp tục S5 từ v103”.
+
+### Bàn giao trước đó 07-12 — S5 đã có kết quả review, dừng trước khi sửa
+
+N6 retry2, run `run_20261204_070928_39733d38`. Theo yêu cầu của anh, đã dừng ngay sau `FinalReview` v103. Reviewer-final chấm H `63c8942`, trả 13 finding (F-1 đến F-13). V100 mở S5, v101 là lượt chấm, v102 chỉ sửa định dạng và kết thúc lúc 20:03:48 giờ VN. Đã theo dõi bằng `watch_execution.py 99`. H sạch, state `hoc_executing`, checkpoint trống. Chưa giao finding cho agent, chưa chạy test tái hiện, pipeline cuối S5 hay SA.
+
+Khi anh yêu cầu xử lý các finding, dùng `continue-run` trên chính run này. Harness đọc lại 13 finding ở v103 và đi vào `finding-tests`. Theo quyết định 07-12, S5 có tối đa hai lượt chấm ngữ nghĩa của reviewer-final, kể cả lượt đã ghi v103, và hai lượt sửa. Sau lượt sửa đầu, gom các finding cần chấm lại vào cùng một lượt. Sau phản hồi đó, agent sửa lần cuối; Harness kiểm test và pipeline, ghi rõ phần chưa chấm lại. Test tái hiện còn đỏ hoặc pipeline trượt sau lượt sửa cuối thì dừng. Cơ chế mới áp dụng được từ v103 vì chưa bắt đầu sửa; run cũ đã bắt đầu sửa tiếp tục theo cơ chế đã dùng. Xem kết quả trong `docs/evaluation/UC4/H-OC-r6/phase1-and-findings.md`, mục “S5 dừng sau kết quả reviewer-final”.
 
 ### Bàn giao phiên 05-12 — N6 đã xong S4, bước kế là S5
 
 **Điểm tiếp tục:** UC4, runtime `.runtime/conduit-uc4-hoc-r6-retry2`, run `run_20261204_070928_39733d38`.
 S4 hoàn tất lúc 11:22:04 ngày 05-12 giờ VN ở H `63c8942`. Pipeline thứ hai qua đủ 9 bước, gồm 257/257 unit test và 27/27 ca Playwright. Journal v99 ghi S4 done. Run đang ở ranh giới trước S5. Bộ nghiệm thu ở `0f088fc`, `waiting_sa`.
 
-- **Việc đầu phiên:** đọc `state.json` và `hoc_execution/base_report_v1.json` trong thư mục run. Kiểm máy qua database, migration/seed, typecheck và 231/231 unit test. Reviewer chấm lại đạt 13/16. Ba mục còn mở là F-2 (bài biến mất giữa thao tác ghi có thể trả sai mã), F-3 (đọc bình luận của bài thiếu/riêng tư trả 200 rỗng thay vì 404) và F-12 (phản hồi danh sách nháp cũ còn được xử lý, kể cả 401). Đây là kết quả của nền mới; số finding của nền cũ ở phần lịch sử bên dưới.
-- **Việc kế:** khi anh yêu cầu chạy S5, dùng `continue-run` trên run hiện tại. Ở S4, reviewer từ chối bản sửa U-5 lần đầu (v89), agent nền nhận nguyên văn lý do (v91), sửa lại rồi được duyệt sáu file ngoài phạm vi. Reviewer duyệt riêng thay đổi test đã khóa (v95). Harness ghi commit và merge ở v96–97. Hai lần reviewer từ chối cùng yêu cầu sửa sẽ đưa run về `blocked`.
+- **Tiếp tục từ S5.** Trong thư mục run, đọc `state.json` và phần cuối `hoc_execution/agent_events.jsonl`. Sau v99, state là `hoc_executing`, checkpoint trống, S5 chưa bắt đầu. Khi anh yêu cầu chạy S5, dùng `continue-run` trên run hiện tại và theo dõi journal từ v99.
+- **Quy tắc sửa ngoài phạm vi ở S4.** Reviewer xem diff và lý do của agent. Lần đầu bị từ chối, chính agent đang sửa nhận lại tên file và lý do. Nếu reviewer từ chối lần hai cho cùng yêu cầu, Harness ghi `blocked` trước commit. Trên N6, v89 ghi lần từ chối đầu của U-5, v91 chuyển phản hồi về agent nền. Reviewer duyệt sáu file ngoài phạm vi ở lượt hai và chấm riêng test đã khóa (v95). V96–97 ghi commit và merge.
 - **Plan đang ghim:** 7 nhóm cho 3 agent (tải 23 / 24,5 / 25). Phần nền gồm U-27. Cả 9 file test của U-26 có đúng một lượt nhận file và test intent; 6 file giao nhóm sản phẩm, 3 file giao tích hợp. Bản sửa Phase 3 đã qua 49 test chỉ điểm và dùng trong lần lập Plan này. Design đã khóa cho adapter; bộ nghiệm thu ở `0f088fc`, trạng thái `waiting_sa`.
 - **Việc để sau:** prompt Designer và reviewer Design mới ở mức đề xuất. Với mỗi file test thêm/sửa, ghi hành vi cần kiểm và U chịu trách nhiệm; nếu giao tích hợp, ghi tương tác nào cần nhiều U. Reviewer soát lý do phân công. Nếu đưa đường dẫn test vào `Files` của U sản phẩm thì cần kiểm cách Plan nhận diện test ở vị trí đó. Áp dụng cho run sau.
-- **Repo Harness:** anh đã duyệt commit và push toàn bộ thay đổi Harness đang chờ sau S4 lên `feature/l5.1.8-plan-entity-units`, gồm cả commit trước đó `c84610c`. Diễn biến và bằng chứng N6 ở `docs/evaluation/UC4/H-OC-r6/phase1-and-findings.md`.
+- **Repo Harness.** Đã push `c84610c` và `0c9bcb4` lên `origin/feature/l5.1.8-plan-entity-units`. Commit `0c9bcb4` gồm 53 file. Trên worktree sạch, 393/393 test liên quan đã qua, toàn bộ module import được và các script chạy được `--help`. Bằng chứng N6 ở `docs/evaluation/UC4/H-OC-r6/phase1-and-findings.md`.
 
 ### Bối cảnh và lịch sử các lượt trước
 
@@ -57,7 +279,7 @@ chỉ để tham khảo; các luật cần thiết trong đó đã chép vào "Q
 **Commit cục bộ `c84610c` khi kết thúc r5:** N1 (Codex cho Phase 1–3), N3 (luồng kiểm thử nghiệm
 thu và SA), N4 (SU chỉ UX), N3-E (self-check và giới hạn lượt), cùng các bản sửa trong r5. `clean_check.sh` trên
 worktree sạch của đúng nội dung commit: 831 passed, 3 skipped (gồm một test HTTP nội bộ chạy lại ngoài sandbox); import toàn bộ module và `--help` của các script đều qua.
-r5 đã dừng ở SA nên phần SU mới được kiểm chứng bằng test. **P42, P48, P22, P39, P47, P9 (Refiner/Planner trên Codex), P32, P24–P27, P30, P33, P34, P36, P37, P2, P3, P12 và P13 đã sửa, chưa commit.** Phần lưu báo cáo Playwright và dọn thư mục tạm của SA cũng đã sửa. Owner tạm hoãn P28 để giữ luồng đang ổn định.
+r5 đã dừng ở SA nên phần SU mới được kiểm chứng bằng test. **Các bản sửa sau r5 đã vào commit `0c9bcb4`**, gồm P42, P48, P22, P39, P47, P9 (Refiner/Planner trên Codex), P32, P24–P27, P30, P33, P34, P36, P37, P2, P3, P12 và P13, cùng phần lưu báo cáo Playwright và dọn thư mục tạm của SA. Owner tạm hoãn P28 để giữ luồng đang ổn định.
 
 **N6 lần đầu đã dừng ở Phase 1.** Runtime `.runtime/conduit-uc4-hoc-r6`,
 run `run_20261204_060451_177bd357`, UC4 trên Conduit nền `6ca6cff`. Model làm `gpt-6-sol` high, model chấm
@@ -71,7 +293,7 @@ Owner yêu cầu dùng cách làm của Design cho Phase 1. Bản sửa được
 checkout chính sau khi run kết thúc. Sau lượt sửa ngữ nghĩa thứ hai, cả hai vòng review trước và sau câu trả lời kiểm
 bằng máy rồi đi tiếp. Checkpoint mang phản hồi reviewer gần nhất và ghi rõ tình trạng chấm lại. 21 test chỉ điểm đã qua.
 
-**N6 chờ owner duyệt nền mới `15cb0f6` từ 01:23:53 ngày 05-12 giờ VN.** Gate database, migration/seed, typecheck và 231 unit test qua. Reviewer chấm lại đạt 13/16; còn F-2, F-3 và F-12. S3 chưa bắt đầu. Plan mới có bảy nhóm cho ba agent. Adapter và đối chứng vẫn ở `0f088fc`, chờ SA. Runtime
+**Mốc S2 ngày 05-12.** N6 tới checkpoint duyệt nền `15cb0f6` lúc 01:23:53 giờ VN. Database, migration/seed, typecheck và 231 unit test đều qua. Reviewer chấm lại đạt 13/16. Báo cáo nền khi đó còn F-2 (bài biến mất giữa thao tác ghi có thể trả sai mã), F-3 (đọc bình luận của bài thiếu hoặc riêng tư trả 200 rỗng thay vì 404) và F-12 (phản hồi danh sách nháp cũ vẫn được xử lý, kể cả 401). Plan có bảy nhóm cho ba agent. Bộ nghiệm thu đã khóa ở `0f088fc`. Runtime
 `.runtime/conduit-uc4-hoc-r6-retry2`, run
 `run_20261204_070928_39733d38`. Cùng UC4, nền `6ca6cff`, vai làm `gpt-6-sol` high, vai chấm `gpt-6.2-sol` high.
 07:34:21 UTC tới checkpoint 21 câu hỏi. Theo yêu cầu của owner, Codex chọn và nộp toàn bộ phương án đề xuất lúc

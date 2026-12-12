@@ -12,16 +12,18 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from sdlc_harness.agents.requirements import (
+from sdlc_harness.agents.requirements.clarification_policy_v1 import (
     CLARIFICATION_DISPOSITION_FIELD,
-    COVERAGE_CATEGORIES,
     DEFERRED_TO_DESIGN,
     REASONABLE_DEFAULT_POLICY_VERSION,
-    RequirementCoverageResult,
-    RequirementModelV2,
     SHADOW_POLICY_VERSION,
-    normalize_and_validate_requirement_model_v2,
 )
+from sdlc_harness.agents.requirements.coverage_v1 import (
+    COVERAGE_CATEGORIES,
+    RequirementCoverageResult,
+)
+from sdlc_harness.agents.requirements.model_v2 import RequirementModelV2
+from sdlc_harness.agents.requirements.validator_v2 import normalize_and_validate_requirement_model_v2
 from sdlc_harness.cli import main as cli_main
 from sdlc_harness.artifacts import read_approved_requirement_input
 from sdlc_harness.core.config import load_settings, repo_root
@@ -965,7 +967,7 @@ class PhaseOneTest(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["error_code"], "run_not_found")
 
-    def test_cli_code_review_approval_success_is_json_with_zero_exit(self) -> None:
+    def test_cli_h_api_code_review_approval_returns_retired_error(self) -> None:
         run_id = "run_20261015_150000_c0decafe"
         PhaseOneWorkflow(self.settings).store.write_state(
             {
@@ -974,48 +976,26 @@ class PhaseOneTest(unittest.TestCase):
                 **CURRENT_CONTRACT_PINS,
             }
         )
-        response = {
-            "ok": True,
-            "run_id": run_id,
-            "status": "code_review_approved",
-            "pending_checkpoint": None,
-            "allowed_next_actions": ["get_status", "sync_run", "cancel_run"],
-        }
         stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = cli_main(["approve-checkpoint", "--run-id", run_id, "--runtime-root", str(self.runtime_root)])
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(stdout.getvalue())["error_code"], "h_api_run_retired")
 
-        with patch("sdlc_harness.application.service.CheckpointApprovalWorkflow") as workflow_type:
-            workflow_type.return_value.approve_checkpoint.return_value = response
-            with contextlib.redirect_stdout(stdout):
-                code = cli_main(
-                    [
-                        "approve-checkpoint",
-                        "--run-id",
-                        run_id,
-                        "--runtime-root",
-                        str(self.runtime_root),
-                    ]
-                )
-
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(stdout.getvalue()), response)
-        workflow_type.return_value.approve_checkpoint.assert_called_once_with(
-            run_id=run_id,
-            checkpoint_id=None,
-        )
-
-    def test_cli_code_review_approval_business_error_keeps_json_contract(self) -> None:
+    def test_cli_hoc_approval_business_error_keeps_json_contract(self) -> None:
         run_id = "run_20261015_150000_c0decafe"
         PhaseOneWorkflow(self.settings).store.write_state(
             {
                 "run_id": run_id,
                 "profile_snapshot": self.profile_snapshot(),
+                "requirement_opencode_flow": "markdown_first_v3",
                 **CURRENT_CONTRACT_PINS,
             }
         )
         stdout = io.StringIO()
         failure = HarnessError(
-            "github_pr_identity_mismatch",
-            "Pull request identity does not match the run workspace.",
+            "checkpoint_mismatch",
+            "Checkpoint identity does not match.",
             run_id=run_id,
         )
 
@@ -1035,7 +1015,7 @@ class PhaseOneTest(unittest.TestCase):
         payload = json.loads(stdout.getvalue())
         self.assertEqual(code, 1)
         self.assertFalse(payload["ok"])
-        self.assertEqual(payload["error_code"], "github_pr_identity_mismatch")
+        self.assertEqual(payload["error_code"], "checkpoint_mismatch")
         self.assertEqual(payload["run_id"], run_id)
 
     def test_cli_sync_run_reads_existing_run(self) -> None:
@@ -1056,23 +1036,17 @@ class PhaseOneTest(unittest.TestCase):
         self.assertEqual(payload["last_sync"]["status"], "mock_synced")
 
     def test_cli_start_from_jira_returns_json(self) -> None:
-        source = UseCaseSource(
-            dataset="jira",
-            use_case="SDLC-1",
-            source_ref="jira_issue:SDLC-1",
-            source_path=None,
-            text="Jira Issue: SDLC-1\nSummary: Delete cultural heritage\n\nDescription:\nDelete a cultural object.",
-        )
         stdout = io.StringIO()
         with (
             patch.dict(
                 os.environ,
                 {
+                    "SDLC_PHASE_WORKER": "opencode",
                     "SDLC_SYNC_MODE": "mock",
                     "SDLC_PROJECT_PROFILE": "typescript_fullstack_v1",
                 },
             ),
-            patch("sdlc_harness.workflows.phase1.load_jira_issue_source", return_value=source),
+            patch("sdlc_harness.workflows.phase1.load_jira_issue_source") as load_source,
             contextlib.redirect_stdout(stdout),
         ):
             code = cli_main([
@@ -1087,9 +1061,9 @@ class PhaseOneTest(unittest.TestCase):
                 str(self.runtime_root),
             ])
         payload = json.loads(stdout.getvalue())
-        self.assertEqual(code, 0)
-        self.assertTrue(payload["ok"])
-        self.assertEqual(payload["source_ref"], "jira_issue:SDLC-1")
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["error_code"], "h_api_run_retired")
+        load_source.assert_not_called()
 
     def test_real_sync_writes_jira_and_confluence_targets(self) -> None:
         settings = load_settings(

@@ -22,14 +22,14 @@ from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore, emit_current
 from sdlc_harness.interfaces.cli import build_parser, command_from_args
-from sdlc_harness.llm.client import LlmCompletion
+from sdlc_harness.llm.types import LlmCompletion
 from sdlc_harness.llm.codex import CodexTurn
 from sdlc_harness.profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot
 from sdlc_harness.storage import RuntimeStore
 from sdlc_harness.workflows import acceptance_lane as lane
 from sdlc_harness.workflows import design_markdown_flow as design
-from sdlc_harness.workflows import phase2
-from sdlc_harness.workflows import phase3
+from sdlc_harness.workflows import hoc_design
+from sdlc_harness.workflows import hoc_plan
 from sdlc_harness.workflows import acceptance_runtime
 from sdlc_harness.workflows import acceptance_repair_check as repair_check
 from sdlc_harness.workflows import acceptance_stage as sa
@@ -92,6 +92,10 @@ def rig(tmp_path, monkeypatch):
     pins = {**lane.pin_lane(settings, store, RUN, approved), "target": 0}
     store.write_state({
         "run_id": RUN, "status": "design_investigating", "current_phase": "design_investigating",
+        "requirement_opencode_flow": "markdown_first_v3", **CURRENT_CONTRACT_PINS,
+        "profile_snapshot": build_profile_snapshot(
+            project_profile_id="typescript_fullstack_v1", target_remote="local-target", target_base_branch="main",
+        ).to_dict(),
         "approved_artifacts": approved, "acceptance_lane_config": pins, "acceptance_lane": lane.lane_state("queued"),
     })
     calls, constructors, timeouts = [], [], []
@@ -730,10 +734,10 @@ def test_design_approval_starts_the_lane_before_design_only_when_enabled(rig, mo
         return design.DesignMarkdownResult({"units": [], "design_decisions": [], "scenario_paths": []},
                                            "design.md", "design.mmd", {}, [], None)
 
-    monkeypatch.setattr(phase2, "spawn_lane", spawn)
-    monkeypatch.setattr(phase2, "run_markdown_design", design_run)
+    monkeypatch.setattr(hoc_design, "spawn_lane", spawn)
+    monkeypatch.setattr(hoc_design, "run_markdown_design", design_run)
     settings = replace(rig.settings, acceptance_lane=enabled, acceptance_codex_model="owner-approved-model")
-    result = phase2.PhaseTwoWorkflow(settings)._start_hoc_design(state=state, run_id=RUN)
+    result = hoc_design.HocDesignWorkflow(settings)._start_hoc_design(state=state, run_id=RUN)
     assert timeline == (["spawn", "design"] if enabled else ["design"])
     checkpoint = result["pending_checkpoint"]
     assert "approve_checkpoint" in result["allowed_next_actions"]
@@ -818,7 +822,7 @@ def test_approved_hoc_design_pins_baseline_and_starts_adapter_lane(rig, monkeypa
     ref = rig.store.relative(artifact)
     state["latest_artifacts"] = {"design_markdown": ref, "design_trace": ref}
     rig.store.write_state(state)
-    workflow = phase3.PhaseThreeWorkflow(rig.settings)
+    workflow = hoc_plan.HocPlanWorkflow(rig.settings)
     monkeypatch.setattr(workflow.workspace_manager, "create_for_run", lambda _: SimpleNamespace(head_sha="baseline-sha"))
     monkeypatch.setattr(workflow, "_run_hoc_plan", lambda *, run_id: rig.store.read_state(run_id))
     starts = []

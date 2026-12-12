@@ -31,6 +31,7 @@ from ..core.config import Settings, load_settings, repo_root
 from ..core.errors import HarnessError
 from ..operations import OperationManager, OperationStore
 from ..ops.frontend import read_dashboard_asset
+from ..profiles import require_run_command_allowed
 
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
@@ -427,7 +428,14 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
         for key in sorted(required | optional):
             if key not in arguments:
                 continue
-            value = _required_text(arguments, key)
+            if key in spec.get("string_maps", ()):
+                value = arguments[key]
+                if not isinstance(value, dict) or not all(
+                    isinstance(name, str) and name and isinstance(answer, str) for name, answer in value.items()
+                ):
+                    raise HarnessError("invalid_request", f"{key} must map non-empty string keys to string values.")
+            else:
+                value = _required_text(arguments, key)
             command_arguments[key] = value
             normalized_arguments[key] = value
         settings_overrides = {"SDLC_SYNC_MODE": sync_mode}
@@ -452,7 +460,14 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
             "sync_mode": sync_mode,
             "arguments": normalized_arguments,
         }
+
+        def validate_new() -> None:
+            store = self.server.read_service.store
+            if store.state_path(run_id).is_file():
+                require_run_command_allowed(store.read_state(run_id), command_name=command.name, run_id=run_id)
+
         return self.server.operation_manager.submit(
+            validate_new=validate_new,
             command=command,
             public_command=action,
             run_id=run_id,
@@ -737,6 +752,7 @@ def _http_status_for_error(error_code: str) -> int:
         "legacy_execution_profile_retired",
         "legacy_contract_retired",
         "legacy_developer_executor_retired",
+        "h_api_run_retired",
         "project_profile_required",
         "requirement_policy_challenge_not_ready",
         "requirement_assumption_stale",

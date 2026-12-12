@@ -27,7 +27,7 @@ import json
 from pathlib import Path
 from urllib.parse import quote
 
-from ..agents.developer import DeveloperExecutionError
+from ..agents.developer.execution import DeveloperExecutionError
 from ..agents.developer.browser_stage_contract import (
     assemble_ui_polish_contract,
     browser_component_files,

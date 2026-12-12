@@ -17,12 +17,12 @@ from unittest.mock import patch
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import event_scope
-from sdlc_harness.llm.client import LlmCompletion
+from sdlc_harness.llm.types import LlmCompletion
 from sdlc_harness.llm.phase_worker import pin_phase_worker
 from sdlc_harness.llm.step_review import LlmStepReviewRequired
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.workflows import design_markdown_flow as flow
-from sdlc_harness.workflows.phase2 import PhaseTwoWorkflow
+from sdlc_harness.workflows.hoc_design import HocDesignWorkflow
 from tests.test_codex_worker import phase_runner, phase_worktree
 from tests.test_design_trace_v1 import DESIGN, FILES, TRACE as BASE_TRACE
 
@@ -58,6 +58,10 @@ class FakeWorker:
     calls: list[tuple[str, str]] = []
     outside: list[str] = []
     lock = threading.Lock()
+    group_level = "blocking"
+    final_level = "blocking"
+    second_level = "blocking"
+    fix_status = "fixed"
 
     def __init__(self, settings, *, run_id: str, model: str):
         self.model = model
@@ -109,8 +113,12 @@ class FakeWorker:
         design = self.root / "docs/sdlc-local/design.md"
         out = self.root / output_ref
         answer = output_ref
+        flat = " ".join(task.split())  # prompts wrap lines; match phrases across the wrap
         if "# Design the change" in task:
             kind = "draft"
+            # N6: the old seed rule ("never undo what users have since done") drove seed rewrites UC4 never asked for.
+            assert "undo or remove what users have since done" not in flat
+            assert "must never delete or change records that users created" in flat
             design.write_text(UNFRAMED, encoding="utf-8")
             self.self_check(task, 1)  # r5 P9: the Designer sees the frame issues in its own turn.
         elif "checked the frame of your design" in task:
@@ -120,33 +128,44 @@ class FakeWorker:
         elif "resolves these findings: F-1" in task:
             kind = "revise-1"
             assert "not reviewed again" not in task
+            # N6: 38 of 38 findings were fixed, none rejected, and the design grew from 46 KB to 74 KB.
+            assert "The severity a finding states does not matter" not in flat
+            assert "the smallest change that resolves it" in flat and "only the assigned blocking findings" in flat
+            packet = self.read(task.split("The review of your design is at ")[1].split(". Revise")[0])
+            assert "F-1" in packet and "F-2" not in packet and "unneeded extra alert" not in packet
             design.write_text(REVISED, encoding="utf-8")
             out.write_text("- F-1 fixed U-2 takes a row lock\n", encoding="utf-8")
             assert "- F-1: no response line" in self.self_check(task, 1)
             out.write_text("- F-1: fixed - U-2 takes a row lock\n", encoding="utf-8")
             self.self_check(task, 0)
-        elif "resolves these findings: F-2" in task:
+        elif "resolves these findings: F-3" in task:
             kind = "revise-2"
             assert "not reviewed again" in task
             design.write_text(FINAL, encoding="utf-8")
-            out.write_text("- F-2: fixed - U-3 sorts by date\n", encoding="utf-8")
+            out.write_text("- F-3: fixed - U-3 sorts by date\n", encoding="utf-8")
         elif "This turn is group 1" in task:
             kind = "group"
+            # N6: 21 of 22 findings were blocking, including weaknesses Conduit had before the change.
+            assert "is not a finding unless a requirement asks to change it" in flat
+            assert "an unusual chain of events" in flat and "the smallest change to the design" in flat
             out.write_text(
                 "## Group 1 (SC-1, SC-2)\n| AC | Branches | Verdict | Evidence |\n| --- | --- | --- | --- |\n"
-                "| AC-1 (list) | U-4, U-3, U-2 | problem: G1-1 | x |\n| AC-2 | U-3 | ok | x |\n\nFindings:\n1. G1-1 race\n",
+                f"| AC-1 (list) | U-4, U-3, U-2 | problem: G1-1 | x |\n| AC-2 | U-3 | ok | x |\n\nFindings:\n1. G1-1 — {self.group_level} — race\n",
                 encoding="utf-8",
             )
         elif "This turn checks what no single scenario owns" in task:
             kind = "global"
             out.write_text(
                 "# Review — Global\n| UC | Units | Verdict | Evidence |\n| --- | --- | --- | --- |\n"
-                "| UC-2 | U-2 | ok | x |\n| UC-1 | U-1 | ok | x |\n\nFindings: none\n",
+                "| UC-2 | U-2 | ok | x |\n| UC-1 | U-1 | ok | x |\n\n"
+                "| Unit | Existing behavior | Change | Required by | Verdict |\n| --- | --- | --- | --- | --- |\n\n"
+                "| Check | Verdict | Evidence |\n| --- | --- | --- |\n| Migration | ok | U-1 |\n\nFindings: none\n",
                 encoding="utf-8",
             )
         elif "All groups and the global checks are in" in task:
             kind = "final-1"
-            out.write_text("### F-1 race on the list query (minor)\n", encoding="utf-8")
+            assert "You are the independent Design Reviewer" in flat and "lower it to `minor`" in flat
+            out.write_text(f"### F-1 — {self.final_level} — race on the list query\n### F-2 — minor — unneeded extra alert\n", encoding="utf-8")
         elif "Your earlier verdicts for the acceptance criteria" in task:
             kind = "regroup"
             assert "- AC-1: ledger cites U-2" in task and "AC-2" not in task.split("Criteria to check again")[1].split("Write")[0]
@@ -159,8 +178,9 @@ class FakeWorker:
                            encoding="utf-8")
         elif "The re-checks of this round are in" in task:
             kind = "final-2"
-            out.write_text("## Fix checks\n| Finding | Status | Evidence |\n| --- | --- | --- |\n| F-1 | fixed | lock |\n\n"
-                           "## Findings\n### F-2 list order unstated (minor)\n", encoding="utf-8")
+            assert "A rejection is accepted when" in flat
+            out.write_text(f"## Fix checks\n| Finding | Status | Evidence |\n| --- | --- | --- |\n| F-1 | {self.fix_status} | lock |\n\n"
+                           f"## Findings\n### F-3 — {self.second_level} — list order unstated\n", encoding="utf-8")
         elif "Convert the design to the trace JSON" in task:
             kind = "convert"
             out.write_text("{not json", encoding="utf-8")
@@ -219,16 +239,17 @@ class DesignFlowTests(unittest.TestCase):
                          ("reviewer-g1", "reviewer-g1", "reviewer-global", "reviewer-global"))
         self.assertEqual((roles["final-1"], roles["final-2"], roles["revise-2"]), ("reviewer-final", "reviewer-final", "designer"))
         self.assertEqual(len(pauses), len(kinds))
-        self.assertEqual(result.open_findings, ["F-2"])
+        self.assertEqual(result.open_findings, ["F-3"])
+        self.assertEqual([row["id"] for row in result.minor_findings], ["F-2"])
         self.assertEqual(result.unreviewed_revision["revision"], 2)
         self.assertFalse(result.unreviewed_revision["reviewed"])
         self.assertEqual([u["decision_refs"] for u in result.trace["units"]], [["D-1"], [], ["D-2"], []])
         self.assertIn("U3 --> U2", (self.store.repo_root / result.diagram_artifact).read_text(encoding="utf-8"))
         record = json.loads(self.store.artifact_path(RUN_ID, flow.FLOW_RECORD).read_text(encoding="utf-8"))
         self.assertEqual([item["kind"] for item in record["drafts"]], ["draft", "frame_fix"])
-        self.assertEqual(record["review"]["final"]["findings"], ["F-1"])
+        self.assertEqual(record["review"]["final"]["blocking"], ["F-1"])
         self.assertEqual(record["rereview"]["scope"]["groups"][0]["recheck_acs"], {"AC-1": "ledger cites U-2"})
-        self.assertEqual(record["rereview"]["remaining"], ["F-2"])
+        self.assertEqual(record["rereview"]["remaining"], ["F-3"])
         self.assertEqual(len(record["revisions"]), 2)
         self.assertEqual((self.store.repo_root / result.markdown_artifact).read_text(encoding="utf-8"), FINAL)
         # Resuming a finished flow calls nothing again.
@@ -241,6 +262,50 @@ class DesignFlowTests(unittest.TestCase):
         with self.assertRaises(HarnessError) as raised:
             self.run_flow({"enabled": False})
         self.assertEqual(raised.exception.error_code, "design_read_outside_worktree")
+
+    def test_only_minor_source_reports_skip_both_consolidation_and_revision(self) -> None:
+        with patch.object(FakeWorker, "group_level", "minor"):
+            result = self.run_flow({"enabled": False})
+        self.assertTrue(result.consolidation_skipped)
+        self.assertEqual([row["id"] for row in result.minor_findings], ["G1-1"])
+        self.assertTrue((self.store.repo_root / result.minor_findings[0]["artifact"]).is_file())
+        self.assertEqual(set(dict(FakeWorker.calls)), {"draft", "frame", "group", "global", "convert", "json-fix"})
+        before = len(FakeWorker.calls)
+        self.assertEqual(self.run_flow({"enabled": False}), result)
+        self.assertEqual(len(FakeWorker.calls), before)
+
+    def test_consolidation_downgrades_all_blockers(self) -> None:
+        with patch.object(FakeWorker, "final_level", "minor"):
+            result = self.run_flow({"enabled": False})
+        self.assertFalse(result.consolidation_skipped)
+        self.assertIn("final-1", dict(FakeWorker.calls))
+        self.assertNotIn("revise-1", dict(FakeWorker.calls))
+        self.assertEqual([row["id"] for row in result.minor_findings], ["F-1", "F-2"])
+
+    def test_confirmed_fix_and_new_minor_reach_checkpoint_without_revision_two(self) -> None:
+        with patch.object(FakeWorker, "second_level", "minor"):
+            result = self.run_flow({"enabled": False})
+        self.assertEqual([row["id"] for row in result.minor_findings], ["F-2", "F-3"])
+        self.assertEqual(result.open_findings, [])
+        self.assertIsNone(result.unreviewed_revision)
+        self.assertNotIn("revise-2", dict(FakeWorker.calls))
+        record = json.loads(self.store.artifact_path(RUN_ID, flow.FLOW_RECORD).read_bytes())
+        self.assertEqual(record["rereview"]["final"]["fix_checks"], {"F-1": "fixed"})
+
+    def test_invalid_severity_cannot_count_as_no_blockers(self) -> None:
+        check = flow.dt.classification_issues
+        self.assertTrue(check("Findings:\n1. G1-1 race", r"G1-\d+"))
+        self.assertTrue(check("| AC-1 | U-1 | problem | U-3 |\nFindings: none", r"G1-\d+"))
+        self.assertTrue(check("| AC-1 | U-1 | problem: G1-2 | U-3 |\n1. G1-1 — minor — detail", r"G1-\d+"))
+        self.assertTrue(check("### F-1 — blocking — one\n### F-1 — minor — two", r"F-\d+"))
+        self.assertTrue(check("## Global\nFindings: none", r"GL-\d+"))
+
+    def test_remaining_issue_downgraded_on_recheck_is_only_an_observation(self) -> None:
+        with patch.object(FakeWorker, "second_level", "minor"), patch.object(FakeWorker, "fix_status", "downgraded to minor"):
+            result = self.run_flow({"enabled": False})
+        self.assertEqual({row["id"] for row in result.minor_findings}, {"F-1", "F-2", "F-3"})
+        self.assertEqual(result.open_findings, [])
+        self.assertNotIn("revise-2", dict(FakeWorker.calls))
 
     def test_pinned_codex_design_runs_independent_reviewers_in_parallel(self) -> None:
         settings = load_settings(root=self.store.repo_root, runtime_root=self.store.runtime_root)
@@ -275,8 +340,10 @@ class DesignFlowTests(unittest.TestCase):
         with phase_worktree(FakeWorker.root), phase_runner(script) as calls, event_scope(
             runtime_root=self.store.runtime_root, command="approve-checkpoint", run_id=RUN_ID,
         ) as events:
-            response = PhaseTwoWorkflow(settings)._start_hoc_design(state=state, run_id=RUN_ID)
+            response = HocDesignWorkflow(settings)._start_hoc_design(state=state, run_id=RUN_ID)
         self.assertEqual(response["status"], "waiting_design_approval", response.get("last_error"))
+        self.assertEqual(response["pending_checkpoint"]["open_findings"], ["F-3"])
+        self.assertEqual([row["id"] for row in response["pending_checkpoint"]["minor_findings"]], ["F-2"])
         self.assertEqual(len(calls), 12)
         for role, model, effort, _ in calls:
             self.assertEqual((model, effort), ("pinned-designer", "max") if role == "designer" else

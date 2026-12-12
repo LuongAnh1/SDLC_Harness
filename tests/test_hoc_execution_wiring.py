@@ -78,6 +78,7 @@ def run(workspace, monkeypatch):
     checkpoint = {"checkpoint_id": "checkpoint-plan", "type": "implementation_plan_review", "artifact_path": refs["plan_graph"]}
     store.write_state({
         "run_id": RUN, "source_ref": record.source_ref, "status": PLAN, "current_phase": "implementation_planning",
+        "requirement_opencode_flow": "markdown_first_v3",
         "plan_opencode_flow": "plan_graph_v1", "latest_artifacts": refs,
         "approved_artifacts": {key: ref for key, ref in refs.items() if not key.startswith("plan_")},
         "pending_checkpoint": checkpoint, **CURRENT_CONTRACT_PINS,

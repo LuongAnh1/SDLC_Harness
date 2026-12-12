@@ -647,7 +647,8 @@ def test_qa_group_session_gives_each_copy_its_own_read_only_role(tmp_path, monke
         yield copies
 
     def command(argv, **kwargs):
-        calls.append((argv[-3], kwargs["env"]["DATABASE_URL"].rsplit("/", 1)[1]))
+        assert argv[-1] == "read"  # QA copies never get the seed tool's write grants
+        calls.append((argv[3], kwargs["env"]["DATABASE_URL"].rsplit("/", 1)[1]))
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(copies_module, "app_copies", app_copies)
@@ -1068,7 +1069,8 @@ def test_qa_session_stages_readonly_fixture_and_drops_role(tmp_path, monkeypatch
                "PLAYWRIGHT_BROWSERS_PATH": "fixture"}
 
     def command(argv, **kwargs):
-        calls.append(argv[-3])
+        calls.append(argv[3])
+        assert argv[-1] == "read"  # the QA session's role stays read-only
         assert "GRANT SELECT ON ALL TABLES" in argv[2] and "DROP OWNED BY" in argv[2]
         assert kwargs["env"]["DATABASE_URL"].startswith("postgresql://admin:secret")
         return SimpleNamespace(returncode=0)

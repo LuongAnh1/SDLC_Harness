@@ -11,7 +11,7 @@ import tempfile
 
 import pytest
 
-from sdlc_harness.agents.validator import CodeTraceValidator
+from sdlc_harness.agents.validator.code_trace import CodeTraceValidator
 from sdlc_harness.profiles.signature import implementation_signature_contract_digest
 from sdlc_harness.agents.validator.typescript_ast import (
     TYPESCRIPT_AST_EVIDENCE_VERSION,

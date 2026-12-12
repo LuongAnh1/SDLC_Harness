@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from sdlc_harness.agents.designer import (
+from sdlc_harness.agents.designer.graph import (
     DELTA_VERSION,
     RUNTIME_BINDING_VERSION,
     SURFACE_CONTRACT_VERSION,

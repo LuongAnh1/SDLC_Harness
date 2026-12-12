@@ -31,7 +31,7 @@ from sdlc_harness.sources.fixtures import load_use_case
 from sdlc_harness.workflows.phase1 import PhaseOneWorkflow
 from sdlc_harness.agents.requirements.trace_v1 import use_case_segments
 from sdlc_harness.workflows.approval import CheckpointApprovalWorkflow
-from sdlc_harness.workflows.phase2 import PhaseTwoWorkflow
+from sdlc_harness.workflows.hoc_design import HocDesignWorkflow
 from sdlc_harness.profiles import build_profile_snapshot, get_language_profile, get_project_profile
 from sdlc_harness.repo_context import CodeGraphContextProvider
 from sdlc_harness.storage.runtime import RuntimeStore
@@ -607,7 +607,7 @@ class WorkspaceGitTests(unittest.TestCase):
         self.assertEqual((stored["decisions"][1]["question_id"], stored["decisions"][1]["source"]), ("Q-2", "agent_decided"))
         self.assertEqual(stored["markdown_artifact"], artifacts["requirement_markdown_draft"])
         # Approving the Markdown requirement freezes it and starts the Markdown design (its flow is tested on its own).
-        with patch.object(PhaseTwoWorkflow, "_run_hoc_design", return_value={"status": "design_investigating"}) as design:
+        with patch.object(HocDesignWorkflow, "_run_hoc_design", return_value={"status": "design_investigating"}) as design:
             CheckpointApprovalWorkflow(continued).approve_checkpoint(run_id=run_id)
         design.assert_called_once_with(run_id=run_id)
         started = self.store.read_state(run_id)

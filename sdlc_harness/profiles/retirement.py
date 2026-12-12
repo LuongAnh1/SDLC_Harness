@@ -43,7 +43,7 @@ def require_project_profile_for_start(*, project_profile_id: str | None) -> None
     )
 
 
-def require_run_command_allowed(
+def require_active_run_contracts(
     state: dict[str, object],
     *,
     command_name: str,
@@ -87,9 +87,28 @@ def require_run_command_allowed(
     )
 
 
+def _h_api_retirement_message(run_id: str) -> str:
+    return (
+        f"Run {run_id} belongs to the retired H-API path; "
+        "only read, existing-artifact sync, and workspace cleanup remain available."
+    )
+
+
+def require_run_command_allowed(state: dict[str, object], *, command_name: str, run_id: str) -> None:
+    require_active_run_contracts(state, command_name=command_name, run_id=run_id)
+    if not state.get("requirement_opencode_flow") and command_name not in LEGACY_RETIRED_ALLOWED_COMMANDS:
+        raise HarnessError(
+            "h_api_run_retired",
+            _h_api_retirement_message(run_id),
+            run_id=run_id,
+        )
+
+
 def public_allowed_actions(
     state: Mapping[str, object],
     actions: object,
+    *,
+    persisted: bool = True,
 ) -> list[str]:
     """Ẩn action đã retire khỏi projection nhưng không sửa persisted state."""
 
@@ -99,6 +118,7 @@ def public_allowed_actions(
         not _is_legacy_projection(state)
         and not retired_contract_pins(state)
         and not _has_retired_developer_executor(state)
+        and (not persisted or state.get("requirement_opencode_flow"))
     ):
         if str(state.get("status") or "") == "design_paused" and "restart_design" not in normalized:
             insert_at = normalized.index("continue_run") + 1 if "continue_run" in normalized else 0
@@ -114,6 +134,8 @@ def public_allowed_actions(
 def public_run_summary(
     state: Mapping[str, object],
     summary: object | None = None,
+    *,
+    persisted: bool = True,
 ) -> object:
     """Không để status legacy tiếp tục mời gọi action đã bị retire."""
 
@@ -122,6 +144,8 @@ def public_run_summary(
         and not retired_contract_pins(state)
         and not _has_retired_developer_executor(state)
     ):
+        if persisted and not state.get("requirement_opencode_flow"):
+            return _h_api_retirement_message(str(state.get("run_id") or ""))
         return state.get("summary_for_user") if summary is None else summary
     run_id = str(state.get("run_id") or "run này")
     if not _is_legacy_projection(state) and retired_contract_pins(state):

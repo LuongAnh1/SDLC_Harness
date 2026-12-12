@@ -9,17 +9,19 @@ from pathlib import Path
 
 import pytest
 
-from sdlc_harness.agents.requirements import (
+from sdlc_harness.agents.requirements.clarification_policy_v1 import (
     AGENT_DEFAULT,
-    AGENT_DEFAULT_ORIGIN,
     CLARIFICATION_DISPOSITION_FIELD,
     REASONABLE_DEFAULT_POLICY_VERSION,
-    RequirementModelV2,
-    build_agent_reasonable_default_report,
     build_clarification_policy_shadow,
-    challenge_agent_assumption,
-    normalize_and_validate_requirement_model_v2,
 )
+from sdlc_harness.agents.requirements.reasonable_defaults_v1 import (
+    AGENT_DEFAULT_ORIGIN,
+    build_agent_reasonable_default_report,
+)
+from sdlc_harness.agents.requirements.model_v2 import RequirementModelV2
+from sdlc_harness.agents.requirements.assumption_challenge_v1 import challenge_agent_assumption
+from sdlc_harness.agents.requirements.validator_v2 import normalize_and_validate_requirement_model_v2
 from sdlc_harness.core.errors import HarnessError
 
 

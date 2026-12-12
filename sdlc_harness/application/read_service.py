@@ -301,17 +301,21 @@ class ApplicationReadService:
         run_id = str(projected.get("run_id") or "")
         try:
             state = self.store.read_state(run_id)
+            persisted = True
         except HarnessError:
             state = projected
+            persisted = False
         if "allowed_next_actions" in projected:
             projected["allowed_next_actions"] = public_allowed_actions(
                 state,
                 projected["allowed_next_actions"],
+                persisted=persisted,
             )
         if "summary_for_user" in projected:
             projected["summary_for_user"] = public_run_summary(
                 state,
                 projected["summary_for_user"],
+                persisted=persisted,
             )
         projected["latest_artifacts"] = self._artifact_metadata(
             run_id=run_id,

@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .client import strip_code_fence
+from .types import strip_code_fence
 
 
 _THINKING_END_MARKERS = ("</think>", "<｜end▁of▁thinking｜>")

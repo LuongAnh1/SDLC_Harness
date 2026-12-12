@@ -8,8 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from sdlc_harness.agents.requirements import normalize_and_validate_requirement_model_v2
-from sdlc_harness.agents.validator import TraceabilityResult, build_requirement_graph_v2
+from sdlc_harness.agents.requirements.validator_v2 import normalize_and_validate_requirement_model_v2
+from sdlc_harness.agents.validator.traceability import TraceabilityResult, build_requirement_graph_v2
 from sdlc_harness.artifacts import (
     CanonicalRequirementInput,
     read_approved_requirement_input,

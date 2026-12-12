@@ -5,16 +5,20 @@ from __future__ import annotations
 from pathlib import Path
 import re
 
-from ..agents.developer import (
+from ..agents.developer.execution import (
     DeveloperExecutionError,
     DeveloperExecutionResult,
+)
+from ..agents.developer.work_packet import (
     build_developer_work_packet,
-    canonicalize_work_unit_dependencies,
-    component_plan_projections,
-    merge_work_unit_updates,
     refresh_developer_execution_context,
     refresh_developer_work_packet,
     upgrade_developer_dependency_scope,
+)
+from ..agents.developer.component_plan import (
+    canonicalize_work_unit_dependencies,
+    component_plan_projections,
+    merge_work_unit_updates,
 )
 from ..agents.developer.execution import developer_session_name
 from ..agents.developer.runtime_config import (

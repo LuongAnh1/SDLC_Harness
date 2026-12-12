@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from sdlc_harness.agents.validator import CodeTraceValidator
+from sdlc_harness.agents.validator.code_trace import CodeTraceValidator
 from sdlc_harness.agents.validator.code_contract import (
     deterministic_typescript_contract_findings,
 )

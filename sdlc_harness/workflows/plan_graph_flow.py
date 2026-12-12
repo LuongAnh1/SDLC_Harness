@@ -22,7 +22,7 @@ from ..agents.developer import plan_graph_v1 as pg
 from ..agents.developer import plan_planner_v1 as pp
 from ..core.config import Settings
 from ..core.errors import HarnessError
-from ..llm.client import LlmCompletion
+from ..llm.types import LlmCompletion
 from ..llm.opencode import OpenCodeWorker
 from ..llm.phase_worker import phase_worker
 from ..llm.step_review import ReviewableLlmClient

@@ -10,16 +10,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from sdlc_harness.agents.requirements import (
-    RequirementCoverageReviewer,
-    RequirementModelV2,
+from sdlc_harness.agents.requirements.coverage_v1 import RequirementCoverageReviewer
+from sdlc_harness.agents.requirements.model_v2 import RequirementModelV2
+from sdlc_harness.agents.requirements.clarification_session_v1 import (
     close_clarification_session,
-    normalize_and_validate_requirement_model_v2,
     record_session_answer,
-    resolve_clarification_answer,
-    select_current_requirement_question,
     session_pending_ids,
     start_clarification_session,
+)
+from sdlc_harness.agents.requirements.validator_v2 import normalize_and_validate_requirement_model_v2
+from sdlc_harness.agents.requirements.clarification_v2 import (
+    resolve_clarification_answer,
+    select_current_requirement_question,
 )
 from sdlc_harness.agents.requirements.coverage_v1 import (
     _adopt_candidates,
@@ -169,7 +171,7 @@ def test_non_fake_reviewer_executes_semantic_contract_path() -> None:
 
 
 def test_interpretation_findings_are_checked_and_needs_fix_ones_are_selected() -> None:
-    from sdlc_harness.agents.requirements import needs_fix_interpretations
+    from sdlc_harness.agents.requirements.coverage_v1 import needs_fix_interpretations
 
     source_text = (ROOT / "fixtures/etour/UC2.txt").read_text(encoding="utf-8")
     model = normalize_and_validate_requirement_model_v2(

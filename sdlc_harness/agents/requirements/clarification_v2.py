@@ -16,6 +16,7 @@ from ...core.errors import HarnessError
 from ...llm.client import LlmClient, LlmCompletion
 from ...llm.json_utils import parse_first_json_object
 from ...storage.runtime import utc_now_iso
+from . import answers
 from .model_v2 import RequirementModelV2
 from .validator_v2 import RequirementModelV2ValidationReport, normalize_and_validate_requirement_model_v2
 
@@ -165,21 +166,8 @@ def select_current_requirement_question(
     )
 
 
-def resolve_clarification_answer(question: dict[str, object], answer: str) -> str:
-    """Đổi lựa chọn A/B/... thành nội dung đáp án trước khi đưa vào update loop."""
 
-    normalized = answer.strip()
-    options = question.get("options")
-    if not isinstance(options, list) or not options:
-        return normalized
-    key = normalized.rstrip(".)").strip().upper()
-    for option in options:
-        if not isinstance(option, dict) or str(option.get("key") or "").upper() != key:
-            continue
-        value = str(option.get("answer") or option.get("label") or "").strip()
-        if value:
-            return value
-    return normalized
+resolve_clarification_answer = answers.resolve_clarification_answer
 
 
 def normalize_clarification_answer(answer: str) -> str:

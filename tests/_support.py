@@ -288,8 +288,8 @@ class RuntimeDirectoryTemplate:
         """Recompute immutable graph digests after test fixture run/path substitution."""
 
         from sdlc_harness.agents.designer.graph import graph_digest
-        from sdlc_harness.agents.requirements import RequirementModelV2
-        from sdlc_harness.agents.validator import build_vertical_trace_graph, validate_vertical_trace_coverage
+        from sdlc_harness.agents.requirements.model_v2 import RequirementModelV2
+        from sdlc_harness.agents.validator.vertical_trace import build_vertical_trace_graph, validate_vertical_trace_coverage
 
         for state_path in destination.glob("runs/*/state.json"):
             state = json.loads(state_path.read_text(encoding="utf-8"))

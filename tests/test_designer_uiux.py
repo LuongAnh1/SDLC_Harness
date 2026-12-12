@@ -12,10 +12,8 @@ from sdlc_harness.agents.designer.uiux import (
     UiUxGuidanceProvider,
     guidance_evidence_ref,
 )
-from sdlc_harness.agents.designer import (
-    GRAPH_VERSION,
-    DesignerToolLoopExecutor,
-)
+from sdlc_harness.agents.designer.graph import GRAPH_VERSION
+from sdlc_harness.agents.designer.execution import DesignerToolLoopExecutor
 from sdlc_harness.agents.designer.projections import render_design_projections
 from sdlc_harness.agents.designer.tools import DesignerToolRegistry
 from sdlc_harness.core.config import load_settings

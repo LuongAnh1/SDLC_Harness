@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from ..core.errors import HarnessError
 from .model import ProjectProfile
+from .snapshot import read_profile_snapshot
 from .planning import PlanningPathPolicy
 from .signature import implementation_signature_contract_issues
 from ..core.coerce import dict_items as _dict_items, string_items as _string_items
@@ -408,6 +409,23 @@ def browser_stage_facts(project_profile_id: str, *, run_id: str | None = None) -
             run_id=run_id,
         )
     return facts
+
+
+def verification_policy_for_state(
+    state: dict[str, object],
+    *,
+    run_id: str,
+) -> VerificationStagePolicy:
+    """Resolve executable stage identity chỉ từ run snapshot bất biến."""
+
+    snapshot = read_profile_snapshot(state, run_id=run_id)
+    if snapshot is None:
+        raise HarnessError(
+            "legacy_execution_profile_retired",
+            "Phase 4 verification requires an immutable project profile snapshot.",
+            run_id=run_id,
+        )
+    return verification_stage_policy_from_snapshot(snapshot, run_id=run_id)
 
 
 def verification_stage_policy_from_snapshot(

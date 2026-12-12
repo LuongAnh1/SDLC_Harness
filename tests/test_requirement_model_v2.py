@@ -7,9 +7,9 @@ import json
 from pathlib import Path
 import unittest
 
-from sdlc_harness.agents.requirements import (
-    RequirementModelV2,
-    normalize_and_validate_requirement_model_v2,
+from sdlc_harness.agents.requirements.model_v2 import RequirementModelV2
+from sdlc_harness.agents.requirements.validator_v2 import normalize_and_validate_requirement_model_v2
+from sdlc_harness.agents.requirements.renderer_v2 import (
     render_formal_use_case_v2,
     render_requirement_packet_v2,
 )

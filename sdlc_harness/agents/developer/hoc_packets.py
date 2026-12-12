@@ -22,6 +22,26 @@ _FORBIDDEN_RULE = (  # G15, enforced by the Codex transport
     "as it starts and hands the turn back to you with the reason; a third time in one turn stops the run."
 )
 
+SEED_TEST_INSTRUCTIONS = """
+
+## Checking a seed scenario
+
+Write a portable Playwright spec under tests/e2e with the suffix .seed.spec.ts.
+Run the file from the worktree root with: python docs/sdlc-local/run_finding.py tests/e2e/<name>.seed.spec.ts
+The launcher prepares a fresh seeded database and API, waits for Playwright and returns its results.
+In the spec, use SEED_CASE_API_URL and SEED_CASE_DATABASE_URL as a pair when provided. For plain repository
+Playwright/CI, use the repository's normal test API origin and DATABASE_URL. Reject a partially supplied pair.
+Use that API for setup, mutations and assertions. Await the repository's own seed command against that exact
+database between the mutation and the readback. For this repository, the launcher and npm test scripts provide
+npm_execpath: invoke Node with [process.env.npm_execpath, "run", "db:seed"] from the repository root and set
+DATABASE_URL in the child's environment to the chosen URL. Wait for success before asserting the readback.
+Allow time for this step in the test timeout.
+Keep Harness modules and control tokens out of the spec. Playwright discovery must work before opening a DB
+or requiring credentials. In the plain repository run, keep reruns and mutations isolated from fixtures used
+by other tests, including parallel execution and failures. Preserve the seed assertion in that run.
+Use the file launcher for seed scenarios; ordinary Playwright checks use the normal command in this packet.
+"""
+
 
 @dataclass(frozen=True)
 class TurnEnd:
@@ -316,7 +336,7 @@ def reviewer_scope_packet(
     reasons: Mapping[str, str],
     diff: str,
     test_first_evidence: Mapping[str, Mapping[str, str]] | None = None,
-    repair_requests: Sequence[Mapping[str, str]] = (),
+    repair_requests: Sequence[Mapping[str, object]] = (),
 ) -> str:
     """Render a read-only review request for scope extensions and locked test edits."""
 
@@ -340,9 +360,13 @@ def reviewer_scope_packet(
         cells = (path, file.kind, ", ".join(file.tasks) or "none", reasons[path])
         lines.append("| " + " | ".join(cell.replace("|", r"\|").replace("\n", "<br>") for cell in cells) + " |")
     if repair_requests:
-        lines += ["", "## S4 product repair", *_request_lines(repair_requests),
-                  "Review this diff for the routed failure and its impact on the owning tasks. "
-                  "Acceptance permits this edit for this turn only."]
+        lines += ["", "## Routed product repair", *_request_lines(repair_requests),
+                  "Decide for each file whether this edit is necessary for the assigned repair and stays within "
+                  "the work it requires. Acceptance permits this edit for this turn only; scope approval does not resolve the finding.",
+                  "Accept a necessary, scoped edit even if the finding still has an uncovered case. "
+                  "Reject unrelated changes, work belonging to another task beyond this repair, or a regression "
+                  "introduced by the diff. For a regression, identify the behavior that worked before this diff, "
+                  "the changed code, and the impact on an owning or consuming task."]
         lines.extend(f"- {path} is assigned to {', '.join(file.agents)}."
                      for path, file in outside.items() if file.agents)
     if evidence:
@@ -604,26 +628,34 @@ def _finding_line(item: Mapping[str, object]) -> str:
             f"{item['problem']} · {item['evidence']}")
 
 
-def finding_tests_packet(findings, *, correction, locked, unit_dirs=()):
+def finding_tests_packet(findings, *, correction, locked, unit_dirs=(), final_revision=False):
     lines = [
         "", "## Write finding tests", "",
         "Write a test for each finding that asserts the behavior the approved Requirement or Design requires.",
         "This commit may contain only browser specs under the e2e roots or unit test files.",
         "A reproduced test locks its relative imports through the run. Use a package import for product code "
         "the fix needs to edit.",
-        "For a product defect, the named test must fail on current H for the reported reason. Report a raw "
-        "repo-relative spec path or path:line and level api or ui.",
+        ("Follow the review decision for each final revision. Report the actual outcome even if the corrected "
+         "case already passes on H." if final_revision else
+         "For a product defect, the named test must fail on current H for the reported reason."),
+        "Report a raw repo-relative spec path or path:line and level api or ui.",
         "For a finding about missing coverage, keep and name the new test even when it passes on current H. "
         "Add a `## Coverage additions` section with `| F-n | Evidence |` rows explaining the missing case the "
-        "test now proves. The Harness runs it and reviewer-final checks the test diff and result.",
+        "test now proves. " + ("This is the final revision. The Harness checks it mechanically and records that "
+                               "the changed evidence has not been reviewed again." if final_revision else
+                               "The Harness runs it and reviewer-final checks the test diff and result."),
         "For path:line, use the line where the test( call starts. Do not use an assertion or failure-report line. "
-        "Omit :line to select every test in the file.",
+        "Omit :line to select every test in the file only if all its cases belong to this finding. "
+        "In a shared spec, name each case by path:line. For several cases use one row and separate the "
+        "selectors with semicolons, e.g. tests/e2e/list.spec.ts:12; tests/e2e/list.spec.ts:24. "
+        "A selected case belongs to exactly one finding.",
         "If the finding cannot be tested, leave Test and Level blank and explain in Untestable reason.",
         "For a test, leave Untestable reason blank. Use the normal Out of scope section for proposed scope extensions.",
     ]
     if unit_dirs:
         lines += [
             "For a unit row, create a new unit test file containing only that finding's test(s).",
+            *(["You may also revise the unit test file created for this finding in the first repair."] if final_revision else []),
             "Report the file with level unit and no :line. The same product defect and coverage rules apply.",
             "Unit test directories: " + ", ".join(sorted(unit_dirs)),
         ]
@@ -634,20 +666,48 @@ def finding_tests_packet(findings, *, correction, locked, unit_dirs=()):
     for item in findings:
         lines.append(_finding_line(item))
         if correction:
-            message = item.get("coverage_feedback") or (
+            message = item.get("coverage_feedback") or item.get("retry_evidence") or (
                 "Your test passes on current H; reproduce the defect or show that this finding is missing coverage."
                 if item["status"] == "passed" else "Your selector matched no test; correct the selector or spec."
             )
-            lines.append(f"  - {item['test']} · {message}")
+            lines.append(f"  - {item.get('test') or 'No selected test'} · {message}")
+            if item.get("dispute_decision") or item.get("coverage_evidence"):
+                targets = item.get("review_tests", [finding_case_name(case) for case in finding_selectors(item)])
+                lines.append("  - Authorized case edits: " + "; ".join(targets) + ". Preserve all other existing cases "
+                             "and their order. Prefer a separate spec for additional cases. If the shared source also "
+                             "needs edits, identify each change (e.g. a shared import or an added case) and its "
+                             "finding in the file's Out of scope reason for scope review. Report current line numbers "
+                             "after edits. Declare all retained cases.")
+            if item.get("dispute_decision") == "invalid_finding":
+                lines.append("  - This finding is closed. Remove or correct only its unsupported checks. If all were "
+                             "removed, leave Test and Level blank and explain the removal under Untestable reason.")
+            if item.get("dispute_decision") == "repair_test":
+                lines.append("  - Submit the corrected test even if it passes on current H. The Harness runs it before routing product work.")
     lines += [
         "", "Return exactly one row per listed finding, then DONE after any other required sections.",
-        *(["A correction must name a test for each listed finding."] if correction else []),
+        *(["Name a test for each corrected finding. If it was previously untestable and remains so, explain why."]
+          if final_revision else ["A correction must name a test for each listed finding."] if correction else []),
         "## Finding tests", "| F-n | Test | Level | Untestable reason |", "| --- | --- | --- | --- |", "",
     ]
     return "\n".join(lines)
 
 
-def parse_finding_tests(answer, ids, scope, roots, *, new_unit_paths=(), changed_paths=(), correction=False):
+def finding_selectors(row):
+    if row.get("selectors"):
+        return row["selectors"]
+    return [{key: row[key] for key in ("path", "line", "level")}] if row.get("path") else []
+
+
+def finding_paths(row):
+    return list(dict.fromkeys(case["path"] for case in finding_selectors(row)))
+
+
+def finding_case_name(case):
+    return f"{case['path']}:{case['line']}" if case.get("line") else case["path"]
+
+
+def parse_finding_tests(answer, ids, scope, roots, *, new_unit_paths=(), changed_paths=(), correction=False,
+                        allow_untestable=(), previous_unit_owners=None, previous_selections=()):
     rows = _unique_rows(_optional_turn_table(
         answer, "## Finding tests", ("F-n", "Test", "Level", "Untestable reason"), allow_empty_cells=True,
     ), "F-n")
@@ -657,23 +717,41 @@ def parse_finding_tests(answer, ids, scope, roots, *, new_unit_paths=(), changed
     if coverage.keys() - rows.keys():
         raise ValueError("## Coverage additions cites a finding outside this turn")
     selections = []
-    unit_paths = set()
+    claimed = {}
+    for previous in previous_selections:
+        if previous["finding_id"] not in rows:
+            for case in finding_selectors(previous):
+                claimed.setdefault(case["path"], {})[case["line"]] = previous["finding_id"]
     for finding_id, (test, level, reason) in rows.items():
-        path, _, line = test.partition(":")
+        cases = []
         if test and level == "unit":
-            if reason or test != path or not _is_repo_path(path) or path not in new_unit_paths or path in unit_paths:
+            path = test
+            if reason or not _is_repo_path(path) or path not in new_unit_paths:
                 raise ValueError(f"Expected a new unit test file for {finding_id}, without a line selector: {test!r}")
-            unit_paths.add(path)
+            if (previous_unit_owners or {}).get(path, finding_id) != finding_id:
+                raise ValueError(f"The unit test file for another finding cannot be reused for {finding_id}")
+            cases.append({"path": path, "line": None, "level": level})
         elif test:
-            if (reason or level not in {"api", "ui"} or not _is_repo_path(path) or path not in scope
-                    or not is_e2e_spec(path, roots) or (":" in test and not re.fullmatch(r"[1-9][0-9]*", line))):
-                raise ValueError(f"Invalid browser test for {finding_id}: {test!r}")
-        elif not reason or level or correction:
+            for selector in test.split(";"):
+                path, sep, line = selector.strip().partition(":")
+                if (reason or level not in {"api", "ui"} or not _is_repo_path(path) or path not in scope
+                        or not is_e2e_spec(path, roots) or (sep and not re.fullmatch(r"[1-9][0-9]*", line))):
+                    raise ValueError(f"Invalid browser test for {finding_id}: {selector!r}")
+                cases.append({"path": path, "line": int(line) if sep else None, "level": level})
+        elif not reason or level or (correction and finding_id not in allow_untestable):
             raise ValueError(f"Expected a test or an untestable reason for {finding_id}")
-        if finding_id in coverage and (not test or path not in changed_paths):
+        for case in cases:
+            owners = claimed.setdefault(case["path"], {})
+            line = case["line"]
+            overlap = next((owner for other, owner in owners.items() if other == line or None in (line, other)), None)
+            if overlap:
+                raise ValueError(f"Overlapping test selections for {overlap} and {finding_id} in {case['path']}")
+            owners[line] = finding_id
+        if finding_id in coverage and (not cases or any(case["path"] not in changed_paths for case in cases)):
             raise ValueError(f"Coverage addition for {finding_id} must name a test file changed in this turn")
-        selections.append({"finding_id": finding_id, "test": test or None, "path": path or None,
-                           "line": int(line) if line else None, "level": level or None, "untestable_reason": reason or None,
+        selections.append({"finding_id": finding_id, "test": test or None, "untestable_reason": reason or None,
+                           **(cases[0] if cases else {"path": None, "line": None, "level": None}),
+                           **({"selectors": cases} if len(cases) > 1 else {}),
                            **({"coverage_evidence": coverage[finding_id][0]} if finding_id in coverage else {})})
     return selections
 
@@ -708,12 +786,13 @@ def reviewer_base_recheck_packet(findings, *, before: str, head: str, diff_ref: 
     ])
 
 
-def finding_recheck_packet(findings, fixes, *, rejections, coverage):
+def finding_recheck_packet(findings, fixes, *, rejections, coverage, dispute_context=None):
     lines = [
         "# reviewer-final recheck", "", "Read-only review. Do not change any file.",
         "Read the approved Requirement and Design in `docs/sdlc-local/` and the evidence listed for each finding.",
-        "Check every repair, rejection and coverage addition below. Return ok only when all evidence for that "
-        "finding supports resolving it. For not_ok, identify whose evidence is inadequate and what is missing.",
+        ("Evaluate the approved behavior, test setup, latest Harness results and each owner's evidence."
+         if dispute_context else "Check every repair, rejection and coverage addition below. Return ok only when "
+         "all evidence supports resolving it. For not_ok, identify whose evidence is inadequate and what is missing."),
     ]
     for item in findings:
         finding_id = item["finding_id"]
@@ -739,7 +818,53 @@ def finding_recheck_packet(findings, fixes, *, rejections, coverage):
                 "  - Confirm the finding was about missing or weak test coverage and the new assertions exercise "
                 "the exact missing scenario. A passing run alone is insufficient.",
             ]
-    return "\n".join([*lines, *_RECHECK_TABLE])
+    if not dispute_context:
+        return "\n".join([*lines, *_RECHECK_TABLE])
+    lines += ["", "## Decision for each finding",
+              "For a disputed finding choose repair_test if the case is wrong or insufficient. Name the exact "
+              "selectors to correct in Tests, or new for missing coverage. Integration will update and rerun the test.",
+              "Choose repair_product if the finding and test are valid and product work remains. Name only the "
+              "responsible listed Units and explain each required repair. A red result alone does not establish this.",
+              "Choose invalid_finding only when the finding itself contradicts or exceeds the approved contract. "
+              "Cite the contract and list the finding's test selectors to clean up. The finding closes immediately.",
+              "Only for a mixed response, choose resolved when a submitted repair already addresses the finding "
+              "and the evidence supports closure. "
+              "An outstanding failed test or incomplete coverage cannot be resolved.",
+              "For an undisputed row use ok or not_ok as before. Use '-' for unused fields. Separate units "
+              "with commas and test selectors with semicolons. Give concrete evidence and actionable feedback."]
+    for key, row in dispute_context.items():
+        lines.append(f"- {key}: {'disputed' if row['disputed'] else 'undisputed'}; units {', '.join(row['units'])}; "
+                     f"cases {'; '.join(row['tests']) or 'none'}; latest Harness observation {row['status']}.")
+        if row.get("log_ref"):
+            lines.append(f"  - Latest recorded result: {row['log_ref']}")
+    return "\n".join([*lines, "", "| F-n | Decision | Units | Tests | Evidence |", "| --- | --- | --- | --- | --- |"])
+
+
+def parse_dispute_review(answer, context):
+    rows = _path_table(_answer_lines(answer), ("F-n", "Decision", "Units", "Tests", "Evidence"))
+    if rows.keys() != context.keys():
+        raise ValueError("List each assigned finding exactly once")
+    result = {}
+    for key, (decision, unit_cell, test_cell, evidence) in rows.items():
+        row = context[key]
+        units = [] if unit_cell == "-" else [u.strip() for u in unit_cell.split(",")]
+        tests = [] if test_cell == "-" else [t.strip() for t in test_cell.split(";")]
+        allowed = {"resolved", "repair_test", "repair_product", "invalid_finding"} if row["disputed"] else {"ok", "not_ok"}
+        if decision not in allowed or not evidence.strip() or evidence.strip() == "-":
+            raise ValueError(f"{key}: choose one of {sorted(allowed)} with evidence")
+        if decision == "resolved" and (row["status"] in {"failed", "not_found"} or not row.get("has_fix")):
+            raise ValueError(f"{key}: resolved requires a submitted repair with no outstanding failed case")
+        if (bool(units) != (decision == "repair_product") or set(units) - set(row["units"])
+                or len(set(units)) != len(units)):
+            raise ValueError(f"{key}: name responsible assigned units only for repair_product")
+        if (set(tests) - set(row["tests"]) - ({"new"} if decision == "repair_test" else set())
+                or len(set(tests)) != len(tests)
+                or (decision == "repair_test" and not tests)
+                or (decision == "invalid_finding" and set(tests) != set(row["tests"]))
+                or (decision not in {"repair_test", "invalid_finding"} and tests)):
+            raise ValueError(f"{key}: name the affected case selectors, or new for a missing test")
+        result[key] = {"verdict": decision, "evidence": evidence, "units": units, "tests": tests}
+    return result
 
 
 def parse_finding_recheck(answer, ids):
@@ -750,10 +875,11 @@ def parse_finding_recheck(answer, ids):
 
 
 def _request_lines(requests):
-    return [f"- {item['unit']} · {item['failing_check']} · {item['evidence']}" for item in requests]
+    return [_finding_line(item) if "finding_id" in item else f"- {item['unit']} · {item['failing_check']} · {item['evidence']}"
+            for item in requests]
 
 
-def _fix_lines(fix: Mapping[str, object], *, s4_repair=False) -> list[str]:
+def _fix_lines(fix: Mapping[str, object], *, routed_repair=False, finding_writer=False) -> list[str]:
     kind = fix["kind"]
     if kind == "scope_rejected":
         lines = [
@@ -763,7 +889,7 @@ def _fix_lines(fix: Mapping[str, object], *, s4_repair=False) -> list[str]:
             for cause in fix["causes"]:
                 why = cause["cause"]
                 if why not in {"parallel", "review_rejected", "finding_test_locked", "finding_test_only_tests",
-                               "protected_path", "qa_journey_scope", "test_first_locked"}:
+                               "protected_path", "qa_journey_scope", "test_first_locked", "finding_region"}:
                     raise ValueError(f"Unknown scope rejection cause {why!r}")
                 lines.append(f"- `{cause['file']}` · `{why}` · {cause['detail']}")
         else:
@@ -771,12 +897,25 @@ def _fix_lines(fix: Mapping[str, object], *, s4_repair=False) -> list[str]:
         if fix.get("conflict_markers"):
             lines.append("- Resolve the remaining conflict markers in " + ", ".join(fix["conflict_markers"]) + ".")
             lines.append("- Explain any necessary out-of-scope resolution for review."
-                         if s4_repair else "- Undo any other out-of-scope edit or return `BLOCKED: <file> <why>`.")
-        elif s4_repair and fix.get("repair_scope_rejected"):
+                         if routed_repair else "- Undo any other out-of-scope edit or return `BLOCKED: <file> <why>`.")
+        elif any(cause["cause"] == "finding_region" for cause in fix.get("causes", ())):
+            lines.append("- This is a writable repair. Follow the file feedback above and submit the full finding "
+                         "table with current selectors and any Out of scope explanations.")
+        elif finding_writer and any(cause["cause"] == "review_rejected" for cause in fix.get("causes", ())):
+            lines.append("- This is a writable finding-test repair. Address each reviewer's reason above: revise "
+                         "the rejected test file in place, or replace it with an equivalent test. Preserve the "
+                         "required finding coverage and the other submitted cases. Respect all test locks. "
+                         "Explain each remaining outside file and the correction in Out of scope. Run the "
+                         "applicable test and turn self-checks, then submit the complete finding table for review.")
+        elif routed_repair and fix.get("repair_scope_rejected"):
             lines.append("- Use the reviewer's feedback above to revise the edit and its Out of scope reason, "
-                         "or restore the file and fix the defect within scope. A second refusal blocks this repair.")
-        elif s4_repair and any(cause["cause"] == "parallel" for cause in fix.get("causes", ())):
-            lines.append("- Files previously rejected as parallel can now be submitted for S4 scope review. "
+                         "or restore the file and fix the defect within scope.")
+            if "scope_reviews_remaining" in fix:
+                lines.append(f"- Remaining scope reviews for this repair: {fix['scope_reviews_remaining']}.")
+            else:
+                lines.append("- A second refusal blocks this repair.")
+        elif routed_repair and any(cause["cause"] == "parallel" for cause in fix.get("causes", ())):
+            lines.append("- Files previously rejected as parallel can now be submitted for scope review. "
                          "Keep the necessary edits, explain each in Out of scope, and correct any other rejection.")
         else:
             lines.append("- Undo your changes to those files or return `BLOCKED: <file> <why>`.")
@@ -806,9 +945,13 @@ def _fix_lines(fix: Mapping[str, object], *, s4_repair=False) -> list[str]:
                 if item.get("red_ref"):
                     lines.append(f"  - Make {item['test']} turn green. Its red result is in {item['red_ref']}.")
                 elif item.get("not_reproduced"):
-                    lines.append(f"  - {item['test']} did not reproduce the finding. Reviewer will recheck the fix.")
+                    lines.append(f"  - {item['test']} did not reproduce the finding.")
                 elif item.get("untestable_reason"):
-                    lines.append(f"  - Untestable: {item['untestable_reason']}. Reviewer will recheck the fix.")
+                    lines.append(f"  - Untestable: {item['untestable_reason']}.")
+                if item.get("final_revision"):
+                    lines.append("  - Final repair: address the outstanding evidence. Only machine checks follow.")
+                elif item.get("not_reproduced") or item.get("untestable_reason"):
+                    lines.append("  - Reviewer will recheck the fix.")
                 if item.get("retry_evidence"):
                     lines.append(f"  - Previous fix evidence: {item['retry_evidence']}")
             if fix.get("final"):
@@ -871,7 +1014,7 @@ def turn_packet(
     protected_paths: Collection[str] = (),
     test_first_step: Mapping[str, object] | None = None,
     test_first_locked: Collection[str] = (),
-    repair_requests: Sequence[Mapping[str, str]] = (),
+    repair_requests: Sequence[Mapping[str, object]] = (),
 ) -> str:
     """Render a normal, fix, or test-first turn.
 
@@ -913,8 +1056,9 @@ def turn_packet(
         if plan["base"]["units"]:
             lines.append(f"Base units: {', '.join(plan['base']['units'])}.")
     if fix is not None:
-        lines += ["", "## Fix", "", *_fix_lines(fix, s4_repair=bool(repair_requests))]
-        if repair_requests and not fix.get("requests"):
+        lines += ["", "## Fix", "", *_fix_lines(fix, routed_repair=bool(repair_requests),
+                                               finding_writer=expect_red and role == "integration")]
+        if repair_requests and not (fix.get("requests") or fix.get("findings")):
             lines += ["", "## Routed failure", *_request_lines(repair_requests)]
     if role == "integration":
         lines += [
@@ -1005,7 +1149,7 @@ def turn_packet(
             "", "If you need to edit outside the write scope, keep the changes and add a `## Out of scope` table "
             "with columns `| File | Why |` before the last line. List each outside file and its reason using plain paths.",
             "A reviewer decides before anything is committed. " + (
-                "For this S4 repair, explain necessary edits to other agents' files for review of this turn's diff."
+                "For this repair, explain necessary edits to other agents' files for review of this turn's diff."
                 if repair_requests else
                 "No agent has started yet: the gate runs typecheck and unit tests on the whole repository, so you may "
                 "edit a later task's file only as far as your base change breaks it (for example a type or a test "

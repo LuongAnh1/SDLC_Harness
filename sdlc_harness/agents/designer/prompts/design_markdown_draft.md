@@ -22,10 +22,10 @@ decision (layout below) and mark every unit it decides with "(decided by Q-n, ag
 requirement decision, prefer the option that keeps the repository's existing behavior; change it only as far as a
 requirement asks, and cite the file that shows the existing behavior.
 
-The repository runs on a database that already holds real users' data. Migrations and seed changes must be safe to
-run, and to run again, on that database: the seed may still create and restore its own demo records, but it must never
-break a rule of the requirements or undo or remove what users have since done (records they changed, and the rows
-linked to them).
+The repository runs on a database that already holds real users' data. Migrations must keep existing rows and their
+values except where a requirement asks to change them. The seed must stay safe to run again on that database: it may
+create and restore its own demo records as it does today, and it must never delete or change records that users
+created.
 
 ## Scenarios
 

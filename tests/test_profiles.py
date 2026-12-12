@@ -351,6 +351,7 @@ class ProfileRegistryTests(unittest.TestCase):
     def test_profiled_paused_design_advertises_restart_for_persisted_runs(self) -> None:
         state = {
             "run_id": "run_paused",
+            "requirement_opencode_flow": "markdown_first_v3",
             "status": "design_paused",
             **CURRENT_CONTRACT_PINS,
             "profile_snapshot": build_profile_snapshot(

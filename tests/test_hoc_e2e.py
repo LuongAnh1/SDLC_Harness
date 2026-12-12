@@ -9,6 +9,7 @@ import json
 import os
 import re
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -17,9 +18,78 @@ from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.profiles import build_verification_stage_policy, get_project_profile
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.workflows import hoc_e2e as e2e, hoc_qa_copies, hoc_ux_runtime as ux_runtime
+from sdlc_harness.workflows.hoc_qa_control import control_server
+from sdlc_harness.workflows.hoc_seed_tool import _case_server
+from sdlc_harness.workflows.hoc_seed_spec import child_env, run as run_seed_spec, seed_spec_environment
 
 RUN = "run_20261128_120000_00000003"
 POLICY = build_verification_stage_policy(project=get_project_profile("typescript_fullstack_v1"))
+
+
+def test_portable_seed_spec_has_its_own_api_and_role_and_releases_failed_case():
+    closed = []
+
+    @contextmanager
+    def disposable():
+        try:
+            yield {"apiUrl": "http://127.0.0.1:32123", "databaseUrl": "postgresql://case/table_test"}
+        finally:
+            closed.append(True)
+
+    with _case_server(lambda: pytest.fail("unexpected legacy seed session"), disposable) as session:
+        with pytest.raises(RuntimeError, match="assertion failed"):
+            with seed_spec_environment(session) as case:
+                env = child_env({**session, "DATABASE_URL": "shared", "POSTGRES_PASSWORD": "admin",
+                                 "SOME_PRIVATE_TOKEN": "credential"}, case)
+                assert env["DATABASE_URL"] == env["SEED_CASE_DATABASE_URL"] == "postgresql://case/table_test"
+                assert env["SEED_CASE_API_URL"] == "http://127.0.0.1:32123"
+                assert not {"SDLC_SEED_TOKEN", "POSTGRES_PASSWORD", "SOME_PRIVATE_TOKEN"}.intersection(env)
+                raise RuntimeError("assertion failed")
+        assert closed == [True]
+
+
+@pytest.mark.parametrize("path", ["../other.seed.spec.ts", "tests/e2e/../../other.seed.spec.ts",
+                                  "tests/e2e/ordinary.spec.ts", "tests/e2e/missing.seed.spec.ts"])
+def test_file_seed_runner_rejects_invalid_spec_before_opening_database(tmp_path, path):
+    with pytest.raises(ValueError, match="repo-relative"):
+        run_seed_spec(tmp_path.resolve(), path)
+
+
+def test_seed_tool_reseeds_the_open_case_and_cleans_up_abandoned_cases(tmp_path):
+    opened, closed, writes = [], [], []
+
+    @contextmanager
+    def open_case():
+        database = f"case-{len(opened)}"
+        opened.append(database)
+
+        def seed(argv, *, cwd, timeout, env):
+            writes.append((env["DATABASE_URL"], argv))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with control_server(tmp_path, database, env={}, argv=["pinned-seed"], runner=seed) as control:
+            try:
+                yield {"apiUrl": database, "controlUrl": control["SDLC_QA_CONTROL_URL"],
+                       "token": control["SDLC_QA_CONTROL_TOKEN"]}
+            finally:
+                closed.append(database)
+
+    with _case_server(open_case) as env:
+        subprocess.run(["node", "--input-type=module", "-e", """
+            import assert from 'node:assert/strict';
+            const { openSeedDatabase } = await import(process.env.SDLC_SEED_TOOL);
+            const denied = await fetch(process.env.SDLC_SEED_URL + '/open', { method: 'POST' });
+            assert.equal(denied.status, 403);
+            const first = await openSeedDatabase();
+            const other = await openSeedDatabase();
+            assert.notEqual(first.apiUrl, other.apiUrl);
+            await first.reseed();
+            await first.reseed();
+            await first.close();
+        """], env={**os.environ, **env}, check=True, timeout=20)
+        assert closed == ["case-0"]
+    assert closed == opened == ["case-0", "case-1"]
+    assert writes == [("case-0", ["pinned-seed"])] * 2
 
 
 @pytest.fixture
@@ -308,6 +378,7 @@ def test_selected_tests_uses_json_report_and_logs_each_call(session, monkeypatch
         assert not re.search(pattern, str(root / "tests/e2e/nested/aX1Y.spec.ts"))
         assert argv[4:] == ["--config", e2e.AGENT_CONFIG, "--reporter=json", "--retries=0", "--pass-with-no-tests"]
         assert env["DATABASE_URL"].startswith("postgresql://") and env["SDLC_E2E_CONFIG"] == e2e.AGENT_CONFIG
+        assert env["SDLC_SEED_TOOL"] == "test-tool"
         assert cwd == str(root) and timeout > 0
         report = {"config": {"rootDir": str(root / "tests/e2e")}, "errors": [], "suites": []}
         if status == "global_error":
@@ -323,13 +394,16 @@ def test_selected_tests_uses_json_report_and_logs_each_call(session, monkeypatch
 
     monkeypatch.setattr(e2e, "_run_bounded", run)
     tests = [{"path": "tests/e2e/nested/a[1].spec.ts", "line": 7, "level": "ui"}]
+    def seed_session(path):
+        assert path == root
+        return nullcontext({"SDLC_SEED_TOOL": "test-tool"})
     if expected:
-        results = e2e.run_selected_tests(root, tests, run_id=RUN, policy=POLICY, store=store)
+        results = e2e.run_selected_tests(root, tests, run_id=RUN, policy=POLICY, store=store, seed_session=seed_session)
         assert [result["status"] for result in results] == [expected]
         artifact = store.repo_root / results[0]["log_ref"]
     else:
         with pytest.raises(HarnessError) as error:
-            e2e.run_selected_tests(root, tests, run_id=RUN, policy=POLICY, store=store)
+            e2e.run_selected_tests(root, tests, run_id=RUN, policy=POLICY, store=store, seed_session=seed_session)
         assert error.value.error_code == "hoc_selected_tests_failed"
         artifact, = (store.run_dir(RUN) / "artifacts").glob("hoc_selected_tests_*.json")
 

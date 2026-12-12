@@ -274,7 +274,7 @@ def test_merge_rechecks_a_locked_test_missing_from_the_submitted_diff(workspace)
     early.GIT(root, "add", PRODUCT["G-1"])
     early.GIT(root, "commit", "-m", "Historical submission missing its locked test")
     sha = early.GIT(root, "rev-parse", "HEAD")
-    run.events.append({"type": "TurnChecked", "test_first_turn": started["version"], "sha": sha})
+    run.events.append({"type": "TurnChecked", "test_first_turn": started["version"], "sha": sha, "result": "queued"})
     previous = early.GIT(h, "rev-parse", "HEAD")
     result = run._integrate(flow.git.Commit(1, actor.id, sha), (), previous)
     assert result.result == "integration_gate_failed" and path in result.gate.summary

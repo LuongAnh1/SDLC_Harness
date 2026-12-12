@@ -6,13 +6,13 @@ Flow (plan `docs/maintenance/2026-11-26-h-oc-phase2-design-plan.md`, section 2, 
    `docs/sdlc-local/design.md`; the Harness checks the frame mechanically and asks for format fixes (bounded).
 2. Review round 1, in parallel threads, each turn in its own reviewer session writing only its own file: one turn per
    scenario group (an AC ledger) and one global turn (invariants, data consistency, changes to existing behavior). The
-   Harness checks every file mechanically (format fixes in the same session, bounded), merges them, and a
-   consolidation turn writes the final findings F-n (or OK).
-3. Revision 1: the Designer resolves every F-n once (fix or reject with evidence; the reviewer's severity is not used)
-   and writes a response line per finding. The Harness checks frame and response, computes the re-review scope from the
+   Harness validates every report and skips consolidation when none contains a blocker. Otherwise consolidation
+   adjudicates the findings. Minor observations are retained for the owner at the checkpoint.
+3. Revision 1: the Designer receives only blocking findings and writes a response line per assignment.
+   The Harness checks frame and response, computes the re-review scope from the
    diff (`design_trace_v1.rereview_scope`) and runs the voided rows again in the same reviewer sessions; the
-   consolidation session checks every old F-n (Fix checks) and numbers new findings.
-4. Revision 2 (only when findings remain) is final: mechanical checks only, no review; the checkpoint says so and shows
+   consolidation session checks the assigned fixes and numbers new findings.
+4. Revision 2 (only when blockers remain) is final: mechanical checks only, no review; the checkpoint says so and shows
    its diff and response.
 5. The Designer converts the design to `design_trace_v1` JSON; the Harness checks it against the document and adds the
    Designer's own requirement decisions as decisions D-n.
@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -38,7 +38,7 @@ from ..agents.designer import design_self_check
 from ..agents.designer import design_trace_v1 as dt
 from ..core.config import Settings
 from ..core.errors import HarnessError
-from ..llm.client import LlmCompletion
+from ..llm.types import LlmCompletion
 from ..llm.opencode import OpenCodeWorker
 from ..llm.phase_worker import CodexPhaseWorker, phase_worker
 from ..llm.step_review import LlmStepReviewRequired, ReviewableLlmClient
@@ -73,6 +73,8 @@ class DesignMarkdownResult:
     artifacts: dict[str, str]
     open_findings: list[str]
     unreviewed_revision: dict[str, object] | None
+    minor_findings: list[dict[str, str]] = field(default_factory=list)
+    consolidation_skipped: bool = False
 
 
 @dataclass(frozen=True)
@@ -156,16 +158,17 @@ class _DesignFlow:
             self._draft(req_ref, design_ref)
         self._frame_loop(drafts, design_ref, "design-markdown", "design_markdown")
         round_one = self._review_round(req_ref, design_ref)
-        findings = list(round_one["final"]["findings"])
+        final = round_one["final"]
+        findings = list(final.get("blocking", final["findings"]))
         self.record.setdefault("revisions", [])
         unreviewed: dict[str, object] | None = None
         open_findings: list[str] = []
         if findings:
-            first = self._revision(1, findings, str(round_one["final"]["ref"]), design_ref)
+            first = self._revision(1, findings, str(final.get("assignment_ref", final["ref"])), design_ref)
             round_two = self._rereview(req_ref, design_ref, round_one, first)
             remaining = round_two["remaining"]
             if remaining:
-                second = self._revision(2, remaining, str(round_two["final"]["ref"]), design_ref)
+                second = self._revision(2, remaining, str(round_two["final"].get("assignment_ref", round_two["final"]["ref"])), design_ref)
                 unreviewed = {
                     "revision": 2, "findings": remaining, "diff_artifact": second["diff_artifact"],
                     "response_artifact": second["response_artifact"], "reviewed": False,
@@ -183,6 +186,8 @@ class _DesignFlow:
         return DesignMarkdownResult(
             trace=trace, markdown_artifact=final_artifact, diagram_artifact=diagram, artifacts=artifacts,
             open_findings=open_findings, unreviewed_revision=unreviewed,
+            minor_findings=final.get("minor", []) + self.record.get("rereview", {}).get("final", {}).get("minor", []),
+            consolidation_skipped=final.get("consolidation_skipped", False),
         )
 
     # Designer turns --------------------------------------------------------------------------------------------------
@@ -275,10 +280,15 @@ class _DesignFlow:
             )
             prompt = (
                 f"The review of your design is at {findings_ref}. Revise {design_ref} once so that it resolves these "
-                f"findings: {', '.join(findings)}. For each finding either change the design, or, when the finding is "
-                "wrong, keep the design and say why with evidence (the requirement item, the design section, the "
-                "repository file). The severity a finding states does not matter: every finding is either fixed or "
-                f"rejected with evidence.{final}\n\n"
+                f"findings: {', '.join(findings)}. For each finding either change the design with the smallest change "
+                "that resolves it, or keep the design and say why with evidence (the requirement item, the design "
+                "section, the repository file) when the finding is wrong, asks for something no requirement needs, or "
+                "asks to change existing repository behavior the requirements do not ask to change. "
+                + ("Address only the assigned blocking findings. Minor observations are recorded for the owner at "
+                   "the checkpoint. Change related behavior only when necessary for an assigned fix. "
+                   if self.record["review"].get("blocking_only") else "") +
+                "Do not add a mechanism no requirement needs. Every assigned finding is either fixed or rejected "
+                f"with a reason.{final}\n\n"
                 "Keep the layout and the IDs: change an existing U-n, DD-n or Q-n in place, give a new one the next free "
                 "number, never renumber or reuse an ID, and keep Uses, Scenario paths and Endpoint branches consistent "
                 "with the units. The `Answer:` lines of the requirements' questions stay fixed; a new observable decision "
@@ -301,6 +311,7 @@ class _DesignFlow:
         def response_issues(_text: str) -> list[str]:
             answered = dt.responses(self._artifact_text(str(revision["response_artifact"])))
             issues = [f"{f}: no response line in the response file." for f in findings if f not in answered]
+            issues += [f"{f}: not assigned to this revision." for f in answered if f not in findings]
             issues += [f"{f}: rejected without a reason." for f in findings if answered.get(f, ("", "x"))[0] == "rejected" and not answered[f][1]]
             return issues
 
@@ -388,7 +399,8 @@ class _DesignFlow:
         return _template("design_review_common.md").replace("{{REQ_REF}}", req_ref).replace("{{DESIGN_REF}}", design_ref)
 
     def _review_round(self, req_ref: str, design_ref: str) -> dict[str, object]:
-        review = self.record.setdefault("review", {})
+        # Pin the policy before the first turn. Existing reviews resume with their original assignments.
+        review = self.record.setdefault("review", {"blocking_only": True})
         if "design_artifact" not in review:
             design = self._current_design()
             review.update({"design_artifact": design, "groups": dt.groups(self._artifact_text(design), self.scenarios), "turns": {}})
@@ -430,21 +442,54 @@ class _DesignFlow:
             "global", "reviewer-global", "design-review-r1-global", "Design review global",
             self._global_prompt(common, text), "design-review-r1-global", dt.global_issues,
         ))
+        if review.get("blocking_only"):
+            checked = []
+            for turn in turns:
+                prefix = "GL" if turn.key == "global" else "G" + turn.key.removeprefix("group-")
+                pattern = rf"{prefix}-\d+"
+                def check_report(body, original=turn.check, ids=pattern):
+                    return original(body) + dt.classification_issues(body, ids)
+                checked.append(replace(turn, prompt=turn.prompt +
+                    f" Start each finding with its number, ID and severity: `1. {prefix}-1 — blocking — title` "
+                    "or use minor. With no findings write `Findings: none`.", check=check_report))
+            turns = checked
         self._batch(review["turns"], turns)
         merged = "\n\n".join(self._artifact_text(str(review["turns"][t.key]["artifact"])).strip() for t in turns) + "\n"
         review["merged_artifact"] = self._archive("design_review_r1_merged.md", merged)
+        if review.get("blocking_only"):
+            minor = []
+            has_block = False
+            for turn in turns:
+                artifact = review["turns"][turn.key]["artifact"]
+                for ident, (level, detail) in dt.classified_findings(
+                    self._artifact_text(artifact), r"(?:GL|G\d+)-\d+",
+                ).items():
+                    if level == "blocking":
+                        has_block = True
+                    else:
+                        minor.append({"id": ident, "text": detail, "artifact": artifact})
+            if not has_block:
+                review["final"] = {"ref": None, "artifact": review["merged_artifact"], "findings": [],
+                                   "blocking": [], "minor": minor, "consolidation_skipped": True}
+                self._write_record()
+                return review
         merged_ref = self.reviewer.stage("design-review-r1-merged", ".md", merged)
         prompt = (
-            f"All groups and the global checks are in {merged_ref}. Read it again with the design at {design_ref}. Write "
-            "the final findings: merge duplicates into one finding that names all affected IDs and the source finding "
-            "numbers; drop a finding that is wrong on a second reading and list it under `## Dropped` with the reason; "
-            "add contradictions between groups (a unit described or used inconsistently across scenarios). Number the "
-            "final findings F-1, F-2, ... and keep each severity."
+            f"{common}\n\nAll groups and the global checks are in {merged_ref}. Read it again with the design at "
+            f"{design_ref}. Write the final findings: merge duplicates into one finding that names all affected IDs and "
+            "the source finding numbers; drop a finding that is wrong on a second reading, or that only reports a "
+            "weakness the repository already had, and list it under `## Dropped` with the reason; add contradictions "
+            "between groups (a unit described or used inconsistently across scenarios). Check each severity against the "
+            "rule above and lower it to `minor` when it does not meet `blocking`. Number the final findings F-1, F-2, ..."
         )
 
         def check(body: str) -> list[str]:
+            if review.get("blocking_only"):
+                return dt.classification_issues(body, r"F-\d+")
             return [] if dt.finding_ids(body) else ["No finding is numbered F-n; number every final finding F-1, F-2, ..."]
 
+        if review.get("blocking_only"):
+            prompt += " Use one heading per finding: `### F-n — blocking — title` or `### F-n — minor — title`."
         final_turn = _Turn("final", "reviewer-final", "design-review-r1-final", "Design review consolidation", prompt,
                            "design-review-r1-final", check, allow_ok=True)
         self._batch(review["turns"], [final_turn])
@@ -453,8 +498,25 @@ class _DesignFlow:
             "ref": done.get("ref"), "artifact": done.get("artifact"),
             "findings": dt.finding_ids(self._artifact_text(str(done["artifact"]))) if done.get("artifact") else [],
         }
+        if review.get("blocking_only"):
+            review["final"].update(self._assign_findings(done, 1))
         self._write_record()
         return review
+
+    def _assign_findings(self, turn: dict, number: int, carry: dict[str, str] | None = None) -> dict:
+        """Stage only actionable blocks; keep the complete reviewer artifact for checkpoint evidence."""
+        artifact = turn.get("artifact")
+        body = self._artifact_text(artifact) if artifact else ""
+        blocks = dict(carry or {})
+        minor = []
+        for ident, (level, detail) in dt.classified_findings(body, r"F-\d+").items():
+            if level == "blocking":
+                blocks[ident] = detail
+            else:
+                minor.append({"id": ident, "text": detail, "artifact": artifact})
+        packet = "\n\n".join(blocks.values()) + "\n"
+        return {"blocking": list(blocks), "minor": minor,
+                "assignment_ref": self.designer.stage(f"design-blocking-r{number}", ".md", packet) if blocks else None}
 
     def _global_prompt(self, common: str, text: str) -> str:
         unit_blocks = dt.units(text)
@@ -500,8 +562,11 @@ class _DesignFlow:
                 for key, turn in round_one["turns"].items() if key.startswith("group-")
             }
             global_text = self._artifact_text(str(round_one["turns"]["global"]["artifact"]))
+            first_final = round_one["final"]
+            assigned_review = (self.designer.read(first_final["assignment_ref"]) if round_one.get("blocking_only")
+                               else self._artifact_text(str(first_final["artifact"])))
             scope = dt.rereview_scope(
-                before, after, self._artifact_text(str(round_one["final"]["artifact"])), response, self.scenarios,
+                before, after, assigned_review, response, self.scenarios,
                 round_one["groups"], ledgers, global_text,
             )
             second["scope"] = scope
@@ -560,12 +625,15 @@ class _DesignFlow:
         second["merged_artifact"] = self._archive("design_review_r2_merged.md", merged)
         merged_ref = self.reviewer.stage("design-review-r2-merged", ".md", merged or "No group or global row was re-checked.\n")
         previous = ", ".join(check["finding"] for check in scope["fix_checks"])
-        last = max((dt._num(check["finding"]) for check in scope["fix_checks"]), default=0)
+        last = max((dt._num(ident) for ident in round_one["final"]["findings"]), default=0)
         prompt = (
             f"{context}\nThe re-checks of this round are in {merged_ref}. Write:\n\n"
             "## Fix checks\n| Finding | Status | Evidence |\n| --- | --- | --- |\n"
             f"(one row for each of your previous findings {previous}; Status is `fixed`, `not fixed`, `rejection accepted` "
-            "or `rejection refused`; judge the revised design itself, not only the Designer's response)\n\n"
+            "or `rejection refused`; judge the revised design itself, not only the Designer's response. A rejection is "
+            "accepted when its reason holds: the finding was wrong, asked for something no requirement needs or for a "
+            "change to a weakness the repository already had, or was `minor` and the Designer showed that a change "
+            "would cost more than the problem)\n\n"
             "## Findings\nConsolidate the new findings of this round as before: merge duplicates naming all affected IDs "
             "and the source finding numbers, drop a finding that is wrong on a second reading and list it under "
             "`## Dropped` with the reason, add contradictions between groups, and number them "
@@ -573,8 +641,24 @@ class _DesignFlow:
             "fix-check table, not here. Write `Findings: none` if none remain."
         )
         only = {"groups": [], "global": {"rerun": False}, "fix_checks": scope["fix_checks"]}
+        def final_issues(body: str) -> list[str]:
+            issues = dt.round_issues(only, {"final": body}, allow_downgrade=bool(round_one.get("blocking_only")))
+            if round_one.get("blocking_only"):
+                issues += dt.classification_issues(body, r"F-\d+")
+                if any(dt._num(ident) <= last for ident in dt.finding_ids(body)):
+                    issues.append(f"Number new findings strictly after F-{last}.")
+                if set(_fix_statuses(body)) != {row["finding"] for row in scope["fix_checks"]}:
+                    issues.append("Include fix checks only for the assigned blocking findings.")
+            return issues
+        if round_one.get("blocking_only"):
+            prompt += (" Check only the assigned blocking IDs in Fix checks. Previous minor observations require no "
+                       "response. Report one again only with new evidence of a blocking consequence of the revision. "
+                       "Use `### F-n — blocking — title` or `### F-n — minor — title` for new findings. "
+                       "A previous blocker that no longer meets the blocking rule may be marked "
+                       "`downgraded to minor` with evidence; it will go to the checkpoint. For each unresolved fix "
+                       "check, state the remaining change needed in its Evidence cell.")
         final_turn = _Turn("final", "reviewer-final", "design-review-r2-final", "Design re-review consolidation", prompt,
-                           "design-review-r2-final", lambda body, s=only: dt.round_issues(s, {"final": body}))
+                           "design-review-r2-final", final_issues)
         self._batch(second["turns"], [final_turn])
         final_text = self._artifact_text(str(second["turns"]["final"]["artifact"]))
         old = {check["finding"] for check in scope["fix_checks"]}
@@ -586,6 +670,22 @@ class _DesignFlow:
         )
         second["final"] = {"ref": second["turns"]["final"]["ref"], "artifact": second["turns"]["final"]["artifact"],
                            "fix_checks": statuses}
+        if round_one.get("blocking_only"):
+            prior = dt.classified_findings(self.designer.read(round_one["final"]["assignment_ref"]), r"F-\d+")
+            carry = {}
+            downgraded = []
+            for line in final_text.splitlines():
+                cells = [cell.strip(" *") for cell in dt._table_cells(line)]
+                if len(cells) < 3 or cells[0] not in prior:
+                    continue
+                ident = cells[0]
+                if statuses[ident] in {"not fixed", "rejection refused"}:
+                    carry[ident] = prior[ident][1] + "\n\nRe-review: " + cells[2]
+                elif statuses[ident] == "downgraded to minor":
+                    downgraded.append({"id": ident, "text": cells[2], "artifact": second["final"]["artifact"]})
+            second["final"].update(self._assign_findings(second["final"], 2, carry))
+            second["final"]["minor"].extend(downgraded)
+            remaining = second["final"]["blocking"]
         second["remaining"] = remaining
         self._write_record()
         return second

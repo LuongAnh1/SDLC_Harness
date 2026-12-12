@@ -19,6 +19,7 @@ from sdlc_harness.application.action_specs import public_dashboard_schema
 from sdlc_harness.application.commands import ApplicationCommand
 from sdlc_harness.application.service import ApplicationService
 from sdlc_harness.core.config import Settings, load_settings
+from sdlc_harness.profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.workflows import graph
 from sdlc_harness.workflows.approval import CheckpointApprovalWorkflow
@@ -336,6 +337,20 @@ class WorkflowGraphParityTest(unittest.TestCase):
                     ),
                 )
             self.assertEqual(got, expected, node.status)
+
+    def test_service_refuses_continue_on_unmarked_runs_regardless_of_graph_node(self) -> None:
+        service = ApplicationService(root=self.settings.repo_root)
+        store = PhaseFourWorkflow(self.settings).store
+        snapshot = build_profile_snapshot(project_profile_id="typescript_fullstack_v1",
+                                          target_remote="local-target", target_base_branch="main")
+        command = ApplicationCommand("continue-run", {"run_id": "run_graph"}, runtime_root=self.settings.runtime_root)
+        for node in graph.NODES:
+            with self.subTest(status=node.status):
+                store.write_state({"run_id": "run_graph", "status": node.status,
+                                   "profile_snapshot": snapshot.to_dict(), **CURRENT_CONTRACT_PINS})
+                with self.assertRaises(HarnessError) as ctx:
+                    service.execute(command)
+                self.assertEqual(ctx.exception.error_code, "h_api_run_retired")
 
 
 class RewindTableTest(unittest.TestCase):

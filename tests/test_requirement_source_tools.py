@@ -10,7 +10,8 @@ from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 import unittest
 
-from sdlc_harness.agents.requirements import RequirementModelV2Refiner, RequirementSourceCatalog
+from sdlc_harness.agents.requirements.refiner_v2 import RequirementModelV2Refiner
+from sdlc_harness.agents.requirements.source_tools import RequirementSourceCatalog
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.llm.client import LlmCompletion
 from sdlc_harness.sources.fixtures import UseCaseSource

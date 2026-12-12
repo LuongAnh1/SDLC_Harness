@@ -8,10 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from sdlc_harness.agents.requirements import (
-    RequirementInterpretationRepairer,
-    normalize_and_validate_requirement_model_v2,
-)
+from sdlc_harness.agents.requirements.interpretation_repair_v1 import RequirementInterpretationRepairer
+from sdlc_harness.agents.requirements.validator_v2 import normalize_and_validate_requirement_model_v2
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.llm.client import LlmCompletion
 

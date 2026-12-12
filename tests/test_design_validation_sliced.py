@@ -7,7 +7,8 @@ import tempfile
 
 import pytest
 
-from sdlc_harness.agents.validator import DesignValidator, TraceabilityResult
+from sdlc_harness.agents.validator.design_validation import DesignValidator
+from sdlc_harness.agents.validator.traceability import TraceabilityResult
 from sdlc_harness.agents.validator.design_validation import (
     SEMANTIC_TASK_RULES_VERSION,
     _legacy_semantic_task_cache_key,

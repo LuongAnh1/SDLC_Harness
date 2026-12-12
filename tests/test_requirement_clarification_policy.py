@@ -7,17 +7,21 @@ import json
 from pathlib import Path
 import pytest
 
-from sdlc_harness.agents.requirements import (
+from sdlc_harness.agents.requirements.clarification_policy_v1 import (
     CLARIFICATION_DISPOSITION_FIELD,
     DEFERRED_TO_DESIGN,
     LEGACY_BLOCKING_POLICY_VERSION,
-    RequirementModelV2,
     SHADOW_POLICY_VERSION,
     build_clarification_policy_shadow,
-    normalize_and_validate_requirement_model_v2,
+)
+from sdlc_harness.agents.requirements.model_v2 import RequirementModelV2
+from sdlc_harness.agents.requirements.validator_v2 import normalize_and_validate_requirement_model_v2
+from sdlc_harness.agents.requirements.renderer_v2 import (
     render_formal_use_case_v2,
     render_requirement_packet_v2,
-    select_current_requirement_question,
+)
+from sdlc_harness.agents.requirements.clarification_v2 import select_current_requirement_question
+from sdlc_harness.agents.requirements.clarification_session_v1 import (
     session_pending_ids,
     start_clarification_session,
 )

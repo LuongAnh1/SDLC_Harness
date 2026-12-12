@@ -8,11 +8,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from sdlc_harness.agents.requirements import (
+from sdlc_harness.agents.requirements.gap_report import (
     build_requirement_gap_report,
-    normalize_and_validate_requirement_model_v2,
     validate_requirement_gap_report,
 )
+from sdlc_harness.agents.requirements.validator_v2 import normalize_and_validate_requirement_model_v2
 from sdlc_harness.artifacts import read_requirement_gap_report, write_requirement_gap_report
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.storage.runtime import RuntimeStore

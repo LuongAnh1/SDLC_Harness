@@ -10,7 +10,7 @@ from typing import Any
 
 from ..core.errors import HarnessError
 from ..storage.runtime import RuntimeStore, utc_now_iso
-from .client import LlmCompletion
+from .types import LlmCompletion
 from .json_utils import final_response_text, parse_first_json_object
 
 

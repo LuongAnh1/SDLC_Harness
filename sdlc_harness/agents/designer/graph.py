@@ -7,6 +7,7 @@ import json
 import re
 from typing import Any
 
+from ...core import run_state
 from ...core.errors import HarnessError
 from .uiux import (
     RUNTIME_SURFACE_BINDING_VERSION,
@@ -15,11 +16,11 @@ from .uiux import (
 
 
 # The only Design contracts the Harness executes (2026-11-18); runs pinned to older ones are retired.
+DESIGNER_CONTRACT_STATE_KEY = run_state.DESIGNER_CONTRACT_STATE_KEY
+DESIGN_BUNDLE_STATE_KEY = run_state.DESIGN_BUNDLE_STATE_KEY
 GRAPH_VERSION = "vertical_design_graph_v2"
 DELTA_VERSION = "designer_delta_v2"
-DESIGNER_CONTRACT_STATE_KEY = "designer_contract_version"
 DESIGN_BUNDLE_VERSION = "system_design_bundle_v2"
-DESIGN_BUNDLE_STATE_KEY = "design_bundle_contract_version"
 SURFACE_CONTRACT_VERSION = "design_surface_contract_v1"
 RUNTIME_BINDING_VERSION = "runtime_binding_v1"
 BOUNDARY_CONTRACT_VERSION = "boundary_contract_v1"

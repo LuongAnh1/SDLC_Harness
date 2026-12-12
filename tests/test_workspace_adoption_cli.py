@@ -17,7 +17,7 @@ from sdlc_harness.profiles import CURRENT_CONTRACT_PINS
 
 
 class WorkspaceAdoptionCliTests(unittest.TestCase):
-    def test_cli_routes_run_id_and_prints_json_only(self) -> None:
+    def test_cli_refuses_h_api_workspace_adoption_as_json(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]
         temp_dir = TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
@@ -34,15 +34,8 @@ class WorkspaceAdoptionCliTests(unittest.TestCase):
                 ).to_dict(),
             }
         )
-        response = {
-            "ok": True,
-            "run_id": run_id,
-            "adopted": True,
-            "status": "code_review_ready",
-        }
         stdout = io.StringIO()
         with patch("sdlc_harness.application.service.WorkspaceAdoptionWorkflow") as workflow_type:
-            workflow_type.return_value.adopt.return_value = response
             with contextlib.redirect_stdout(stdout):
                 exit_code = cli_main(
                     [
@@ -54,11 +47,11 @@ class WorkspaceAdoptionCliTests(unittest.TestCase):
                     ]
                 )
 
-        self.assertEqual(exit_code, 0)
-        self.assertEqual(json.loads(stdout.getvalue()), response)
-        workflow_type.return_value.adopt.assert_called_once_with(
-            run_id=run_id
-        )
+        self.assertEqual(exit_code, 1)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["run_id"], run_id)
+        self.assertEqual(payload["error_code"], "h_api_run_retired")
+        workflow_type.assert_not_called()
 
 
 if __name__ == "__main__":

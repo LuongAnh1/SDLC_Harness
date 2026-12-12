@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 from sdlc_harness.application import ApplicationReadService
 from sdlc_harness.application.action_specs import ACTION_SPECS
 from sdlc_harness.application.read_service import MAX_ARTIFACT_BYTES
-from sdlc_harness.agents.requirements import SHADOW_POLICY_VERSION
+from sdlc_harness.agents.requirements.clarification_policy_v1 import SHADOW_POLICY_VERSION
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore
 from sdlc_harness.interfaces.http import ApiServerConfig, create_server
@@ -57,6 +57,7 @@ class ReadApiFixture(unittest.TestCase):
             "source_ref": "jira:SDLC-42",
             "requirement_contract_version": "v2",
             **CURRENT_CONTRACT_PINS,
+            "requirement_opencode_flow": "markdown_first_v3",
             "created_at": "2026-10-18T01:00:00Z",
             "updated_at": "2026-10-18T02:00:00Z",
             "current_phase": "design_review",
@@ -124,6 +125,24 @@ class ReadApiFixture(unittest.TestCase):
 
 
 class ApplicationReadServiceTests(ReadApiFixture):
+    def test_h_api_projection_requires_persisted_state(self) -> None:
+        state = dict(self.state)
+        state.pop("requirement_opencode_flow")
+        state.update(allowed_next_actions=["approve_checkpoint", "get_status", "sync_run"],
+                     summary_for_user="Ready for approval")
+        self.store.write_state(state)
+        path = self.store.state_path(self.run_id)
+        before = path.read_bytes()
+        projected = self.read_service.get_run(run_id=self.run_id)
+        self.assertEqual(projected["allowed_next_actions"], ["get_status", "sync_run"])
+        self.assertIn("retired H-API", projected["summary_for_user"])
+        self.assertEqual(path.read_bytes(), before)
+
+        payload = dict(state, run_id="run_missing", latest_artifacts={})
+        fallback = self.read_service.public_value(payload)
+        self.assertEqual(fallback["allowed_next_actions"], payload["allowed_next_actions"])
+        self.assertEqual(fallback["summary_for_user"], payload["summary_for_user"])
+
     def test_legacy_run_remains_readable_but_hides_retired_actions(self) -> None:
         legacy = dict(self.state)
         legacy.update(

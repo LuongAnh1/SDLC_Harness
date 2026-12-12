@@ -333,6 +333,54 @@ def finding_ids(review: str) -> list[str]:
     return sorted(set(found), key=_num)
 
 
+def classified_findings(body: str, id_pattern: str) -> dict[str, tuple[str, str]]:
+    """Read explicit severities, keeping each finding's full text for the Designer or checkpoint."""
+    section = re.split(r"(?im)^#{1,4}[ \t]+Dropped\b", body, maxsplit=1)[0]
+    starts = list(re.finditer(
+        rf"(?m)^(?:[ \t]*\d+[.)][ \t]+|#{{2,4}}[ \t]+)\**({id_pattern})\b([^\n]*)", section,
+    ))
+    result = {}
+    for i, match in enumerate(starts):
+        ident, heading = match.groups()
+        level = re.match(r"^[ *`():.,—–-]*(blocking|minor)\b", heading, re.I)
+        if not level or ident in result:
+            raise ValueError(f"{ident}: expected a unique finding with an explicit blocking or minor severity.")
+        end = starts[i + 1].start() if i + 1 < len(starts) else len(section)
+        result[ident] = (level[1].lower(), section[match.start():end].strip())
+    return result
+
+
+def classification_issues(body: str, id_pattern: str) -> list[str]:
+    try:
+        findings = classified_findings(body, id_pattern)
+    except ValueError as error:
+        return [str(error)]
+    if not findings and not re.search(r"(?im)^\s*(?:#{1,4}\s*)?\**Findings\**\s*:\s*none\b", body):
+        return ["List each finding with its ID and severity, or write 'Findings: none'."]
+    verdict_column = None
+    headers = set()
+    for line in body.splitlines():
+        if not line.startswith("|"):
+            verdict_column = None
+            continue
+        cells = [cell.strip("*` ").lower() for cell in _table_cells(line)]
+        if "verdict" in cells:
+            verdict_column = cells.index("verdict")
+            headers.add(cells[0])
+            continue
+        verdicts = [cells[verdict_column] if verdict_column < len(cells) else ""] if verdict_column is not None else cells
+        for verdict in verdicts:
+            if verdict.startswith("problem"):
+                ids = re.findall(rf"\b(?:{id_pattern})\b", verdict.upper())
+                if not ids or any(i not in findings for i in ids):
+                    return [f"Problem verdict must cite a listed finding: {verdict}"]
+            elif verdict_column is not None and verdict != "ok" and not re.fullmatch(r"[-: ]+", verdict):
+                return [f"Invalid verdict: {verdict}"]
+    if id_pattern.startswith("GL-") and not {"uc", "unit", "check"}.issubset(headers):
+        return ["Global review requires the UC, Unit and Check tables with Verdict columns."]
+    return []
+
+
 def responses(text: str) -> dict[str, tuple[str, str]]:
     # [ \t] not \s: a line without a reason must not swallow the next line.
     pattern = r"^[ \t]*[-*][ \t]*\**(F-\d+)\**[ \t]*:[ \t]*\**(fixed|rejected)\**[ \t]*[-–—:]?[ \t]*(.*)$"
@@ -462,7 +510,7 @@ def rereview_scope(
     }
 
 
-def round_issues(scope: dict[str, object], files: dict[str, str]) -> list[str]:
+def round_issues(scope: dict[str, object], files: dict[str, str], *, allow_downgrade: bool = False) -> list[str]:
     """Mechanical checks of a re-review round. `files` maps `group-<n>`, `global` and `final` to their text (missing
     keys mean the file was not written): every voided row has exactly one new row, no extra rows, every cited finding
     is listed, the global turn answers every voided row, and the final fix-check table has a valid status per F-n."""
@@ -500,7 +548,7 @@ def round_issues(scope: dict[str, object], files: dict[str, str]) -> list[str]:
             status = statuses.get(check["finding"])
             if status is None:
                 issues.append(f"Final: no fix-check row for {check['finding']}.")
-            elif status not in FIX_STATUSES:
+            elif status not in FIX_STATUSES and not (allow_downgrade and status == "downgraded to minor"):
                 issues.append(f"Final: {check['finding']} status '{status}' is not one of {', '.join(FIX_STATUSES)}.")
     return issues
 

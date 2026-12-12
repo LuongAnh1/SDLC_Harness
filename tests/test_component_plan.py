@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from sdlc_harness.agents.designer import (
+from sdlc_harness.agents.designer.graph import (
     DELTA_VERSION,
     GRAPH_VERSION,
     RUNTIME_BINDING_VERSION,
@@ -17,7 +17,7 @@ from sdlc_harness.agents.designer import (
 )
 from sdlc_harness.agents.developer.component_plan import _topological_order
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.agents.developer import (
+from sdlc_harness.agents.developer.component_plan import (
     COMPONENT_AWARE_IMPLEMENTATION_PLAN_VERSION,
     build_component_work_units,
     canonicalize_work_unit_dependencies,
@@ -31,8 +31,9 @@ from sdlc_harness.agents.developer.planner import (
     _parse_component_plan_payload,
     _scenario_plan_slices,
 )
-from sdlc_harness.agents.requirements import RequirementModelV2
-from sdlc_harness.agents.validator import build_requirement_graph_v2, build_vertical_trace_graph
+from sdlc_harness.agents.requirements.model_v2 import RequirementModelV2
+from sdlc_harness.agents.validator.traceability import build_requirement_graph_v2
+from sdlc_harness.agents.validator.vertical_trace import build_vertical_trace_graph
 from sdlc_harness.profiles import (
     build_planning_path_policy,
     build_verification_stage_policy,
@@ -1680,7 +1681,7 @@ def test_planner_falls_back_when_scenarios_must_interleave() -> None:
 
 
 def test_r9_planner_calls_one_construction_prompt_per_scenario() -> None:
-    from sdlc_harness.agents.developer import DeveloperPlanAgent
+    from sdlc_harness.agents.developer.planner import DeveloperPlanAgent
     from sdlc_harness.llm.fake import fake_component_aware_implementation_plan
 
     root = Path(__file__).parent / "fixtures" / "plan_v4_design_v2_r9"
@@ -1805,7 +1806,7 @@ def test_planner_payload_rejects_qa_intents_that_phase4_browser_qa_owns() -> Non
 
 
 def test_planner_retries_one_contract_invalid_scenario_output_with_exact_error() -> None:
-    from sdlc_harness.agents.developer import DeveloperPlanAgent
+    from sdlc_harness.agents.developer.planner import DeveloperPlanAgent
 
     planning, verification = _policy()
 
@@ -1967,7 +1968,7 @@ def test_planner_helpers_do_not_steal_legacy_bindings_from_runtime_targets() -> 
 
 
 def test_repair_that_removes_a_target_rebinds_legacy_mappings_to_final_units() -> None:
-    from sdlc_harness.agents.developer import DeveloperPlanAgent
+    from sdlc_harness.agents.developer.planner import DeveloperPlanAgent
     from sdlc_harness.agents.developer.planner import ImplementationPlanDraft
 
     root = Path(__file__).parent / "fixtures" / "plan_v4_design_v2_r9"
@@ -2349,7 +2350,7 @@ def test_r9_ui_obligations_belong_to_browser_qa_or_must_be_tested_or_declared_un
 
 
 def test_repair_re_signs_only_targets_of_the_cited_units() -> None:
-    from sdlc_harness.agents.developer import DeveloperPlanAgent
+    from sdlc_harness.agents.developer.planner import DeveloperPlanAgent
     from sdlc_harness.agents.developer.planner import ImplementationPlanDraft
 
     root = Path(__file__).parent / "fixtures" / "plan_v4_design_v2_r9"

@@ -35,6 +35,7 @@ def issues(root: Path, data: dict, design: str, response: str | None) -> list[st
             found.append("Pass the response file too: python <this script> <design.md> <response.md>.")
         else:
             answered = dt.responses(response)
+            found.extend(f"{f}: not assigned to this revision." for f in answered if f not in findings)
             for finding in findings:
                 if finding not in answered:
                     found.append(f"{finding}: no response line. Write `- {finding}: fixed - <what changed, naming the "

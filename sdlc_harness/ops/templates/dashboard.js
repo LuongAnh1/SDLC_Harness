@@ -75,7 +75,9 @@ export function toneForStatus(status, lastError = null) {
 export function visibleActions(run, schema, busy = false) {
   if (busy || !run || !schema) return [];
   const supported = schema.actions || {};
-  return (run.allowed_next_actions || []).filter((action) => action !== "get_status" && supported[action]);
+  // The action form has no input for a batch of Markdown answers.
+  return (run.allowed_next_actions || []).filter((action) =>
+    action !== "get_status" && action !== "answer_markdown_questions" && supported[action]);
 }
 
 export function configFieldDisabled(field) {

@@ -4,12 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from ..agents.requirements import (
-    LEGACY_BLOCKING_POLICY_VERSION,
-    RequirementModelV2,
-    normalize_and_validate_requirement_model_v2,
-    require_valid_requirement_v2_projections,
-)
+from ..agents.requirements.clarification_policy_v1 import LEGACY_BLOCKING_POLICY_VERSION
+from ..agents.requirements.model_v2 import RequirementModelV2
+from ..agents.requirements.validator_v2 import normalize_and_validate_requirement_model_v2
+from ..agents.requirements.projection_v2 import require_valid_requirement_v2_projections
 from ..core.errors import HarnessError
 from ..storage.runtime import RuntimeStore
 from .requirement_v2 import read_requirement_model_v2, read_requirement_source_texts

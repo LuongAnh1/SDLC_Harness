@@ -7,17 +7,18 @@ import hashlib
 import json
 from typing import Any
 
+from ...core import run_state
 from ...core.errors import HarnessError
 from ..designer.graph import GRAPH_VERSION, validate_vertical_design_graph
-from ..requirements import RequirementModelV2
+from ..requirements.model_v2 import RequirementModelV2
 from .design_validation import DesignFinding
 from ...core.coerce import dict_copies as _dicts
 
 
+VERTICAL_TRACE_STATE_KEY = run_state.VERTICAL_TRACE_STATE_KEY
+VERTICAL_TRACE_MODE_STATE_KEY = run_state.VERTICAL_TRACE_MODE_STATE_KEY
 VERTICAL_TRACE_GRAPH_VERSION = "vertical_trace_graph_v1"
 VERTICAL_TRACE_VALIDATION_VERSION = "vertical_trace_validation_v1"
-VERTICAL_TRACE_STATE_KEY = "vertical_trace_contract_version"
-VERTICAL_TRACE_MODE_STATE_KEY = "vertical_trace_mode"
 # Trace findings always block (owner decision 2026-11-18); the report keeps its mode field.
 VERTICAL_TRACE_MODES = frozenset({"enforce"})
 TRACE_LAYERS = frozenset({"requirement", "design", "implementation", "verification"})
