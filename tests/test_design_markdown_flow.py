@@ -17,7 +17,7 @@ from unittest.mock import patch
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import event_scope
-from sdlc_harness.llm.client import LlmCompletion
+from sdlc_harness.llm.types import LlmCompletion
 from sdlc_harness.llm.phase_worker import pin_phase_worker
 from sdlc_harness.llm.step_review import LlmStepReviewRequired
 from sdlc_harness.storage.runtime import RuntimeStore

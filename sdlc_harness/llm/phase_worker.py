@@ -5,7 +5,7 @@ from pathlib import Path
 
 from ..core.config import Settings
 from ..core.errors import HarnessError
-from .client import LlmCompletion
+from .types import LlmCompletion
 from .codex import CodexWorker
 from .opencode import OpenCodeWorker
 

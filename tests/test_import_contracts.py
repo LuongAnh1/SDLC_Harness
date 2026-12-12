@@ -8,6 +8,26 @@ import sys
 import unittest
 
 
+def _is_h_api_module(name: str) -> bool:
+    # llm.opencode stays until R3 removes OpenCode: CodexPhaseWorker still subclasses OpenCodeWorker.
+    # workflows.graph stays until R3.5 removes the H-API workflow nodes.
+    # verification.runner stays until R3.6 removes the H-API verification lanes.
+    if name in {"llm.client", "llm.fake", "workflows.approval", "workflows.phase1", "workflows.phase2",
+                "workflows.phase3", "workflows.phase4"} or name.startswith("workflows.phase4_"):
+        return True
+    package, _, child = name.partition(".")
+    if package != "agents":
+        return False
+    role, _, module = child.partition(".")
+    if not module or role not in {"designer", "developer", "requirements", "validator", "tester"}:
+        return False
+    return not (child.startswith("developer.hoc_") or child in {
+        "designer.design_self_check", "designer.design_trace_v1",
+        "developer.plan_graph_v1", "developer.plan_planner_v1",
+        "requirements.answers", "requirements.source_tools", "requirements.trace_v1",
+    })
+
+
 class ImportContractTests(unittest.TestCase):
     def test_profiles_and_core_public_exports_import_without_order_dependency(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]
@@ -29,6 +49,27 @@ class ImportContractTests(unittest.TestCase):
         )
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    def test_hoc_entries_do_not_load_h_api(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        probe = (
+            "import importlib, sys; importlib.import_module(sys.argv[1]); "
+            "print(*sorted(name for name in sys.modules if name.startswith('sdlc_harness.')), sep=chr(10))"
+        )
+        for module in (
+            "requirement_markdown_flow", "design_markdown_flow", "plan_graph_flow",
+            "hoc_requirement", "hoc_design", "hoc_plan", "hoc_execution", "hoc_execution_flow", "acceptance_lane",
+        ):
+            entry = f"sdlc_harness.workflows.{module}"
+            with self.subTest(entry=entry):
+                result = subprocess.run(
+                    [sys.executable, "-c", probe, entry], cwd=repo_root, capture_output=True,
+                    text=True, encoding="utf-8", errors="replace",
+                )
+                self.assertEqual(result.returncode, 0, f"{entry}: {result.stderr}")
+                forbidden = [name for name in result.stdout.splitlines()
+                             if _is_h_api_module(name.removeprefix("sdlc_harness."))]
+                self.assertFalse(forbidden, f"{entry} loaded H-API: {', '.join(forbidden)}")
 
 
 if __name__ == "__main__":

@@ -34,7 +34,7 @@ from ..agents.requirements.trace_v1 import (
 from ..core.config import Settings, phase1_llm_call_options
 from ..core.errors import HarnessError
 from ..events import event_scope, update_current_state
-from ..llm.client import LlmCompletion
+from ..llm.types import LlmCompletion
 from ..llm.opencode import OpenCodeWorker
 from ..llm.phase_worker import phase_worker
 from ..llm.step_review import ReviewableLlmClient

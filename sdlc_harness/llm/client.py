@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 from collections import Counter
-from dataclasses import dataclass, field
 import hashlib
 import http.client
 import json
@@ -22,20 +21,11 @@ import time
 from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..events import emit_current
+from .types import LlmCompletion, strip_code_fence
 
 
 # shortcut: fixed 2 retries, move to config if providers need tuning
 LLM_TRANSPORT_RETRY_DELAYS = (1.0, 3.0)
-
-
-@dataclass(frozen=True)
-class LlmCompletion:
-    """Nội dung cùng metadata cần để chẩn đoán output bị cắt hoặc sai schema."""
-
-    content: str
-    finish_reason: str = ""
-    usage: dict[str, object] = field(default_factory=dict)
-    reasoning_content: str = ""
 
 
 class BudgetedLlmClient:
@@ -501,15 +491,3 @@ def _call_category(system: str) -> str:
     if "designer" in lowered:
         return "designer_draft"
     return "other"
-
-
-def strip_code_fence(text: str) -> str:
-    """Bỏ markdown code fence nếu model bọc toàn bộ output trong fence."""
-
-    stripped = text.strip()
-    if not stripped.startswith("```"):
-        return stripped
-    lines = stripped.splitlines()
-    if len(lines) >= 2 and lines[-1].strip() == "```":
-        return "\n".join(lines[1:-1]).strip()
-    return stripped

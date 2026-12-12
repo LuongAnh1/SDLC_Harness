@@ -38,7 +38,7 @@ from ..agents.designer import design_self_check
 from ..agents.designer import design_trace_v1 as dt
 from ..core.config import Settings
 from ..core.errors import HarnessError
-from ..llm.client import LlmCompletion
+from ..llm.types import LlmCompletion
 from ..llm.opencode import OpenCodeWorker
 from ..llm.phase_worker import CodexPhaseWorker, phase_worker
 from ..llm.step_review import LlmStepReviewRequired, ReviewableLlmClient

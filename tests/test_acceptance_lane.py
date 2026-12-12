@@ -22,7 +22,7 @@ from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore, emit_current
 from sdlc_harness.interfaces.cli import build_parser, command_from_args
-from sdlc_harness.llm.client import LlmCompletion
+from sdlc_harness.llm.types import LlmCompletion
 from sdlc_harness.llm.codex import CodexTurn
 from sdlc_harness.profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot
 from sdlc_harness.storage import RuntimeStore

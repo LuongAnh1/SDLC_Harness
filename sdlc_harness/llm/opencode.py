@@ -19,7 +19,7 @@ from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..events import emit_current
 from ..workspaces.manager import RunWorkspaceManager
-from .client import LlmCompletion, strip_code_fence
+from .types import LlmCompletion, strip_code_fence
 
 
 _AGENT = "sdlc-requirement"

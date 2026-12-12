@@ -22,7 +22,7 @@ from ..events import emit_current
 from ..storage.runtime import RuntimeStore
 from ..verification.runner import _kill_process_tree
 from ..workspaces.manager import WorkspaceFileLock
-from .client import LlmCompletion
+from .types import LlmCompletion
 
 _ROLE = re.compile(r"[a-z][a-z0-9-]{0,40}")
 _THREAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
