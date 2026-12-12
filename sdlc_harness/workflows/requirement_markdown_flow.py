@@ -31,7 +31,7 @@ from ..agents.requirements.trace_v1 import (
     frame_issues,
     parse_markdown_frame,
 )
-from ..core.config import Settings, phase1_llm_call_options
+from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..events import event_scope, update_current_state
 from ..llm.types import LlmCompletion
@@ -470,10 +470,10 @@ class _MarkdownFlow:
         self.review_worker = phase_worker(settings, run_id=run_id, pin=phase_worker_config, reviewer=True)
         self.review_mode = step_review if step_review.get("enabled") else {"review_input": False, "review_output": False}
         self.refiner_timeout = int(
-            phase1_llm_call_options(settings, "refiner_synthesis").get("timeout_seconds") or settings.llm_timeout_seconds
+            settings.refiner_synthesis_timeout_seconds or settings.llm_timeout_seconds
         )
         self.reviewer_timeout = int(
-            phase1_llm_call_options(settings, "coverage").get("timeout_seconds") or settings.llm_timeout_seconds
+            settings.coverage_timeout_seconds or settings.llm_timeout_seconds
         )
         self.source_text = catalog.source_text_by_id[source.source_id]
         self.record_path = store.artifact_path(run_id, FLOW_RECORD)

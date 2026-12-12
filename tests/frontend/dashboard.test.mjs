@@ -23,30 +23,28 @@ test("shows only API-backed actions and hides all actions while busy", () => {
   assert.deepEqual(dashboard.visibleActions(run, schema, true), []);
 });
 
-test("repair summary prefers observed event limits and keeps configured defaults", () => {
+test("repair summary shows only limits recorded by the run", () => {
   const result = dashboard.repairSummary(
     { implementation_repair_iterations: 2, qa_repair_iterations: 1, quality_reports: {} },
     [{ type: "repair_iteration_started", data: { repair_phase: "implementation", limit: 5 } }],
-    { workflow: { repair_defaults: { design: 2, plan: 2, implementation: 3, qa: 3 } } },
   );
   assert.deepEqual(result.map(({ id, used, limit }) => ({ id, used, limit })), [
-    { id: "design", used: 0, limit: 2 },
-    { id: "plan", used: 0, limit: 2 },
+    { id: "design", used: 0, limit: null },
+    { id: "plan", used: 0, limit: null },
     { id: "implementation", used: 2, limit: 5 },
-    { id: "qa", used: 1, limit: 3 },
+    { id: "qa", used: 1, limit: null },
   ]);
 });
 
-test("repair summary keeps configured limit when repair event omits it", () => {
+test("repair summary leaves the limit unknown when an event omits it", () => {
   const result = dashboard.repairSummary(
     { implementation_repair_iterations: 4, quality_reports: {} },
     [{ type: "repair_iteration_started", data: { repair_phase: "implementation", iteration: 4 } }],
-    { workflow: { repair_defaults: { design: 2, plan: 3, implementation: 4, qa: 1 } } },
   );
   const implementation = result.find(({ id }) => id === "implementation");
   assert.deepEqual(
     { used: implementation.used, limit: implementation.limit },
-    { used: 4, limit: 4 },
+    { used: 4, limit: null },
   );
 });
 

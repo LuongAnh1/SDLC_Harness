@@ -12,9 +12,6 @@ from typing import TYPE_CHECKING
 from ..core.errors import HarnessError
 from .model import ProjectProfile
 from .snapshot import read_profile_snapshot
-from .planning import PlanningPathPolicy
-from .signature import implementation_signature_contract_issues
-from ..core.coerce import dict_items as _dict_items, string_items as _string_items
 
 if TYPE_CHECKING:
     from .snapshot import ProfileSnapshotV1
@@ -33,8 +30,6 @@ _CATALOG_STAGE_ALIASES = {
     "browser_capture": "browser_e2e",
     "repository_e2e": "browser_e2e",
 }
-COMPONENT_AWARE_PROFILED_IMPLEMENTATION_PLAN_VERSION = "implementation_plan_structured_v5"
-UNIT_AWARE_PROFILED_DEVELOPER_WORK_PACKET_SCHEMA_VERSION = "developer_work_packet_profiled_v3"
 _ACTIVE_STAGE_IDS_BY_POLICY = {
     VERIFICATION_STAGE_POLICY_VERSION: {
         "typescript_fullstack_v1": (
@@ -159,35 +154,6 @@ _STAGE_CAPABILITIES_BY_PROJECT = {
 
 
 @dataclass(frozen=True)
-class BrowserStageFacts:
-    """Harness-owned browser-stage facts of a project profile; the target manifest stays unchanged."""
-
-    # Build-time flag the Harness sets to "1" only for browser stages.
-    demo_flag_env_key: str
-    # Where the web component's production build lands; scanned for demo literals (R3).
-    build_output_dir: str
-    # The component whose sources make up that browser bundle.
-    browser_component_id: str
-
-
-_BROWSER_STAGE_FACTS_BY_PROJECT = {
-    "typescript_fullstack_v1": BrowserStageFacts(
-        demo_flag_env_key="VITE_SDLC_DEMO_RUNTIME",
-        build_output_dir="apps/web/dist",
-        browser_component_id="web",
-    ),
-}
-_PROHIBITED_EXECUTION_FIELDS = {
-    "command",
-    "argv",
-    "cwd",
-    "env",
-    "timeout",
-    "timeout_seconds",
-}
-
-
-@dataclass(frozen=True)
 class VerificationStagePolicy:
     """Danh sách stage bất biến mà Phase 3 được phép tham chiếu."""
 
@@ -254,85 +220,6 @@ def _repository_unit_capability(environment: object) -> str:
     )
 
 
-def profiled_plan_contract_issues(
-    structured_plan: dict[str, object],
-    *,
-    planning_policy: PlanningPathPolicy,
-    verification_policy: VerificationStagePolicy,
-    class_graph: dict[str, object] | None = None,
-) -> list[str]:
-    """Kiểm contract profiled plan tại cả Validator và ranh giới Phase 4."""
-
-    issues: list[str] = []
-    if verification_policy.project_profile_id != planning_policy.project_profile_id:
-        issues.append("Verification stages do not belong to the planning project profile.")
-    if structured_plan.get("version") != COMPONENT_AWARE_PROFILED_IMPLEMENTATION_PLAN_VERSION:
-        issues.append(
-            f"Profiled implementation plan version must be `{COMPONENT_AWARE_PROFILED_IMPLEMENTATION_PLAN_VERSION}`."
-        )
-    planning_profile = structured_plan.get("planning_profile")
-    if not isinstance(planning_profile, dict) or planning_profile != planning_policy.metadata():
-        issues.append("Structured plan planning_profile does not match the frozen run profile.")
-
-    for field_path in profiled_execution_field_paths(structured_plan):
-        issues.append(f"Profiled implementation plan must not contain execution field: {field_path}")
-
-    actual_stage_ids = _string_items(structured_plan.get("verification_stage_ids"))
-    expected_stage_ids = list(verification_policy.stage_ids)
-    if actual_stage_ids != expected_stage_ids:
-        issues.append("Implementation plan verification_stage_ids do not match the frozen project profile.")
-
-    test_intents = _dict_items(structured_plan.get("test_intents"))
-    if not test_intents:
-        issues.append("Implementation plan has no test intent block.")
-    allowed_stage_ids = set(verification_policy.stage_ids)
-    for item in test_intents:
-        stage_id = str(item.get("stage_id") or "").strip()
-        if not stage_id:
-            issues.append("A profiled test intent is missing stage_id.")
-        elif stage_id not in allowed_stage_ids:
-            issues.append(f"Test intent references an unsupported verification stage: {stage_id}")
-        elif verification_policy.owner_for_stage(stage_id) != DEVELOPER_INTENT_STAGE_OWNER:
-            issues.append(
-                f"Developer test intent cannot claim verification stage owned by "
-                f"{verification_policy.owner_for_stage(stage_id)}: {stage_id}"
-            )
-    issues.extend(
-        implementation_signature_contract_issues(
-            structured_plan.get("implementation_signature_contract"),
-            planning_policy=planning_policy,
-            mappings=_dict_items(structured_plan.get("design_mappings")),
-            class_graph=class_graph,
-            enforce_design_method_arity=False,
-            reject_placeholder_only=True,
-            bind_to_mapped_symbol=True,
-        )
-    )
-    return issues
-
-
-def is_profiled_work_packet_schema(value: object) -> bool:
-    """Nhận diện cả packet hiện hành và packet profiled lịch sử."""
-
-    return value == UNIT_AWARE_PROFILED_DEVELOPER_WORK_PACKET_SCHEMA_VERSION
-
-
-def profiled_execution_field_paths(value: object, *, path: str = "$") -> list[str]:
-    """Tìm field thực thi bị cấm mà không diễn giải nội dung do LLM sinh."""
-
-    paths: list[str] = []
-    if isinstance(value, dict):
-        for key, item in value.items():
-            child_path = f"{path}.{key}"
-            if str(key) in _PROHIBITED_EXECUTION_FIELDS:
-                paths.append(child_path)
-            paths.extend(profiled_execution_field_paths(item, path=child_path))
-    elif isinstance(value, list):
-        for index, item in enumerate(value):
-            paths.extend(profiled_execution_field_paths(item, path=f"{path}[{index}]"))
-    return paths
-
-
 def build_verification_stage_policy(*, project: ProjectProfile) -> VerificationStagePolicy:
     """Tạo policy chỉ chứa stage ID, không chứa dữ liệu có thể thực thi."""
 
@@ -380,35 +267,6 @@ def build_verification_stage_policy_version(
             else ()
         ),
     )
-
-
-def build_runtime_closure_stage_policy(*, project: ProjectProfile) -> VerificationStagePolicy:
-    """The closure verification suite; pinned in run state, independent of profile_snapshot."""
-
-    return build_verification_stage_policy_version(
-        project=project,
-        policy_version=RUNTIME_CLOSURE_STAGE_POLICY_VERSION,
-    )
-
-
-def build_browser_stage_policy(*, project: ProjectProfile) -> VerificationStagePolicy:
-    """The browser-stage suite (closure suite + browser_capture); pinned in run state."""
-
-    return build_verification_stage_policy_version(
-        project=project,
-        policy_version=BROWSER_STAGE_POLICY_VERSION,
-    )
-
-
-def browser_stage_facts(project_profile_id: str, *, run_id: str | None = None) -> BrowserStageFacts:
-    facts = _BROWSER_STAGE_FACTS_BY_PROJECT.get(project_profile_id)
-    if facts is None:
-        raise HarnessError(
-            "verification_stage_policy_invalid",
-            f"Project profile has no browser-stage facts: {project_profile_id}",
-            run_id=run_id,
-        )
-    return facts
 
 
 def verification_policy_for_state(

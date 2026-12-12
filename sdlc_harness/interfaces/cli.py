@@ -20,20 +20,17 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--dataset", required=True)
     start.add_argument("--use-case", required=True)
     start.add_argument("--requested-by", required=True)
-    start.add_argument("--llm-mode", choices=["fake", "deepseek", "openai_compatible"], default=None)
     _add_sync_mode_argument(start)
     start.add_argument("--runtime-root", default=None)
 
     start_jira = subparsers.add_parser("start-from-jira")
     start_jira.add_argument("--issue-key", required=True)
     start_jira.add_argument("--requested-by", required=True)
-    start_jira.add_argument("--llm-mode", choices=["fake", "deepseek", "openai_compatible"], default=None)
     _add_sync_mode_argument(start_jira)
     start_jira.add_argument("--runtime-root", default=None)
 
     status = subparsers.add_parser("get-status")
     status.add_argument("--run-id", required=True)
-    status.add_argument("--llm-mode", choices=["fake", "deepseek", "openai_compatible"], default=None)
     status.add_argument("--runtime-root", default=None)
 
     acceptance = subparsers.add_parser("acceptance-lane")
@@ -52,9 +49,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     continue_run = subparsers.add_parser("continue-run")
     continue_run.add_argument("--run-id", required=True)
-    continue_run.add_argument("--llm-mode", choices=["fake", "deepseek", "openai_compatible"], default=None)
-    continue_run.add_argument("--implementation-repair-limit", default=None)
-    continue_run.add_argument("--implementation-plan-repair-limit", default=None)
     continue_run.add_argument("--step-review", action="store_true")
     continue_run.add_argument("--step-review-input", action="store_true")
     continue_run.add_argument("--step-review-output", action="store_true")
@@ -69,13 +63,11 @@ def build_parser() -> argparse.ArgumentParser:
     adjust_budget.add_argument("--budget-id", required=True)
     adjust_budget.add_argument("--limit", required=True)
     adjust_budget.add_argument("--reason", required=True)
-    adjust_budget.add_argument("--llm-mode", choices=["fake", "deepseek", "openai_compatible"], default=None)
     adjust_budget.add_argument("--runtime-root", default=None)
 
     restart_plan = subparsers.add_parser("restart-plan")
     restart_plan.add_argument("--run-id", required=True)
     restart_plan.add_argument("--reason", required=True)
-    restart_plan.add_argument("--llm-mode", choices=["fake", "deepseek", "openai_compatible"], default=None)
     restart_plan.add_argument("--runtime-root", default=None)
 
     restart_execution = subparsers.add_parser("restart-execution")
@@ -108,11 +100,6 @@ def build_parser() -> argparse.ArgumentParser:
     approve = subparsers.add_parser("approve-checkpoint")
     approve.add_argument("--run-id", required=True)
     approve.add_argument("--checkpoint-id", default=None)
-    approve.add_argument("--llm-mode", choices=["fake", "deepseek", "openai_compatible"], default=None)
-    approve.add_argument("--design-repair-limit", default=None)
-    approve.add_argument("--design-llm-call-budget", default=None)
-    approve.add_argument("--implementation-plan-repair-limit", default=None)
-    approve.add_argument("--implementation-repair-limit", default=None)
     _add_sync_mode_argument(approve)
     approve.add_argument("--runtime-root", default=None)
 
@@ -121,15 +108,8 @@ def build_parser() -> argparse.ArgumentParser:
     answer_markdown.add_argument("--answered-by", required=True)
     answer_markdown.add_argument("--answer", dest="answers", action="append", default=[], metavar="ID=ANSWER",
                                 help="Repeat for each question. Omitted answers use their recommended defaults.")
-    answer_markdown.add_argument("--llm-mode", choices=["fake", "deepseek", "openai_compatible"], default=None)
     _add_sync_mode_argument(answer_markdown)
     answer_markdown.add_argument("--runtime-root", default=None)
-
-    prepare_target = subparsers.add_parser("prepare-target-repo")
-    prepare_target.add_argument("--init-codegraph", action="store_true")
-    prepare_target.add_argument("--target-repo", default=None)
-    prepare_target.add_argument("--target-remote", default=None)
-    prepare_target.add_argument("--runtime-root", default=None)
 
     adopt_workspace = subparsers.add_parser("adopt-run-workspace")
     adopt_workspace.add_argument("--run-id", required=True)
@@ -171,22 +151,12 @@ _COMMAND_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "adjust-budget": ("run_id", "budget_id", "limit", "reason"),
     "approve-checkpoint": ("run_id", "checkpoint_id"),
     "answer-markdown-questions": ("run_id", "answers", "answered_by"),
-    "prepare-target-repo": ("init_codegraph",),
     "adopt-run-workspace": ("run_id",),
     "cleanup-run-workspace": ("run_id",),
 }
 
 _SETTINGS_OVERRIDE_ARGUMENTS: dict[str, str] = {
-    "llm_mode": "SDLC_LLM_MODE",
-    "design_repair_limit": "SDLC_DESIGN_REPAIR_LIMIT",
-    "design_llm_call_budget": "SDLC_DESIGN_LLM_CALL_BUDGET",
-    "uiux_skill_root": "SDLC_UIUX_SKILL_ROOT",
-    "uiux_skill_timeout_seconds": "SDLC_UIUX_SKILL_TIMEOUT_SECONDS",
-    "implementation_plan_repair_limit": "SDLC_IMPLEMENTATION_PLAN_REPAIR_LIMIT",
-    "implementation_repair_limit": "SDLC_IMPLEMENTATION_REPAIR_LIMIT",
     "sync_mode": "SDLC_SYNC_MODE",
-    "target_repo": "SDLC_TARGET_REPO_PATH",
-    "target_remote": "SDLC_TARGET_REPO_REMOTE",
 }
 
 
@@ -252,4 +222,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(main())
-

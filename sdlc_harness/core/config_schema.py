@@ -9,126 +9,6 @@ from .errors import HarnessError
 
 MASKED_SECRET_VALUE = "********"
 _PROJECT_PROFILE_OPTIONS = list_project_profile_ids()
-PHASE1_LLM_PROFILE_DEFAULTS: dict[str, dict[str, object]] = {
-    "refiner_list": {"label": "Refiner source list", "effort": "none", "max_tokens": 2048, "timeout": 90},
-    "refiner_navigation": {"label": "Refiner source navigation", "effort": "low", "max_tokens": 4096, "timeout": 90},
-    "refiner_synthesis": {"label": "Refiner synthesis", "effort": "high", "max_tokens": 65536, "timeout": 300},
-    "refiner_repair": {"label": "Refiner repair", "effort": "high", "max_tokens": 32768, "timeout": 180},
-    "refiner_final_repair": {"label": "Refiner final repair", "effort": "max", "max_tokens": 65536, "timeout": 300},
-    "coverage": {"label": "Requirement coverage", "effort": "high", "max_tokens": 49152, "timeout": 300},
-    "interpretation_repair": {"label": "Interpretation repair", "effort": "high", "max_tokens": 32768, "timeout": 300},
-    "clarification": {"label": "Clarification update", "effort": "high", "max_tokens": 16384, "timeout": 180},
-    "clarification_repair": {"label": "Clarification repair", "effort": "max", "max_tokens": 65536, "timeout": 300},
-}
-PHASE2_LLM_PROFILE_DEFAULTS: dict[str, dict[str, object]] = {
-    "designer_delta": {
-        "label": "Designer graph delta",
-        "effort": "high",
-        "max_tokens": 65536,
-        "timeout": 300,
-    },
-    "designer_repair": {
-        "label": "Designer repair",
-        "effort": "max",
-        "max_tokens": 65536,
-        "timeout": 600,
-    },
-    "design_validator": {
-        "label": "Design semantic validator",
-        "effort": "high",
-        "max_tokens": 65536,
-        "timeout": 600,
-    },
-}
-PHASE3_LLM_PROFILE_DEFAULTS: dict[str, dict[str, object]] = {
-    "developer_plan": {
-        "label": "Implementation plan developer",
-        "effort": "high",
-        "max_tokens": 49152,
-        "timeout": 420,
-    },
-    "plan_validator": {
-        "label": "Implementation plan semantic validator",
-        "effort": "high",
-        "max_tokens": 32768,
-        "timeout": 300,
-    },
-    "developer_repair": {
-        "label": "Implementation plan developer repair",
-        "effort": "max",
-        "max_tokens": 65536,
-        "timeout": 600,
-    },
-}
-PHASE4_LLM_PROFILE_DEFAULTS: dict[str, dict[str, object]] = {
-    "code_validator": {
-        "label": "Code semantic validator",
-        "model": "deepseek-flash",
-        "effort": "high",
-        "max_tokens": 32768,
-        "timeout": 600,
-    },
-    "developer_action": {
-        "label": "Developer action",
-        "model": "deepseek-flash",
-        "effort": "high",
-        "max_tokens": 32768,
-        "timeout": 600,
-    },
-    "developer_repair": {
-        "label": "Developer repair action",
-        "model": "deepseek-flash",
-        "effort": "max",
-        "max_tokens": 32768,
-        "timeout": 600,
-    },
-    "closure_planner": {
-        "label": "Runtime closure planner",
-        "model": "deepseek-flash",
-        "effort": "high",
-        "max_tokens": 32768,
-        "timeout": 600,
-    },
-    "closure_validator": {
-        "label": "Runtime closure validator",
-        "model": "deepseek-flash",
-        "effort": "high",
-        "max_tokens": 32768,
-        "timeout": 600,
-    },
-    "journey_planner": {
-        "label": "Browser journey planner",
-        "model": "deepseek-flash",
-        "effort": "high",
-        "max_tokens": 32768,
-        "timeout": 600,
-        "accepts_images": False,
-    },
-    "polish_planner": {
-        "label": "UI polish planner",
-        "model": "deepseek-flash",
-        "effort": "high",
-        "max_tokens": 32768,
-        "timeout": 600,
-        "accepts_images": True,
-    },
-    "polish_validator": {
-        "label": "UI polish validator",
-        "model": "deepseek-flash",
-        "effort": "high",
-        "max_tokens": 32768,
-        "timeout": 600,
-        "accepts_images": True,
-    },
-    "browser_qa_validator": {
-        "label": "Browser QA validator",
-        "model": "deepseek-flash",
-        "effort": "high",
-        "max_tokens": 32768,
-        "timeout": 600,
-        "accepts_images": True,
-    },
-}
 
 
 def _field(
@@ -166,186 +46,6 @@ def _field(
     return value
 
 
-def _phase1_llm_fields() -> tuple[dict[str, object], ...]:
-    fields: list[dict[str, object]] = []
-    for profile_name, defaults in PHASE1_LLM_PROFILE_DEFAULTS.items():
-        prefix = f"SDLC_PHASE1_{profile_name.upper()}"
-        label = str(defaults["label"])
-        fields.extend(
-            (
-                _field(
-                    f"{prefix}_MODEL",
-                    f"{label} model",
-                    "string",
-                    "",
-                    "Để trống để dùng SDLC_LLM_MODEL; có thể chọn model riêng cho call này.",
-                ),
-                _field(
-                    f"{prefix}_THINKING_EFFORT",
-                    f"{label} thinking",
-                    "enum",
-                    defaults["effort"],
-                    "Mức reasoning riêng cho call Phase 1.",
-                    options=("none", "low", "high", "max"),
-                ),
-                _field(
-                    f"{prefix}_MAX_TOKENS",
-                    f"{label} max tokens",
-                    "integer",
-                    defaults["max_tokens"],
-                    "Trần output gồm cả reasoning và JSON cuối.",
-                    minimum=1024,
-                    maximum=384000,
-                ),
-                _field(
-                    f"{prefix}_TIMEOUT_SECONDS",
-                    f"{label} timeout",
-                    "integer",
-                    defaults["timeout"],
-                    "Timeout riêng cho call Phase 1, tính bằng giây.",
-                    minimum=1,
-                    maximum=1800,
-                ),
-            )
-        )
-    return tuple(fields)
-
-
-def _phase2_llm_fields() -> tuple[dict[str, object], ...]:
-    fields: list[dict[str, object]] = []
-    for profile_name, defaults in PHASE2_LLM_PROFILE_DEFAULTS.items():
-        prefix = f"SDLC_PHASE2_{profile_name.upper()}"
-        label = str(defaults["label"])
-        fields.extend(
-            (
-                _field(
-                    f"{prefix}_MODEL",
-                    f"{label} model",
-                    "string",
-                    "",
-                    "Để trống để dùng SDLC_LLM_MODEL; có thể chọn model riêng cho call này.",
-                ),
-                _field(
-                    f"{prefix}_THINKING_EFFORT",
-                    f"{label} thinking",
-                    "enum",
-                    defaults["effort"],
-                    "Mức reasoning riêng cho call Phase 2.",
-                    options=("none", "low", "high", "max"),
-                ),
-                _field(
-                    f"{prefix}_MAX_TOKENS",
-                    f"{label} max tokens",
-                    "integer",
-                    defaults["max_tokens"],
-                    "Trần output gồm cả reasoning và JSON cuối.",
-                    minimum=1024,
-                    maximum=384000,
-                ),
-                _field(
-                    f"{prefix}_TIMEOUT_SECONDS",
-                    f"{label} timeout",
-                    "integer",
-                    defaults["timeout"],
-                    "Timeout riêng cho call Phase 2, tính bằng giây.",
-                    minimum=1,
-                    maximum=1800,
-                ),
-            )
-        )
-    return tuple(fields)
-
-
-def _phase3_llm_fields() -> tuple[dict[str, object], ...]:
-    fields: list[dict[str, object]] = []
-    for profile_name, defaults in PHASE3_LLM_PROFILE_DEFAULTS.items():
-        prefix = f"SDLC_PHASE3_{profile_name.upper()}"
-        label = str(defaults["label"])
-        fields.extend(
-            (
-                _field(
-                    f"{prefix}_MODEL",
-                    f"{label} model",
-                    "string",
-                    "",
-                    "Để trống để dùng SDLC_LLM_MODEL; có thể chọn model riêng cho call này.",
-                ),
-                _field(
-                    f"{prefix}_THINKING_EFFORT",
-                    f"{label} thinking",
-                    "enum",
-                    defaults["effort"],
-                    "Mức reasoning riêng cho call Phase 3.",
-                    options=("none", "low", "high", "max"),
-                ),
-                _field(
-                    f"{prefix}_MAX_TOKENS",
-                    f"{label} max tokens",
-                    "integer",
-                    defaults["max_tokens"],
-                    "Trần output gồm cả reasoning và JSON cuối.",
-                    minimum=1024,
-                    maximum=384000,
-                ),
-                _field(
-                    f"{prefix}_TIMEOUT_SECONDS",
-                    f"{label} timeout",
-                    "integer",
-                    defaults["timeout"],
-                    "Timeout riêng cho call Phase 3, tính bằng giây.",
-                    minimum=1,
-                    maximum=1800,
-                ),
-            )
-        )
-    return tuple(fields)
-
-
-def _phase4_llm_fields() -> tuple[dict[str, object], ...]:
-    fields: list[dict[str, object]] = []
-    for profile_name, defaults in PHASE4_LLM_PROFILE_DEFAULTS.items():
-        prefix = f"SDLC_PHASE4_{profile_name.upper()}"
-        label = str(defaults["label"])
-        fields.extend(
-            (
-                _field(
-                    f"{prefix}_MODEL",
-                    f"{label} model",
-                    "string",
-                    defaults["model"],
-                    "Model riêng cho call Phase 4; có thể cấu hình lại ở runtime.",
-                ),
-                _field(
-                    f"{prefix}_THINKING_EFFORT",
-                    f"{label} thinking",
-                    "enum",
-                    defaults["effort"],
-                    "Mức reasoning riêng cho call Phase 4.",
-                    options=("none", "low", "high", "max"),
-                ),
-                _field(
-                    f"{prefix}_MAX_TOKENS",
-                    f"{label} max tokens",
-                    "integer",
-                    defaults["max_tokens"],
-                    "Trần output gồm cả reasoning và JSON action cuối.",
-                    minimum=1024,
-                    maximum=384000,
-                ),
-                _field(
-                    f"{prefix}_TIMEOUT_SECONDS",
-                    f"{label} timeout",
-                    "integer",
-                    defaults["timeout"],
-                    "Timeout riêng cho call Phase 4, tính bằng giây.",
-                    minimum=1,
-                    maximum=1800,
-                ),
-            )
-        )
-    return tuple(fields)
-
-
 CONFIG_SECTIONS: tuple[dict[str, object], ...] = (
     {
         "id": "api",
@@ -363,12 +63,8 @@ CONFIG_SECTIONS: tuple[dict[str, object], ...] = (
     {
         "id": "llm",
         "label": "LLM",
-        "description": "Provider tương thích OpenAI và ngân sách context/output.",
+        "description": "Worker Codex và timeout của Phase 1.",
         "fields": (
-            _field("SDLC_LLM_MODE", "LLM mode", "enum", "fake", "Chọn fake hoặc provider tương thích OpenAI.", options=("fake", "deepseek", "openai_compatible")),
-            _field("SDLC_LLM_API_KEY", "LLM API key", "secret", "", "Secret dùng để gọi model.", secret=True),
-            _field("SDLC_LLM_BASE_URL", "Base URL", "string", "https://api.deepseek.com", "URL gốc, không gồm /chat/completions."),
-            _field("SDLC_LLM_MODEL", "Model", "string", "deepseek-flash", "Tên model gửi trong request."),
             _field("SDLC_PHASE_WORKER", "H-OC Phase 1–3 worker", "enum", "codex",
                    "Worker Requirement, Design và Plan của H-OC, ghim khi tạo run.", options=("codex",)),
             _field("SDLC_PHASE_CODEX_MODEL", "Phase 1–3 Codex model", "string", "gpt-6-luna", "Model viết Requirement, Design và Plan."),
@@ -384,17 +80,7 @@ CONFIG_SECTIONS: tuple[dict[str, object], ...] = (
                 minimum=1,
                 maximum=8,
             ),
-            _field(
-                "SDLC_LLM_THINKING_MODE",
-                "Thinking mode",
-                "enum",
-                "disabled",
-                "Chế độ suy luận của DeepSeek; tắt mặc định để giữ hành vi non-thinking cũ.",
-                options=("disabled", "enabled"),
-            ),
             _field("SDLC_LLM_TIMEOUT_SECONDS", "Timeout", "integer", 90, "Timeout mỗi request LLM, tính bằng giây.", minimum=1),
-            _field("SDLC_LLM_STRUCTURED_MAX_TOKENS", "Structured max tokens", "integer", 8192, "Giới hạn output cho response có cấu trúc.", minimum=1024),
-            _field("SDLC_LLM_CONTEXT_WINDOW_TOKENS", "Context window", "integer", 128000, "Cửa sổ context của model.", minimum=8192),
         ),
     },
     {
@@ -402,23 +88,9 @@ CONFIG_SECTIONS: tuple[dict[str, object], ...] = (
         "label": "Developer & Validation",
         "description": "Giới hạn action, repair và semantic validation.",
         "fields": (
-            _field("SDLC_REQUIREMENT_MAX_TOOL_ACTIONS", "Requirement tool actions", "integer", 12, "Số action tối đa cho Requirement source loop.", minimum=3),
-            _field("SDLC_REQUIREMENT_MAX_ACTION_RETRIES", "Requirement action retries", "integer", 2, "Số lần thử lại action Requirement sai hoặc bị cắt.", minimum=0),
-            _field("SDLC_DEVELOPER_MAX_ACTIONS_PER_ITEM", "Actions per item", "integer", 24, "Số action tối đa cho mỗi work item.", minimum=1),
-            _field("SDLC_DEVELOPER_VERIFICATION_REPAIR_ACTION_RESERVE", "Verification repair reserve", "integer", 6, "Số action dự phòng được mở một lần sau khi verification phát hiện lỗi implementation.", minimum=0),
-            _field("SDLC_DEVELOPER_MAX_ACTION_RETRIES", "Action retries", "integer", 2, "Số lần thử lại action lỗi hoặc bị cắt.", minimum=0),
-            _field("SDLC_DEVELOPER_PACKAGE_TOOL_TIMEOUT_SECONDS", "Package tool timeout", "integer", 120, "Timeout cho npm workspace dependency tool.", minimum=1),
-            _field("SDLC_DEVELOPER_WORKING_MEMORY_EVIDENCE_CHARS", "Working-memory evidence chars", "integer", 96000, "Ngân sách ký tự cho source evidence trong mỗi Developer input.", minimum=8000),
-            _field("SDLC_DESIGN_REPAIR_LIMIT", "Design repair limit", "integer", 3, "Số vòng Designer sửa design.", minimum=0),
-            _field("SDLC_DESIGN_LLM_CALL_BUDGET", "Design LLM call hard cap", "integer", 128, "Cầu dao tổng cho call LLM của Phase 2; action Designer còn được giới hạn theo policy bên dưới.", minimum=1),
-            _field("SDLC_DESIGNER_PARTITION_ACTION_BUDGET", "Designer actions per partition", "integer", 12, "Số action tối đa cho mỗi scenario/component partition; partition mới bắt đầu bộ đếm riêng.", minimum=1),
-            _field("SDLC_DESIGNER_SCENARIO_REPAIR_ACTION_BUDGET", "Designer repair actions per repair target", "integer", 4, "Số action dành cho mỗi lượt repair (scenario@component).", minimum=0),
-            _field("SDLC_DESIGNER_FINALIZATION_ACTION_BUDGET", "Designer finalization actions", "integer", 4, "Số action dự phòng để hoàn tất toàn bộ Design sau các partition.", minimum=0),
-            _field("SDLC_DESIGNER_GLOBAL_ACTION_HARD_CAP", "Designer global action hard cap", "integer", 128, "Chặn trước khi chạy nếu ngân sách tính từ số partition/scenario vượt ngưỡng vận hành này.", minimum=1),
             _field("SDLC_DESIGN_STEP_REVIEW_ENABLED", "Pause Design LLM steps", "boolean", False, "Dừng Phase 2 tại từng input/output LLM để người vận hành kiểm tra."),
             _field("SDLC_DESIGN_STEP_REVIEW_INPUT_ENABLED", "Review Design LLM input", "boolean", True, "Dừng trước khi gửi từng input LLM của Phase 2."),
             _field("SDLC_DESIGN_STEP_REVIEW_OUTPUT_ENABLED", "Review Design LLM output", "boolean", True, "Dừng sau khi nhận từng output LLM của Phase 2."),
-            _field("SDLC_IMPLEMENTATION_PLAN_REPAIR_LIMIT", "Plan repair limit", "integer", 4, "Số vòng sửa implementation plan.", minimum=0),
             _field("SDLC_IMPLEMENTATION_PLAN_STEP_REVIEW_ENABLED", "Pause implementation-plan LLM steps", "boolean", False, "Dừng Phase 3 tại từng input/output LLM để người vận hành kiểm tra."),
             _field("SDLC_IMPLEMENTATION_PLAN_STEP_REVIEW_INPUT_ENABLED", "Review implementation-plan LLM input", "boolean", True, "Dừng trước khi gửi từng input LLM của Phase 3."),
             _field("SDLC_IMPLEMENTATION_PLAN_STEP_REVIEW_OUTPUT_ENABLED", "Review implementation-plan LLM output", "boolean", True, "Dừng sau khi nhận từng output LLM của Phase 3."),
@@ -469,98 +141,17 @@ CONFIG_SECTIONS: tuple[dict[str, object], ...] = (
                 "Vạch RAM khi chia nhóm QA và cấp suất Playwright: safe = mức dự phòng; risky = sàn + một lần chạy trình duyệt (cho nhiều nhóm hơn, hàng đợi Playwright và sàn cứng vẫn canh).",
                 options=("safe", "risky"),
             ),
-            _field("SDLC_IMPLEMENTATION_REPAIR_LIMIT", "Implementation repair limit", "integer", 2, "Số vòng Developer, Verification và Validator.", minimum=0),
-            _field("SDLC_IMPLEMENTATION_VALIDATION_CALL_BUDGET", "Implementation call budget", "integer", 0, "Ngân sách call cho Code Validator; 0 = tự tính 2 x số task review.", minimum=0),
-            _field("SDLC_IMPLEMENTATION_VALIDATION_STEP_REVIEW_ENABLED", "Pause Code Validator LLM steps", "boolean", False, "Dừng Phase 4 tại từng input/output Code Validator để người vận hành kiểm tra."),
-            _field("SDLC_IMPLEMENTATION_VALIDATION_STEP_REVIEW_INPUT_ENABLED", "Review Code Validator input", "boolean", True, "Dừng trước khi gửi từng task Code Validator."),
-            _field("SDLC_IMPLEMENTATION_VALIDATION_STEP_REVIEW_OUTPUT_ENABLED", "Review Code Validator output", "boolean", True, "Dừng sau khi nhận từng output Code Validator."),
-            _field(
-                "SDLC_BROWSER_READINESS_REPAIR_LIMIT",
-                "Browser readiness repair limit",
-                "integer",
-                2,
-                "Số vòng sửa khi kiểm R1–R5 của Browser Readiness fail.",
-                minimum=0,
-            ),
-            _field(
-                "SDLC_BROWSER_JOURNEY_PATCH_LIMIT",
-                "Browser journey patch limit",
-                "integer",
-                2,
-                "Số vòng Journey Planner vá bước không chạy được sau baseline capture.",
-                minimum=0,
-            ),
-            _field(
-                "SDLC_BROWSER_POLISH_REPAIR_LIMIT",
-                "Browser UI Polish repair limit",
-                "integer",
-                2,
-                "Số vòng sửa UI sau verification hoặc semantic review.",
-                minimum=0,
-            ),
-            _field(
-                "SDLC_BROWSER_QA_REPAIR_LIMIT",
-                "Browser QA repair limit",
-                "integer",
-                3,
-                "Số vòng Developer sửa implementation blocker do Browser QA phát hiện.",
-                minimum=0,
-            ),
-            _field(
-                "SDLC_BROWSER_MAX_IMAGES_PER_CALL",
-                "Browser images per LLM call",
-                "integer",
-                12,
-                "Số ảnh browser tối đa được gửi trong một LLM call.",
-                minimum=1,
-            ),
         ),
     },
     {
         "id": "phase1_llm",
         "label": "Phase 1 LLM",
-        "description": "Model, thinking effort, output budget và timeout theo từng loại call Requirement.",
-        "fields": _phase1_llm_fields(),
-    },
-    {
-        "id": "phase2_llm",
-        "label": "Phase 2 LLM",
-        "description": "Model, thinking effort, output budget và timeout theo từng loại call Design.",
-        "fields": _phase2_llm_fields(),
-    },
-    {
-        "id": "phase3_llm",
-        "label": "Phase 3 LLM",
-        "description": "Model, thinking effort, output budget và timeout theo từng loại call Implementation Plan.",
-        "fields": _phase3_llm_fields(),
-    },
-    {
-        "id": "phase4_llm",
-        "label": "Phase 4 Developer LLM",
-        "description": "Model, thinking effort, output budget và timeout cho Developer action và repair.",
-        "fields": _phase4_llm_fields(),
-    },
-    {
-        "id": "phase2_tools",
-        "label": "Phase 2 tools",
-        "description": "CodeGraph và UI/UX guidance cho repo-aware Designer.",
+        "description": "Timeout của Refiner và Reviewer khi xử lý Requirement Markdown.",
         "fields": (
-            _field(
-                "SDLC_UIUX_SKILL_ROOT",
-                "UI/UX skill root",
-                "path",
-                "",
-                "Thư mục chứa scripts/search.py của ui-ux-pro-max; không được công khai trong artifact.",
-            ),
-            _field(
-                "SDLC_UIUX_SKILL_TIMEOUT_SECONDS",
-                "UI/UX skill timeout",
-                "integer",
-                30,
-                "Timeout cho một lượt search read-only.",
-                minimum=1,
-                maximum=300,
-            ),
+            _field("SDLC_PHASE1_REFINER_SYNTHESIS_TIMEOUT_SECONDS", "Refiner synthesis timeout", "integer", 300,
+                   "Timeout của Refiner, tính bằng giây.", minimum=1, maximum=1800),
+            _field("SDLC_PHASE1_COVERAGE_TIMEOUT_SECONDS", "Requirement coverage timeout", "integer", 300,
+                   "Timeout của Reviewer, tính bằng giây.", minimum=1, maximum=1800),
         ),
     },
     {

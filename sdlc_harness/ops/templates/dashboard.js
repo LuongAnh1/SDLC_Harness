@@ -130,8 +130,7 @@ export function timelineEntries(events, operations) {
   return [...eventEntries, ...operationEntries].sort((a, b) => String(b.timestamp || "").localeCompare(String(a.timestamp || "")));
 }
 
-export function repairSummary(run, events, schema) {
-  const defaults = schema?.workflow?.repair_defaults || {};
+export function repairSummary(run, events) {
   const latestLimits = {};
   for (const event of events || []) {
     if (event.type !== "repair_iteration_started") continue;
@@ -143,10 +142,10 @@ export function repairSummary(run, events, schema) {
   }
   const quality = run?.quality_reports || {};
   return [
-    { id: "design", label: "Design", used: Number(quality.design?.repair_iterations ?? quality.design_validation?.repair_iterations ?? 0), limit: latestLimits.design ?? defaults.design ?? 0 },
-    { id: "plan", label: "Implementation Plan", used: Number(quality.implementation_plan?.repair_iterations ?? quality.implementation_plan_review?.repair_iterations ?? 0), limit: latestLimits.implementation_plan ?? defaults.plan ?? 0 },
-    { id: "implementation", label: "Implementation", used: Number(run?.implementation_repair_iterations ?? quality.implementation_repair?.repair_iterations ?? 0), limit: latestLimits.implementation ?? defaults.implementation ?? 0 },
-    { id: "qa", label: "QA", used: Number(run?.qa_repair_iterations ?? quality.qa?.repair_iterations ?? 0), limit: latestLimits.qa ?? defaults.qa ?? 0 },
+    { id: "design", label: "Design", used: Number(quality.design?.repair_iterations ?? quality.design_validation?.repair_iterations ?? 0), limit: latestLimits.design ?? null },
+    { id: "plan", label: "Implementation Plan", used: Number(quality.implementation_plan?.repair_iterations ?? quality.implementation_plan_review?.repair_iterations ?? 0), limit: latestLimits.implementation_plan ?? null },
+    { id: "implementation", label: "Implementation", used: Number(run?.implementation_repair_iterations ?? quality.implementation_repair?.repair_iterations ?? 0), limit: latestLimits.implementation ?? null },
+    { id: "qa", label: "QA", used: Number(run?.qa_repair_iterations ?? quality.qa?.repair_iterations ?? 0), limit: latestLimits.qa ?? null },
   ];
 }
 
@@ -332,7 +331,7 @@ function workflowGraph(run) {
 }
 
 function detailOverview(run) {
-  const repairs = repairSummary(run, state.events, state.schema);
+  const repairs = repairSummary(run, state.events);
   const actions = visibleActions(run, state.schema, Boolean(state.activeOperationId));
   const error = run.last_error ? `<div class="error-box"><strong>${escapeHtml(run.last_error.error_code || "error")}</strong><div>${escapeHtml(run.last_error.message || "Run đang bị chặn.")}</div></div>` : "";
   const checkpoint = run.pending_checkpoint ? `<div class="checkpoint-box"><strong>${escapeHtml(run.pending_checkpoint.type || "checkpoint")}</strong><div class="meta">${escapeHtml(run.pending_checkpoint.checkpoint_id || "")}</div></div>` : "";
@@ -342,7 +341,7 @@ function detailOverview(run) {
       <p class="status-copy">${escapeHtml(run.summary_for_user || "Chưa có mô tả trạng thái.")}</p>${checkpoint}${error}
     </div></section>
     <section class="panel"><div class="panel-head"><h2>Luồng Phase 1–4</h2><span class="meta">current: ${escapeHtml(stageForRun(run, state.schema))}</span></div><div class="panel-body">${workflowGraph(run)}
-      <div class="repair-grid">${repairs.map((item) => `<div class="repair-item"><span class="meta">${escapeHtml(item.label)}</span><strong>${escapeHtml(item.used)} / ${escapeHtml(item.limit)}</strong><span class="meta">iteration / limit</span></div>`).join("")}</div>
+      <div class="repair-grid">${repairs.map((item) => `<div class="repair-item"><span class="meta">${escapeHtml(item.label)}</span><strong>${escapeHtml(item.used)} / ${escapeHtml(item.limit ?? "—")}</strong><span class="meta">iteration / limit</span></div>`).join("")}</div>
     </div></section>
     <section class="panel"><div class="panel-head"><h2>Action khả dụng</h2><span class="meta">sync mặc định: mock</span></div><div class="panel-body"><div class="action-row">${actions.length ? actions.map((action) => `<button type="button" data-run-action="${escapeHtml(action)}" class="${action === "approve_checkpoint" ? "primary" : action === "cleanup_run_workspace" ? "danger" : ""}">${escapeHtml(ACTION_LABELS[action] || action)}</button>`).join("") : '<span class="meta">Không có action API khả dụng ở trạng thái này.</span>'}</div></div></section>`;
 }
@@ -677,8 +676,6 @@ function openAction(action) {
   byId("action-fields").innerHTML = action === "answer_clarification"
     ? `<div class="checkpoint-box"><strong>${escapeHtml(questionId)}</strong><div>${escapeHtml(questionText)}</div></div><label>Câu trả lời<textarea name="answer" required></textarea></label>`
     : "";
-  byId("override-fields").innerHTML = (spec.integer_overrides || []).map((name) => `<label>${escapeHtml(name)}<input type="number" min="${name.includes("trials") || name.includes("budget") ? 1 : 0}" name="${escapeHtml(name)}" placeholder="Giữ mặc định"></label>`).join("");
-  byId("override-panel").hidden = !(spec.integer_overrides || []).length;
   form.elements.sync_mode.value = "mock";
   updateActionConfirmation();
   byId("action-dialog").showModal();
@@ -716,10 +713,6 @@ async function submitActionForm() {
     args.answered_by = operator;
   }
   if (action === "approve_checkpoint" && run.pending_checkpoint?.checkpoint_id) args.checkpoint_id = run.pending_checkpoint.checkpoint_id;
-  for (const name of spec.integer_overrides || []) {
-    const value = form.elements[name]?.value;
-    if (value !== "" && value != null) args[name] = Number(value);
-  }
   await submitWrite(`/api/v1/runs/${encodeURIComponent(run.run_id)}/actions`, {
     action,
     requested_by: operator,

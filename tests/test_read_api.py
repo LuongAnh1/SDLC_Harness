@@ -35,7 +35,6 @@ class ReadApiFixture(unittest.TestCase):
             os.environ,
             {
                 "SDLC_API_TOKEN": self.api_token,
-                "SDLC_LLM_API_KEY": "slice-2-llm-secret",
                 "ATLASSIAN_API_TOKEN": "slice-2-atlassian-secret",
             },
         )
@@ -77,7 +76,7 @@ class ReadApiFixture(unittest.TestCase):
             "workspace": {"worktree_path": str(self.root / "private-worktree")},
             "summary_for_user": (
                 f"See https://example.test/result at {self.root}; "
-                "credential=slice-2-llm-secret"
+                "credential=slice-2-atlassian-secret"
             ),
             "llm": {"mode": "fake", "model": "test"},
             "developer_execution": {},
@@ -203,7 +202,7 @@ class ApplicationReadServiceTests(ReadApiFixture):
         self.assertIn("https://example.test/result", encoded)
         self.assertNotIn(str(self.root), encoded)
         self.assertNotIn(self.api_token, encoded)
-        self.assertNotIn("slice-2-llm-secret", encoded)
+        self.assertNotIn("slice-2-atlassian-secret", encoded)
         self.assertEqual(result["workspace"]["worktree_path"], "<local-path>")
 
     def test_get_run_exposes_deferred_requirement_handoff_metadata(self) -> None:

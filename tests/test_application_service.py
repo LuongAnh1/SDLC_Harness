@@ -42,10 +42,6 @@ class ApplicationCommandTests(unittest.TestCase):
                 "continue-run",
                 "--run-id",
                 "run_1",
-                "--llm-mode",
-                "fake",
-                "--implementation-repair-limit",
-                "4",
                 "--step-review",
                 "--step-review-call-id",
                 "plan-1-input",
@@ -79,8 +75,6 @@ class ApplicationCommandTests(unittest.TestCase):
         self.assertEqual(
             dict(command.settings_overrides),
             {
-                "SDLC_LLM_MODE": "fake",
-                "SDLC_IMPLEMENTATION_REPAIR_LIMIT": "4",
                 "SDLC_SYNC_MODE": "real",
             },
         )
@@ -125,7 +119,6 @@ class ApplicationServiceTests(unittest.TestCase):
             arguments=arguments,
             settings_overrides=overrides
             or {
-                "SDLC_LLM_MODE": "fake",
                 "SDLC_SYNC_MODE": "mock",
                 "SDLC_PROJECT_PROFILE": "typescript_fullstack_v1",
             },
@@ -256,7 +249,7 @@ class ApplicationServiceTests(unittest.TestCase):
         command = self.command(
             "start-or-get-run",
             {"dataset": "eTour", "use_case": "UC1", "requested_by": "owner"},
-            overrides={"SDLC_LLM_MODE": "fake", "SDLC_PROJECT_PROFILE": "", "SDLC_PHASE_WORKER": "codex"},
+            overrides={"SDLC_PROJECT_PROFILE": "", "SDLC_PHASE_WORKER": "codex"},
         )
 
         with patch("sdlc_harness.application.service.HocRequirementWorkflow") as workflow_type:
@@ -372,16 +365,6 @@ class ApplicationServiceTests(unittest.TestCase):
         self.assertEqual(context.exception.error_code, "workspace_path_invalid")
         workflow_type.assert_not_called()
 
-    def test_prepare_target_repo_dispatches_operator_flag(self) -> None:
-        with patch("sdlc_harness.application.service.TargetRepoPreparationWorkflow") as workflow_type:
-            workflow_type.return_value.prepare.return_value = {"ok": True}
-
-            self.service.execute(
-                self.command("prepare-target-repo", {"init_codegraph": True})
-            )
-
-        workflow_type.return_value.prepare.assert_called_once_with(init_codegraph=True)
-
     def assert_h_api_refusal(self, name: str, **arguments: object) -> None:
         with patch.object(self.service, "_execute_unlocked") as dispatch:
             with self.assertRaises(HarnessError) as ctx:
@@ -396,7 +379,7 @@ class ApplicationServiceTests(unittest.TestCase):
             with self.subTest(command=name), patch.object(self.service, "_execute_unlocked") as dispatch:
                 with self.assertRaises(HarnessError) as ctx:
                     self.service.execute(self.command(name, {**source, "requested_by": "owner"}, {
-                        "SDLC_PHASE_WORKER": "opencode", "SDLC_LLM_MODE": "fake",
+                        "SDLC_PHASE_WORKER": "opencode",
                     }))
                 self.assertEqual(ctx.exception.error_code, "config_invalid")
                 self.assertIn("SDLC_PHASE_WORKER", str(ctx.exception))
@@ -584,7 +567,6 @@ class ApplicationServiceTests(unittest.TestCase):
                     "cleanup-run-workspace",
                     {"run_id": "run_1"},
                     overrides={
-                        "SDLC_LLM_MODE": "fake",
                         "SDLC_SYNC_MODE": "mock",
                         "SDLC_PROJECT_PROFILE": "",
                         "SDLC_TARGET_REPO_REMOTE": "https://github.com/example/current.git",

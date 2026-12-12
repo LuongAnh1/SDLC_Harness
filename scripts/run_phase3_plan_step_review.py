@@ -30,7 +30,6 @@ def main() -> int:
     parser.add_argument("--review-call-id")
     parser.add_argument("--review-decision", choices=("approve", "reject"))
     parser.add_argument("--review-note", default="")
-    parser.add_argument("--repair-limit", type=int, default=3)
     args = parser.parse_args()
     if bool(args.review_call_id) != bool(args.review_decision):
         raise HarnessError(
@@ -51,7 +50,6 @@ def main() -> int:
         runtime_root=runtime_root,
         overrides={
             "SDLC_SYNC_MODE": "mock",
-            "SDLC_IMPLEMENTATION_PLAN_REPAIR_LIMIT": str(max(0, args.repair_limit)),
             "SDLC_TARGET_REPO_PATH": str(target_repo),
             "SDLC_TARGET_REPO_REMOTE": _git(target_repo, "remote", "get-url", "origin"),
             "SDLC_TARGET_BASE_BRANCH": "main",

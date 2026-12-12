@@ -13,7 +13,7 @@ from urllib.parse import quote
 from .commands import ApplicationCommand
 from .service import ApplicationService
 from .action_specs import public_dashboard_schema
-from ..core.config import Settings, load_settings, repo_root as default_repo_root
+from ..core.config import load_settings, repo_root as default_repo_root
 from ..core.errors import HarnessError
 from ..events import DEFAULT_EVENT_LIMIT, EventStore
 from ..profiles import profile_status_metadata, public_allowed_actions, public_run_summary
@@ -404,7 +404,6 @@ class ApplicationReadService:
             secret
             for secret in (
                 settings.api_token,
-                settings.llm_api_key,
                 settings.atlassian_api_token,
             )
             if secret

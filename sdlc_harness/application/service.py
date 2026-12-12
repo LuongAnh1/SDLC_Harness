@@ -31,7 +31,6 @@ from ..workflows.hoc_design import HocDesignWorkflow
 from ..workflows.hoc_plan import HocPlanWorkflow
 from ..workflows.hoc_requirement import HocRequirementWorkflow
 from ..workflows.hoc_execution import HocExecutionWorkflow
-from ..workflows.target_repo import TargetRepoPreparationWorkflow
 from ..workflows.workspace_adoption import WorkspaceAdoptionWorkflow
 from ..workflows.workspace_cleanup import WorkspaceCleanupWorkflow
 
@@ -368,10 +367,6 @@ class ApplicationService:
                 run_id=self._required_text(command, "run_id"),
                 answers=answers,
                 answered_by=self._required_text(command, "answered_by"),
-            )
-        if name == "prepare-target-repo":
-            return TargetRepoPreparationWorkflow(settings).prepare(
-                init_codegraph=bool(command.arguments.get("init_codegraph", False))
             )
         if name == "adopt-run-workspace":
             return WorkspaceAdoptionWorkflow(settings).adopt(

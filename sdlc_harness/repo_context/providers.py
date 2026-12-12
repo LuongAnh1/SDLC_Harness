@@ -1,10 +1,4 @@
-"""Read-only provider files: the repository files that define what a TypeScript source imports.
-
-A unit's Developer and its Code Validator read these instead of guessing the names, signatures and
-return values of the code a unit calls. Resolution is deterministic and never reads `node_modules`:
-relative specifiers resolve like the bundler, workspace packages through their `package.json`
-entry, and a barrel's re-exports are followed to the file that defines the imported name.
-"""
+"""Resolve TypeScript imports and barrel re-exports within the run worktree."""
 
 from __future__ import annotations
 
@@ -12,7 +6,7 @@ import json
 from pathlib import Path
 import posixpath
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 
 from .runtime_config import _workspaces
 
@@ -26,49 +20,6 @@ _MODULE_TOKEN = re.compile(
     + r"""|//[^\r\n]*|/\*[\s\S]*?\*/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60"""
 )
 _MAX_BARREL_DEPTH = 4
-
-
-def provider_files(
-    *,
-    target_path: Path,
-    source_paths: Iterable[str],
-    exclude: Iterable[str] = (),
-    limit: int = 10,
-) -> list[dict[str, object]]:
-    """Each provider file the sources import, in import order, with the sources and names that import it.
-
-    Rows are ``{"path", "imported_by", "names"}``; external packages, files outside the worktree and the
-    sources themselves are skipped.
-    """
-
-    root = target_path.resolve()
-    sources = [path.replace("\\", "/") for path in source_paths]
-    skipped = set(sources) | {path.replace("\\", "/") for path in exclude}
-    packages = _workspace_packages(root)
-    rows: dict[str, dict[str, object]] = {}
-    for source in sources:
-        file = root / source
-        if not file.is_file() or file.suffix not in _SOURCE_SUFFIXES:
-            continue
-        text = file.read_text(encoding="utf-8", errors="replace")
-        for clause, specifier in _IMPORT.findall(text):
-            module = _resolve_specifier(root, source, specifier, packages)
-            if not module:
-                continue
-            for name in _imported_names(clause):
-                path = _defining_file(root, module, name, depth=0) or module
-                if path in skipped or "node_modules" in path.split("/"):
-                    continue
-                if path not in rows:
-                    if len(rows) >= limit:
-                        continue
-                    rows[path] = {"path": path, "imported_by": [], "names": []}
-                row = rows[path]
-                if source not in row["imported_by"]:
-                    row["imported_by"].append(source)
-                if name != "*" and name not in row["names"]:
-                    row["names"].append(name)
-    return list(rows.values())
 
 
 def _imported_names(clause: str) -> list[str]:

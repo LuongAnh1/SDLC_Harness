@@ -270,7 +270,7 @@ class WorkspaceGitTests(unittest.TestCase):
         self._exercise_phase1_markdown(check_final_revision=True)
 
     def _exercise_phase1_markdown(self, *, check_final_revision: bool = False) -> None:
-        settings = dataclass_replace(self.settings, llm_mode="fake",
+        settings = dataclass_replace(self.settings,
                                      phase_codex_model="pinned-refiner",
                                      phase_codex_reviewer_model="pinned-reviewer")
         workflow = HocRequirementWorkflow(settings)

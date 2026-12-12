@@ -14,8 +14,6 @@ from .registry import (
     resolve_verification_stage_specs,
 )
 from .runner import (
-    BrowserCaptureRun,
-    RuntimeProbeRun,
     VerificationResult,
     VerificationRunner,
     VerificationStageResult,
@@ -23,9 +21,7 @@ from .runner import (
 
 __all__ = [
     "BROWSER_CAPTURE_SPEC_PATH",
-    "BrowserCaptureRun",
     "RUNTIME_PROBE_SPEC_PATH",
-    "RuntimeProbeRun",
     "VerificationResult",
     "VerificationRunner",
     "VerificationStageResult",

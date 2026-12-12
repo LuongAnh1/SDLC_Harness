@@ -301,7 +301,6 @@ class CodeReviewSyncTest(unittest.TestCase):
             root=self.repo_root,
             runtime_root=self.runtime_root,
             overrides={
-                "SDLC_LLM_MODE": "fake",
                 "SDLC_SYNC_MODE": sync_mode,
                 "ATLASSIAN_BASE_URL": "https://example.atlassian.net",
                 "ATLASSIAN_EMAIL": "test@example.com",

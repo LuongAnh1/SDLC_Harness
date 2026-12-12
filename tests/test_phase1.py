@@ -37,7 +37,6 @@ class PhaseOneTest(unittest.TestCase):
             root=self.repo_root,
             runtime_root=self.runtime_root,
             overrides={
-                "SDLC_LLM_MODE": "fake",
                 "SDLC_SYNC_MODE": "mock",
                 "SDLC_PROJECT_PROFILE": "typescript_fullstack_v1",
             },
@@ -246,6 +245,11 @@ class PhaseOneTest(unittest.TestCase):
         self.assertFalse(second["created_new_run"])
         self.assertEqual(response["run_id"], second["run_id"])
         self.assertEqual(response["source_ref"], "jira_issue:SDLC-1")
+        state = workflow.store.read_state(response["run_id"])
+        self.assertNotIn("llm", state)
+        state["llm"] = {"mode": "fake", "model": "legacy"}
+        workflow.store.write_state(state)
+        self.assertEqual(workflow.get_status(run_id=response["run_id"])["llm"], state["llm"])
         run_id = str(response["run_id"])
         use_case_packet = (self.runtime_root / "runs" / run_id / "artifacts" / "use_case_packet_v1.md").read_text(encoding="utf-8")
         self.assertIn("Source location: `jira_issue:SDLC-1`", use_case_packet)
@@ -287,7 +291,6 @@ class PhaseOneTest(unittest.TestCase):
         ):
             settings = load_settings(root=self.repo_root, runtime_root=self.runtime_root)
 
-        self.assertEqual(settings.llm_mode, "fake")
         self.assertEqual(settings.sync_mode, "mock")
         response = HocRequirementWorkflow(settings).start_or_get_run(
             dataset="eTour",
@@ -314,7 +317,6 @@ class PhaseOneTest(unittest.TestCase):
             root=self.repo_root,
             runtime_root=self.runtime_root,
             overrides={
-                "SDLC_LLM_MODE": "fake",
                 "SDLC_SYNC_MODE": "mock",
                 "SDLC_PROJECT_PROFILE": "typescript_fullstack_v1",
                 "SDLC_TARGET_REPO_REMOTE": "https://github.com/example/typescript-target.git",
@@ -340,7 +342,6 @@ class PhaseOneTest(unittest.TestCase):
             root=self.repo_root,
             runtime_root=self.runtime_root,
             overrides={
-                "SDLC_LLM_MODE": "fake",
                 "SDLC_SYNC_MODE": "mock",
                 "SDLC_PROJECT_PROFILE": "",
             },
@@ -351,7 +352,6 @@ class PhaseOneTest(unittest.TestCase):
             root=self.repo_root,
             runtime_root=self.runtime_root,
             overrides={
-                "SDLC_LLM_MODE": "fake",
                 "SDLC_SYNC_MODE": "mock",
                 "SDLC_PROJECT_PROFILE": "typescript_fullstack_v1",
                 "SDLC_TARGET_REPO_REMOTE": "https://github.com/example/typescript-target.git",
@@ -631,8 +631,6 @@ class PhaseOneTest(unittest.TestCase):
                 "SDLC-1",
                 "--requested-by",
                 "test",
-                "--llm-mode",
-                "fake",
                 "--runtime-root",
                 str(self.runtime_root),
             ])
@@ -646,7 +644,6 @@ class PhaseOneTest(unittest.TestCase):
             root=self.repo_root,
             runtime_root=self.runtime_root,
             overrides={
-                "SDLC_LLM_MODE": "fake",
                 "SDLC_SYNC_MODE": "real",
                 "ATLASSIAN_BASE_URL": "https://example.atlassian.net",
                 "ATLASSIAN_EMAIL": "test@example.com",
@@ -737,7 +734,6 @@ class PhaseOneTest(unittest.TestCase):
             root=self.repo_root,
             runtime_root=self.runtime_root,
             overrides={
-                "SDLC_LLM_MODE": "fake",
                 "SDLC_SYNC_MODE": "real",
                 "ATLASSIAN_BASE_URL": "https://example.atlassian.net",
                 "ATLASSIAN_EMAIL": "test@example.com",
@@ -792,7 +788,6 @@ class PhaseOneTest(unittest.TestCase):
             root=self.repo_root,
             runtime_root=self.runtime_root,
             overrides={
-                "SDLC_LLM_MODE": "fake",
                 "SDLC_SYNC_MODE": "real",
                 "ATLASSIAN_BASE_URL": "https://example.atlassian.net",
                 "ATLASSIAN_EMAIL": "test@example.com",
@@ -844,7 +839,6 @@ class PhaseOneTest(unittest.TestCase):
             root=self.repo_root,
             runtime_root=self.runtime_root,
             overrides={
-                "SDLC_LLM_MODE": "fake",
                 "SDLC_SYNC_MODE": "real",
                 "ATLASSIAN_BASE_URL": "https://example.atlassian.net",
                 "ATLASSIAN_EMAIL": "test@example.com",
@@ -883,7 +877,6 @@ class PhaseOneTest(unittest.TestCase):
             root=self.repo_root,
             runtime_root=self.runtime_root,
             overrides={
-                "SDLC_LLM_MODE": "fake",
                 "SDLC_SYNC_MODE": "mock",
             },
         )

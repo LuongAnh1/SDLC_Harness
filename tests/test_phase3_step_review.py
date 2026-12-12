@@ -23,7 +23,7 @@ from sdlc_harness.storage.runtime import RuntimeStore
 
 class _FakeClient:
     def __init__(self, outputs: list[str]):
-        self.settings = SimpleNamespace(llm_mode="fake")
+        self.settings = SimpleNamespace()
         self.outputs = list(outputs)
         self.prompts: list[str] = []
 

@@ -82,10 +82,6 @@ class RunIntake:
             "last_sync": None,
             "last_error": None,
             "phase_worker_config": pin_phase_worker(self.settings),
-            "llm": {
-                "mode": self.settings.llm_mode,
-                "model": self.settings.llm_model,
-            },
             "summary_for_user": "Đang chuẩn hóa use case thành Requirement Model V2.",
         }
         self._pin_requirement_flow(state)

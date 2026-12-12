@@ -51,7 +51,7 @@ class WriteApiTests(unittest.TestCase):
             os.environ,
             {
                 "SDLC_API_TOKEN": self.token,
-                "SDLC_LLM_API_KEY": "slice-3-llm-secret",
+                "ATLASSIAN_API_TOKEN": "slice-3-sync-secret",
                 "SDLC_SYNC_MODE": "real",
             },
         )
@@ -188,8 +188,8 @@ class WriteApiTests(unittest.TestCase):
     def test_all_supported_run_actions_map_to_commands_and_overrides(self) -> None:
         cases = [
             ("answer_markdown_questions", {"answers": {"Q-1": "  A  ", "Q-2": ""}}, "answer-markdown-questions"),
-            ("approve_checkpoint", {"checkpoint_id": "cp-1", "design_repair_limit": 3}, "approve-checkpoint"),
-            ("continue_run", {"implementation_repair_limit": 4}, "continue-run"),
+            ("approve_checkpoint", {"checkpoint_id": "cp-1"}, "approve-checkpoint"),
+            ("continue_run", {}, "continue-run"),
             ("sync_run", {}, "sync-run"),
             ("adopt_run_workspace", {}, "adopt-run-workspace"),
             ("cleanup_run_workspace", {}, "cleanup-run-workspace"),
@@ -220,7 +220,7 @@ class WriteApiTests(unittest.TestCase):
             command for command in self.recording_service.commands if command.name == "approve-checkpoint"
         )
         self.assertEqual(approve_command.arguments["checkpoint_id"], "cp-1")
-        self.assertEqual(approve_command.settings_overrides["SDLC_DESIGN_REPAIR_LIMIT"], "3")
+        self.assertEqual(dict(approve_command.settings_overrides), {"SDLC_SYNC_MODE": "mock"})
     def test_idempotency_replay_and_conflict_are_exposed_over_http(self) -> None:
         body = {"action": "sync_run", "requested_by": "owner", "arguments": {}}
         first_status, _, first = self.request(

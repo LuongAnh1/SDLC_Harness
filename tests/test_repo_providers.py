@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from sdlc_harness.repo_context.providers import provider_files
+from sdlc_harness.repo_context.providers import _defining_file, _resolve_specifier, _workspace_packages
 
 
 def _write(root: Path, path: str, text: str) -> None:
@@ -34,37 +34,16 @@ def _workspace_repo(root: Path) -> None:
 def test_follows_relative_imports_workspace_entries_and_barrels(tmp_path: Path) -> None:
     _workspace_repo(tmp_path)
 
-    rows = provider_files(target_path=tmp_path, source_paths=["apps/api/src/update.ts"])
-
-    # `express` is an external package and the side-effect import names nothing: both are skipped.
-    assert rows == [
-        {
-            "path": "packages/db/src/article/articleUpdate.ts",
-            "imported_by": ["apps/api/src/update.ts"],
-            "names": ["articleUpdate"],
-        },
-        {"path": "packages/db/src/user.ts", "imported_by": ["apps/api/src/update.ts"], "names": ["userGet"]},
-        {"path": "apps/api/src/view/viewer.ts", "imported_by": ["apps/api/src/update.ts"], "names": ["default"]},
-    ]
+    packages = _workspace_packages(tmp_path)
+    viewer = _resolve_specifier(tmp_path, "apps/api/src/update.ts", "./view/viewer.js", packages)
+    assert _defining_file(tmp_path, viewer, "default", depth=0) == "apps/api/src/view/viewer.ts"
+    entry = _resolve_specifier(tmp_path, "apps/api/src/update.ts", "@t/db", packages)
+    assert _defining_file(tmp_path, entry, "articleUpdate", depth=0) == "packages/db/src/article/articleUpdate.ts"
+    assert _defining_file(tmp_path, entry, "userGet", depth=0) == "packages/db/src/user.ts"
 
 
-def test_skips_excluded_paths_and_stops_at_the_limit(tmp_path: Path) -> None:
-    _workspace_repo(tmp_path)
-
-    rows = provider_files(
-        target_path=tmp_path,
-        source_paths=["apps/api/src/update.ts"],
-        exclude=["packages/db/src/article/articleUpdate.ts"],
-        limit=1,
-    )
-
-    assert [row["path"] for row in rows] == ["packages/db/src/user.ts"]
-
-
-def test_unknown_name_in_a_barrel_falls_back_to_the_entry_file(tmp_path: Path) -> None:
+def test_missing_reexport_has_no_defining_file(tmp_path: Path) -> None:
     _write(tmp_path, "src/index.ts", 'export * from "./missing";\n')
     _write(tmp_path, "src/app.ts", 'import { thing } from "./index";\n')
 
-    rows = provider_files(target_path=tmp_path, source_paths=["src/app.ts"])
-
-    assert [row["path"] for row in rows] == ["src/index.ts"]
+    assert _defining_file(tmp_path, "src/index.ts", "thing", depth=0) == ""

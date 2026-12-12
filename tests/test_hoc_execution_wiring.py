@@ -89,7 +89,7 @@ def run(workspace, monkeypatch):
     service = ApplicationService(root=store.repo_root)
     overrides = {
         "SDLC_TARGET_REPO_PATH": str(owner), "SDLC_TARGET_WORKTREE_ROOT": str(h.parent),
-        "SDLC_LLM_MODE": "fake", "SDLC_SYNC_MODE": "mock", "SDLC_HOC_QA_ENABLED": "off",
+        "SDLC_SYNC_MODE": "mock", "SDLC_HOC_QA_ENABLED": "off",
     }
 
     def execute(name, settings=None, **args):

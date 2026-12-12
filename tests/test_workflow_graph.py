@@ -147,7 +147,7 @@ class WorkflowGraphParityTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.settings = load_settings(
-            root=Path(self.temp_dir.name), overrides={"SDLC_LLM_MODE": "fake", "SDLC_SYNC_MODE": "mock"}
+            root=Path(self.temp_dir.name), overrides={"SDLC_SYNC_MODE": "mock"}
         )
 
     def tearDown(self) -> None:

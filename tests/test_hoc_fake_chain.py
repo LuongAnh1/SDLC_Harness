@@ -152,7 +152,7 @@ def test_public_hoc_fake_chain(tmp_path, monkeypatch):
                         lambda ctx: hoc_execution_flow.run_hoc_execution(replace(ctx, pipeline_runner=pipeline)))
 
     overrides = {
-        "SDLC_LLM_MODE": "fake", "SDLC_PHASE_WORKER": "codex", "SDLC_SYNC_MODE": "mock",
+        "SDLC_PHASE_WORKER": "codex", "SDLC_SYNC_MODE": "mock",
         "SDLC_HOC_QA_ENABLED": "off", "SDLC_HOC_UX_ENABLED": "off", "SDLC_ACCEPTANCE_LANE": "off",
         "SDLC_TARGET_REPO_PATH": str(target.canonical), "SDLC_TARGET_REPO_REMOTE": str(target.remote),
         "SDLC_TARGET_BASE_BRANCH": "main", "SDLC_TARGET_WORKTREE_ROOT": str(tmp_path / "worktrees"),

@@ -21,15 +21,9 @@ class CheckpointSyncTests(unittest.TestCase):
 
     def _settings(self, **overrides):
         return load_settings(root=self.repo_root, runtime_root=self.runtime_root, overrides={
-            "SDLC_LLM_MODE": "fake", "SDLC_SYNC_MODE": "mock", "SDLC_DESIGN_REPAIR_LIMIT": "2",
-            "SDLC_IMPLEMENTATION_PLAN_REPAIR_LIMIT": "2", **overrides,
+            "SDLC_SYNC_MODE": "mock",
+            **overrides,
         })
-
-    def test_settings_reads_design_repair_limit(self) -> None:
-        self.assertEqual(self.settings.design_repair_limit, 2)
-        self.assertEqual(self.settings.design_llm_call_budget, 16)
-        self.assertEqual(self.settings.designer_partition_action_budget, 12)
-        self.assertEqual(self.settings.designer_scenario_repair_action_budget, 4)
 
     def test_sync_run_resyncs_design_checkpoint(self) -> None:
         approved = saved_checkpoint(self.settings, "design_approval")
@@ -48,7 +42,6 @@ class CheckpointSyncTests(unittest.TestCase):
             root=self.repo_root,
             runtime_root=self.runtime_root,
             overrides={
-                "SDLC_LLM_MODE": "fake",
                 "SDLC_SYNC_MODE": "real",
                 "ATLASSIAN_BASE_URL": "https://example.atlassian.net",
                 "ATLASSIAN_EMAIL": "test@example.com",
@@ -134,7 +127,6 @@ class CheckpointSyncTests(unittest.TestCase):
             root=self.repo_root,
             runtime_root=self.runtime_root,
             overrides={
-                "SDLC_LLM_MODE": "fake",
                 "SDLC_SYNC_MODE": "real",
                 "ATLASSIAN_BASE_URL": "https://example.atlassian.net",
                 "ATLASSIAN_EMAIL": "test@example.com",
@@ -191,7 +183,6 @@ class CheckpointSyncTests(unittest.TestCase):
             root=self.repo_root,
             runtime_root=self.runtime_root,
             overrides={
-                "SDLC_LLM_MODE": "fake",
                 "SDLC_SYNC_MODE": "real",
                 "ATLASSIAN_BASE_URL": "https://example.atlassian.net",
                 "ATLASSIAN_EMAIL": "test@example.com",

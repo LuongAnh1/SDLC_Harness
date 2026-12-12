@@ -166,7 +166,7 @@ class PlanWiringTests(FlowCase):
     def setUp(self) -> None:
         super().setUp()
         self.settings = load_settings(root=self.base, runtime_root=self.base / "runtime",
-                                      overrides={"SDLC_LLM_MODE": "fake", "SDLC_HOC_PARALLEL_AGENTS": "3"})
+                                      overrides={"SDLC_HOC_PARALLEL_AGENTS": "3"})
         artifacts = self.store.run_dir(RUN_ID) / "artifacts"
         artifacts.mkdir(parents=True, exist_ok=True)
         (artifacts / "design_trace_v1_r1.json").write_text(json.dumps(TRACE), encoding="utf-8")

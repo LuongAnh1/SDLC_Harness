@@ -21,15 +21,9 @@ class CheckpointSyncTests(unittest.TestCase):
 
     def _settings(self, **overrides):
         return load_settings(root=self.repo_root, runtime_root=self.runtime_root, overrides={
-            "SDLC_LLM_MODE": "fake", "SDLC_SYNC_MODE": "mock", "SDLC_DESIGN_REPAIR_LIMIT": "2",
-            "SDLC_IMPLEMENTATION_PLAN_REPAIR_LIMIT": "2", **overrides,
+            "SDLC_SYNC_MODE": "mock",
+            **overrides,
         })
-
-    def test_settings_reads_implementation_plan_repair_limit(self) -> None:
-        self.assertEqual(self.settings.implementation_plan_repair_limit, 2)
-        settings = self._settings(SDLC_IMPLEMENTATION_PLAN_REPAIR_LIMIT="0")
-
-        self.assertEqual(settings.implementation_plan_repair_limit, 0)
 
     def test_sync_run_resyncs_implementation_plan_checkpoint(self) -> None:
         phase3 = saved_checkpoint(self.settings, "implementation_plan_review")
