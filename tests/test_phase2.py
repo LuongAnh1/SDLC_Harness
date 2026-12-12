@@ -15,11 +15,9 @@ from unittest.mock import patch
 
 from sdlc_harness.application import ApplicationCommand, ApplicationService
 from sdlc_harness.cli import main as cli_main
-from sdlc_harness.agents.designer import (
-    DesignerToolLoopExecutor,
-    new_vertical_design_graph,
-)
-from sdlc_harness.agents.validator import DesignFinding
+from sdlc_harness.agents.designer.execution import DesignerToolLoopExecutor
+from sdlc_harness.agents.designer.graph import new_vertical_design_graph
+from sdlc_harness.agents.validator.design_validation import DesignFinding
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.sync.atlassian import real_sync_design_checkpoint

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from sdlc_harness.storage.runtime import RuntimeStore
+import sdlc_harness.workflows.phase4  # shortcut: phase4 must load before its lane modules (H-API import cycle); goes away with R3.1
 from sdlc_harness.workflows.phase4_final_verification import FinalVerificationLane
 
 

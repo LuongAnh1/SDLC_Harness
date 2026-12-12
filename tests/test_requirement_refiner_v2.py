@@ -11,12 +11,12 @@ from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 import unittest
 
-from sdlc_harness.agents.requirements import (
-    RequirementModelV2Refiner,
+from sdlc_harness.agents.requirements.refiner_v2 import RequirementModelV2Refiner
+from sdlc_harness.agents.requirements.renderer_v2 import (
     render_formal_use_case_v2,
     render_requirement_packet_v2,
-    validate_requirement_v2_projections,
 )
+from sdlc_harness.agents.requirements.projection_v2 import validate_requirement_v2_projections
 from sdlc_harness.artifacts import write_requirement_v2_artifacts
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError

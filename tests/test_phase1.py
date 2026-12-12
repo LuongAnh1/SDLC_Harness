@@ -12,16 +12,18 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from sdlc_harness.agents.requirements import (
+from sdlc_harness.agents.requirements.clarification_policy_v1 import (
     CLARIFICATION_DISPOSITION_FIELD,
-    COVERAGE_CATEGORIES,
     DEFERRED_TO_DESIGN,
     REASONABLE_DEFAULT_POLICY_VERSION,
-    RequirementCoverageResult,
-    RequirementModelV2,
     SHADOW_POLICY_VERSION,
-    normalize_and_validate_requirement_model_v2,
 )
+from sdlc_harness.agents.requirements.coverage_v1 import (
+    COVERAGE_CATEGORIES,
+    RequirementCoverageResult,
+)
+from sdlc_harness.agents.requirements.model_v2 import RequirementModelV2
+from sdlc_harness.agents.requirements.validator_v2 import normalize_and_validate_requirement_model_v2
 from sdlc_harness.cli import main as cli_main
 from sdlc_harness.artifacts import read_approved_requirement_input
 from sdlc_harness.core.config import load_settings, repo_root

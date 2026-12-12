@@ -13,7 +13,7 @@ from ..artifacts.writers import (
 )
 from ..core.errors import HarnessError
 from ..llm.step_review import ReviewableLlmClient
-from ..agents.validator import CodeTraceValidator
+from ..agents.validator.code_trace import CodeTraceValidator
 from ..storage.runtime import utc_now_iso
 from ..sync.github import (
     GitHubPublishError,

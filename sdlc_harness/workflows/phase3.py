@@ -18,26 +18,26 @@ import json
 from pathlib import Path
 import re
 
-from ..agents.developer import (
+from ..agents.developer.component_plan import (
     COMPONENT_AWARE_IMPLEMENTATION_PLAN_VERSION,
     IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY,
-    DeveloperPlanAgent,
 )
-from ..agents.designer import (
+from ..agents.developer.planner import DeveloperPlanAgent
+from ..agents.designer.graph import (
     DESIGNER_CONTRACT_STATE_KEY,
     design_bundle_findings,
     validate_vertical_design_graph,
 )
-from ..agents.validator import (
-    ImplementationPlanValidator,
+from ..agents.validator.plan_review import ImplementationPlanValidator
+from ..agents.validator.vertical_trace import (
     VERTICAL_TRACE_GRAPH_VERSION,
     VERTICAL_TRACE_MODE_STATE_KEY,
     VERTICAL_TRACE_STATE_KEY,
-    build_requirement_graph_v2,
     build_vertical_trace_graph,
     validate_vertical_trace_graph,
     validate_vertical_trace_report,
 )
+from ..agents.validator.traceability import build_requirement_graph_v2
 from ..artifacts import CanonicalRequirementInput, read_frozen_requirement_input
 from ..artifacts.writers import write_phase3_implementation_plan, write_phase3_plan_review_report
 from ..core.config import Settings

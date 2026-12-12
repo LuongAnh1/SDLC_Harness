@@ -32,61 +32,73 @@ from ..llm.client import LlmClient
 from ..repo_context import CodeGraphContextProvider
 from ..llm.phase_worker import pin_phase_worker
 from ..llm.step_review import LlmStepReviewRequired, ReviewableLlmClient
-from ..agents.developer import (
-    IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY,
+from ..agents.developer.component_plan import IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY
+from ..agents.developer.execution import (
     developer_transport_retry_allowed,
     developer_execution_retry_allowed,
 )
-from ..agents.requirements import (
+from ..agents.requirements.clarification_v2 import (
     RequirementClarificationUpdater,
+    find_clarification_submission,
+    resolve_clarification_answer,
+    select_current_requirement_question,
+)
+from ..agents.requirements.coverage_v1 import (
     RequirementCoverageReviewer,
-    RequirementInterpretationRepairer,
     needs_fix_interpretations,
-    RequirementModelV2,
-    RequirementModelV2Refiner,
-    RequirementSourceCatalog,
+    build_requirement_quality_checklist,
+)
+from ..agents.requirements.interpretation_repair_v1 import RequirementInterpretationRepairer
+from ..agents.requirements.model_v2 import RequirementModelV2
+from ..agents.requirements.refiner_v2 import RequirementModelV2Refiner
+from ..agents.requirements.source_tools import RequirementSourceCatalog
+from ..agents.requirements.clarification_policy_v1 import (
     CLARIFICATION_DISPOSITION_FIELD,
-    AGENT_DEFAULT_ORIGIN,
-    ASSUMPTION_CHALLENGE_ARTIFACT_KEY,
-    ASSUMPTION_CHALLENGE_ARTIFACT_PREFIX,
     DEFERRED_TO_DESIGN,
     LEGACY_BLOCKING_POLICY_VERSION,
     REASONABLE_DEFAULT_POLICY_VERSION,
-    REASONABLE_DEFAULT_ARTIFACT_KEY,
-    REASONABLE_DEFAULT_ARTIFACT_PREFIX,
     SHADOW_ARTIFACT_KEY,
     SHADOW_ARTIFACT_PREFIX,
     SHADOW_POLICY_VERSION,
-    build_requirement_gap_report,
     build_clarification_policy_shadow,
-    build_agent_reasonable_default_report,
-    build_requirement_quality_checklist,
-    challenge_agent_assumption,
-    assumption_challenge_quality_summary,
-    close_clarification_session,
-    find_clarification_submission,
-    gap_report_summary,
-    normalize_and_validate_requirement_model_v2,
-    record_session_answer,
-    resolve_clarification_answer,
-    select_current_requirement_question,
-    session_pending_ids,
     shadow_error_summary,
     shadow_quality_summary,
+)
+from ..agents.requirements.reasonable_defaults_v1 import (
+    AGENT_DEFAULT_ORIGIN,
+    ARTIFACT_KEY as REASONABLE_DEFAULT_ARTIFACT_KEY,
+    ARTIFACT_PREFIX as REASONABLE_DEFAULT_ARTIFACT_PREFIX,
+    build_agent_reasonable_default_report,
     reasonable_default_quality_summary,
+)
+from ..agents.requirements.assumption_challenge_v1 import (
+    ARTIFACT_KEY as ASSUMPTION_CHALLENGE_ARTIFACT_KEY,
+    ARTIFACT_PREFIX as ASSUMPTION_CHALLENGE_ARTIFACT_PREFIX,
+    challenge_agent_assumption,
+    assumption_challenge_quality_summary,
+)
+from ..agents.requirements.gap_report import (
+    build_requirement_gap_report,
+    gap_report_summary,
+)
+from ..agents.requirements.clarification_session_v1 import (
+    close_clarification_session,
+    record_session_answer,
+    session_pending_ids,
     start_clarification_session,
 )
+from ..agents.requirements.validator_v2 import normalize_and_validate_requirement_model_v2
 from ..agents.requirements.session_v1 import (
     SESSION_FILENAME,
     read_requirement_session,
     requirement_session_summary,
 )
-from ..agents.designer import (
-    DESIGNER_CONTRACT_STATE_KEY,
+from ..agents.designer.graph import DESIGNER_CONTRACT_STATE_KEY
+from ..agents.designer.uiux import (
     UIUX_CONTRACT_STATE_KEY,
     UIUX_MODE_STATE_KEY,
 )
-from ..agents.validator import VERTICAL_TRACE_GRAPH_VERSION, VERTICAL_TRACE_STATE_KEY
+from ..agents.validator.vertical_trace import VERTICAL_TRACE_GRAPH_VERSION, VERTICAL_TRACE_STATE_KEY
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..sync import sync_design_checkpoint, sync_implementation_plan_checkpoint, sync_requirement_checkpoint
 from ..workspaces.manager import RunWorkspaceManager

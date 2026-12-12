@@ -9,7 +9,7 @@ from typing import Any
 
 from ...core.errors import HarnessError
 from ..designer.graph import GRAPH_VERSION, validate_vertical_design_graph
-from ..requirements import RequirementModelV2
+from ..requirements.model_v2 import RequirementModelV2
 from .design_validation import DesignFinding
 from ...core.coerce import dict_copies as _dicts
 

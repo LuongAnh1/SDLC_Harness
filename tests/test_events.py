@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from sdlc_harness.events import EventStore, bind_current_run, emit_current, event_scope
-from sdlc_harness.llm import LlmClient
+from sdlc_harness.llm.client import LlmClient
 from sdlc_harness.operations import OperationManager, OperationStore
 from sdlc_harness.storage import RUNTIME_README, RuntimeStore
 from sdlc_harness.core.errors import HarnessError

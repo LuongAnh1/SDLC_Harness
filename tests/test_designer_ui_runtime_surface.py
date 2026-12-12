@@ -11,18 +11,20 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from sdlc_harness.agents.designer import (
+from sdlc_harness.agents.designer.graph import (
     GRAPH_VERSION,
     RUNTIME_BINDING_VERSION,
     SURFACE_CONTRACT_VERSION,
-    UI_EXPERIENCE_CONTRACT_V2,
-    UIUX_CONTRACT_VERSION,
-    DesignerToolLoopExecutor,
     completion_findings,
     design_bundle_findings,
     new_vertical_design_graph,
     validate_vertical_design_graph,
 )
+from sdlc_harness.agents.designer.uiux import (
+    UI_EXPERIENCE_CONTRACT_V2,
+    UIUX_CONTRACT_VERSION,
+)
+from sdlc_harness.agents.designer.execution import DesignerToolLoopExecutor
 from sdlc_harness.agents.designer.execution import (
     _feature_ux_decisions,
     _materialize_delta_wiring,
@@ -46,7 +48,7 @@ from sdlc_harness.agents.designer.graph import (
 from sdlc_harness.agents.designer.projections import render_design_projections, render_ui_feature_experience
 from sdlc_harness.agents.designer.prompting import designer_prompt_payload
 from sdlc_harness.storage.runtime import RuntimeStore
-from sdlc_harness.agents.designer import UI_CONTRACT_STATE_KEY
+from sdlc_harness.agents.designer.uiux import UI_CONTRACT_STATE_KEY
 from sdlc_harness.workflows.phase1 import PhaseOneWorkflow
 from sdlc_harness.workflows.phase2 import PhaseTwoWorkflow
 from tests._support import GitRepositoryTemplate, populate_typescript_target

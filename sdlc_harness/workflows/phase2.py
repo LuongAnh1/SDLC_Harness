@@ -6,37 +6,47 @@ import hashlib
 import json
 from pathlib import Path
 
-from ..agents.designer import (
+from ..agents.designer.graph import (
     DESIGN_BUNDLE_STATE_KEY,
     DESIGN_BUNDLE_VERSION,
     DESIGNER_CONTRACT_STATE_KEY,
     GRAPH_VERSION,
-    UI_EXPERIENCE_CONTRACT_V2,
     UI_LAYOUT_CONTRACT_KEY,
     canonicalize_composition_wiring,
+    design_bundle_findings,
+    validate_vertical_design_graph,
+)
+from ..agents.designer.uiux import (
+    UI_EXPERIENCE_CONTRACT_V2,
     UIUX_CONTRACT_STATE_KEY,
     UIUX_MODE_STATE_KEY,
+)
+from ..agents.designer.execution import (
     DesignerExecutionError,
     DesignerExecutionResult,
     DesignerToolLoopExecutor,
+)
+from ..agents.designer.projections import (
     build_deterministic_trace,
-    design_bundle_findings,
     projection_manifest,
     render_design_projections,
     render_ui_feature_experience,
-    validate_vertical_design_graph,
 )
 from ..agents.designer.ui_context import build_ui_repo_context
-from ..agents.validator import (
+from ..agents.validator.design_validation import (
     DesignFinding,
     DesignValidationResult,
     DesignValidator,
+)
+from ..agents.validator.traceability import (
     TraceabilityResult,
+    build_requirement_graph_v2,
+)
+from ..agents.validator.vertical_trace import (
     VERTICAL_TRACE_GRAPH_VERSION,
     VERTICAL_TRACE_MODE_STATE_KEY,
     VERTICAL_TRACE_STATE_KEY,
     bounded_trace_view,
-    build_requirement_graph_v2,
     build_vertical_trace_graph,
     validate_vertical_trace_coverage,
 )

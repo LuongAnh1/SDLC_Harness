@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
-from ..requirements import RequirementModelV2
+from ..requirements.model_v2 import RequirementModelV2
 from ...core.errors import HarnessError
 
 

@@ -1034,6 +1034,7 @@ class ClosureContractVocabularyTest(unittest.TestCase):
 
 class ClosurePlannerGroundingTest(unittest.TestCase):
     def test_grounding_adds_one_level_of_relative_imports_after_primary_files(self) -> None:
+        import sdlc_harness.workflows.phase4  # shortcut: phase4 must load before its lane modules (H-API import cycle); goes away with R3.1
         from sdlc_harness.workflows.phase4_closure import _ClosureRepository
 
         files = {

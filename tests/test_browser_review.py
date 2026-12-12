@@ -18,6 +18,7 @@ from sdlc_harness.agents.validator.browser_review import (
     polish_result_review_prompt,
 )
 from sdlc_harness.core.errors import HarnessError
+import sdlc_harness.workflows.phase4  # shortcut: phase4 must load before its lane modules (H-API import cycle); goes away with R3.1
 from sdlc_harness.workflows.phase4_browser import (
     _baseline_capture_regressions,
     _findings_with_evidence,

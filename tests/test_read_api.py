@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 from sdlc_harness.application import ApplicationReadService
 from sdlc_harness.application.action_specs import ACTION_SPECS
 from sdlc_harness.application.read_service import MAX_ARTIFACT_BYTES
-from sdlc_harness.agents.requirements import SHADOW_POLICY_VERSION
+from sdlc_harness.agents.requirements.clarification_policy_v1 import SHADOW_POLICY_VERSION
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore
 from sdlc_harness.interfaces.http import ApiServerConfig, create_server

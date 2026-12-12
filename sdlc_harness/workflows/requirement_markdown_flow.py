@@ -21,7 +21,7 @@ from pathlib import Path
 import re
 from types import SimpleNamespace
 
-from ..agents.requirements import RequirementSourceCatalog
+from ..agents.requirements.source_tools import RequirementSourceCatalog
 from ..agents.requirements.trace_v1 import (
     TRACE_SCHEMA_VERSION,
     block_field,

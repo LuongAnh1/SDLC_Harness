@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from ..requirements import RequirementModelV2
+from ..requirements.model_v2 import RequirementModelV2
 from ...core.config import phase3_llm_call_options
 from ...profiles.runtime_config import (
     canonical_runtime_config_impact,

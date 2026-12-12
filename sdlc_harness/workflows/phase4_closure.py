@@ -15,7 +15,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 
-from ..agents.developer import DeveloperExecutionError
+from ..agents.developer.execution import DeveloperExecutionError
 from ..agents.developer.closure_contract import (
     CLOSURE_DEVELOPER_STAGE_IDS,
     CLOSURE_PROBE_SERVICES,

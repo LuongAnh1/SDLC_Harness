@@ -18,12 +18,12 @@ from unittest.mock import patch
 import pytest
 
 from sdlc_harness.cli import main as cli_main
-from sdlc_harness.agents.developer import (
+from sdlc_harness.agents.developer.execution import (
     DeveloperExecutionError,
     DeveloperExecutionResult,
-    build_developer_work_packet,
 )
-from sdlc_harness.agents.validator import CodeTraceValidator
+from sdlc_harness.agents.developer.work_packet import build_developer_work_packet
+from sdlc_harness.agents.validator.code_trace import CodeTraceValidator
 from sdlc_harness.agents.validator.typescript_ast import TypeScriptAstEvidence, TypeScriptAstExtractor
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError

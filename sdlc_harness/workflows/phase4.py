@@ -31,18 +31,19 @@ from pathlib import Path
 import re
 import subprocess
 
-from ..agents.developer import (
+from ..agents.developer.execution import (
     DeveloperToolLoopExecutor,
-    build_developer_work_packet,
     developer_transport_retry_allowed,
     developer_execution_retry_allowed,
 )
+from ..agents.developer.work_packet import build_developer_work_packet
 from ..agents.developer.closure_planner import RuntimeClosurePlanner
 from ..agents.developer.polish_planner import UiPolishPlanner
 from ..agents.tester.journey_planner import BrowserJourneyPlanner
 from ..agents.validator.closure_review import RuntimeClosureValidator
 from ..agents.validator.browser_review import BrowserQaValidator, UiPolishValidator
-from ..agents.validator import CodeTraceValidator, build_requirement_graph_v2
+from ..agents.validator.code_trace import CodeTraceValidator
+from ..agents.validator.traceability import build_requirement_graph_v2
 from ..agents.validator.typescript_ast import TypeScriptAstExtractor
 from ..artifacts import read_frozen_requirement_input
 from ..artifacts.writers import (

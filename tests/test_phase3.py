@@ -16,9 +16,9 @@ import pytest
 
 from sdlc_harness.application import ApplicationCommand, ApplicationService
 from sdlc_harness.cli import main as cli_main
-from sdlc_harness.agents.designer import GRAPH_VERSION
-from sdlc_harness.agents.developer import DeveloperPlanAgent, ImplementationPlanDraft
-from sdlc_harness.agents.validator import (
+from sdlc_harness.agents.designer.graph import GRAPH_VERSION
+from sdlc_harness.agents.developer.planner import DeveloperPlanAgent, ImplementationPlanDraft
+from sdlc_harness.agents.validator.plan_review import (
     ImplementationPlanReview,
     ImplementationPlanValidator,
 )

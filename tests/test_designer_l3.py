@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from sdlc_harness.agents.designer.uiux import RUNTIME_SURFACE_BINDING_VERSION
-from sdlc_harness.agents.designer import (
+from sdlc_harness.agents.designer.graph import (
     BOUNDARY_CONTRACT_VERSION,
     DELTA_VERSION,
     DESIGN_BUNDLE_STATE_KEY,
@@ -19,13 +19,15 @@ from sdlc_harness.agents.designer import (
     GRAPH_VERSION,
     RUNTIME_BINDING_VERSION,
     SURFACE_CONTRACT_VERSION,
-    DesignerExecutionError,
-    DesignerToolLoopExecutor,
     apply_designer_delta,
     completion_findings,
     design_bundle_findings,
     new_vertical_design_graph,
     validate_vertical_design_graph,
+)
+from sdlc_harness.agents.designer.execution import (
+    DesignerExecutionError,
+    DesignerToolLoopExecutor,
 )
 from sdlc_harness.agents.designer.tools import DesignerToolRegistry
 from sdlc_harness.agents.designer.execution import (
@@ -84,7 +86,7 @@ from sdlc_harness.agents.designer.graph import (
     graph_digest,
 )
 from sdlc_harness.agents.designer.projections import render_design_projections
-from sdlc_harness.agents.validator import (
+from sdlc_harness.agents.validator.vertical_trace import (
     VERTICAL_TRACE_GRAPH_VERSION,
     VERTICAL_TRACE_MODE_STATE_KEY,
     VERTICAL_TRACE_STATE_KEY,
@@ -5492,7 +5494,7 @@ class DesignerResumeTest(unittest.TestCase):
 
     def test_branch_parent_is_the_main_flow_entry_not_composition_wiring(self) -> None:
         # run_20261102_061023 designer-0012: the hash-ordered pick landed on the SC-1 Root wiring node.
-        from sdlc_harness.agents.designer import GRAPH_VERSION
+        from sdlc_harness.agents.designer.graph import GRAPH_VERSION
         from sdlc_harness.agents.designer.execution import _branch_parent_scaffold
 
         requirement = {

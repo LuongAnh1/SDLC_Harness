@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from sdlc_harness.agents.requirements import RequirementModelV2Refiner
+from sdlc_harness.agents.requirements.refiner_v2 import RequirementModelV2Refiner
 from sdlc_harness.agents.requirements.session_v1 import (
     persist_requirement_action_intent,
     read_requirement_session,

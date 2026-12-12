@@ -14,15 +14,15 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from sdlc_harness.agents.requirements import (
+from sdlc_harness.agents.requirements.clarification_v2 import (
     RequirementClarificationUpdater,
-    RequirementCoverageResult,
-    RequirementInterpretationRepairer,
-    RequirementModelV2,
-    RequirementModelV2RefinementResult,
-    normalize_and_validate_requirement_model_v2,
     select_current_requirement_question,
 )
+from sdlc_harness.agents.requirements.coverage_v1 import RequirementCoverageResult
+from sdlc_harness.agents.requirements.interpretation_repair_v1 import RequirementInterpretationRepairer
+from sdlc_harness.agents.requirements.model_v2 import RequirementModelV2
+from sdlc_harness.agents.requirements.refiner_v2 import RequirementModelV2RefinementResult
+from sdlc_harness.agents.requirements.validator_v2 import normalize_and_validate_requirement_model_v2
 from sdlc_harness.agents.requirements.coverage_v1 import _deterministic_analysis
 from sdlc_harness.artifacts import (
     read_source_snapshot_v2,

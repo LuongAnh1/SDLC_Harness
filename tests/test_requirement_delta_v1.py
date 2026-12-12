@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import unittest
 
-from sdlc_harness.agents.requirements import normalize_and_validate_requirement_model_v2
+from sdlc_harness.agents.requirements.validator_v2 import normalize_and_validate_requirement_model_v2
 from sdlc_harness.agents.requirements.delta_v1 import (
     DELTA_SCHEMA_VERSION,
     MAX_DELTA_OPERATIONS,
