@@ -7,6 +7,7 @@ import json
 import re
 from typing import Any
 
+from ...core import run_state
 from ...core.errors import HarnessError
 from ...profiles import (
     COMPONENT_AWARE_PROFILED_IMPLEMENTATION_PLAN_VERSION,
@@ -21,10 +22,10 @@ from ..validator.vertical_trace import validate_vertical_trace_graph
 from ...core.coerce import dict_items as _dicts, string_items as _strings
 
 
+IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY = run_state.IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY
 COMPONENT_AWARE_IMPLEMENTATION_PLAN_VERSION = (
     COMPONENT_AWARE_PROFILED_IMPLEMENTATION_PLAN_VERSION
 )
-IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY = "implementation_plan_contract_version"
 
 _ACTIONABLE_DISPOSITIONS = {"add", "modify"}
 _FORWARD_DEPENDENCY_KINDS = {"calls", "reads", "writes", "depends_on", "realized_by"}

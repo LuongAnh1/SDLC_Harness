@@ -11,6 +11,15 @@ from collections.abc import Callable
 from .coerce import dict_value
 from .errors import HarnessError
 
+VERTICAL_TRACE_STATE_KEY = "vertical_trace_contract_version"
+VERTICAL_TRACE_MODE_STATE_KEY = "vertical_trace_mode"
+UIUX_MODE_STATE_KEY = "designer_uiux_mode"
+UIUX_CONTRACT_STATE_KEY = "designer_uiux_contract_version"
+DESIGNER_CONTRACT_STATE_KEY = "designer_contract_version"
+DESIGN_BUNDLE_STATE_KEY = "design_bundle_contract_version"
+IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY = "implementation_plan_contract_version"
+REPO_DISCOVERY_CONTRACT_STATE_KEY = "repo_discovery_contract_version"
+
 STATE_SCHEMA_VERSION_KEY = "state_schema_version"
 # A state written before versioning (no key) uses layout 1.
 STATE_SCHEMA_VERSION = 1

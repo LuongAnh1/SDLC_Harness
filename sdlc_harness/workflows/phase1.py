@@ -6,9 +6,9 @@ render các projection và lưu checkpoint để Niko có thể kiểm soát t�
 
 from __future__ import annotations
 
+from .hoc_requirement import ALLOWED_REQUIREMENT_DRAFTING_ACTIONS, HocRequirementWorkflow
+
 from dataclasses import replace
-import json
-from pathlib import Path
 from typing import Any
 
 from ..artifacts.writers import write_use_case_packet
@@ -29,7 +29,6 @@ from ..profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot, profile_st
 from ..sources.fixtures import UseCaseSource, load_use_case, source_provenance_entry
 from ..sources.jira import load_jira_issue_source
 from ..llm.client import LlmClient
-from ..repo_context import CodeGraphContextProvider
 from ..llm.phase_worker import pin_phase_worker
 from ..llm.step_review import LlmStepReviewRequired, ReviewableLlmClient
 from ..agents.developer.component_plan import IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY
@@ -40,7 +39,6 @@ from ..agents.developer.execution import (
 from ..agents.requirements.clarification_v2 import (
     RequirementClarificationUpdater,
     find_clarification_submission,
-    resolve_clarification_answer,
     select_current_requirement_question,
 )
 from ..agents.requirements.coverage_v1 import (
@@ -99,20 +97,11 @@ from ..agents.designer.uiux import (
     UIUX_MODE_STATE_KEY,
 )
 from ..agents.validator.vertical_trace import VERTICAL_TRACE_GRAPH_VERSION, VERTICAL_TRACE_STATE_KEY
-from ..storage.runtime import RuntimeStore, utc_now_iso
+from ..storage.runtime import utc_now_iso
 from ..sync import sync_design_checkpoint, sync_implementation_plan_checkpoint, sync_requirement_checkpoint
-from ..workspaces.manager import RunWorkspaceManager
 from .repo_discovery import REPO_DISCOVERY_CONTRACT_STATE_KEY, REPO_DISCOVERY_CONTRACT_VERSION
-from .requirement_markdown_flow import (
-    ANSWERS_RECORD,
-    FLOW_RECORD,
-    MARKDOWN_FLOW_VERSION,
-    MarkdownQuestionsPending,
-    MarkdownRequirementResult,
-    run_markdown_requirement,
-)
-
-TRACE_ARTIFACT = "requirement_trace_v1_r1.json"
+from .requirement_markdown_flow import FLOW_RECORD, MARKDOWN_FLOW_VERSION, MarkdownQuestionsPending
+from ..agents.requirements.answers import resolve_clarification_answer
 
 ALLOWED_REQUIREMENT_ACTIONS = [
     "approve_checkpoint",
@@ -131,9 +120,6 @@ ALLOWED_REQUIREMENT_CLARIFICATION_ACTIONS = [
     "sync_run",
     "cancel_run",
 ]
-ALLOWED_REQUIREMENT_DRAFTING_ACTIONS = ["continue_run", "get_status", "cancel_run"]
-ALLOWED_MARKDOWN_QUESTION_ACTIONS = ["answer_markdown_questions", "get_status", "cancel_run"]
-_MARKDOWN_REVIEW_LIMIT_SUMMARY = " Đã dùng hết lượt sửa và qua kiểm tra bằng máy. Xem phản hồi reviewer kèm checkpoint."
 INTERPRETATION_REPAIR_LIMIT = 2
 ALLOWED_REQUIREMENT_CLARIFICATION_CONTINUE_ACTIONS = [
     "clarify_more",
@@ -144,7 +130,7 @@ ALLOWED_REQUIREMENT_CLARIFICATION_CONTINUE_ACTIONS = [
 ]
 
 
-class PhaseOneWorkflow:
+class PhaseOneWorkflow(HocRequirementWorkflow):
     """Điều phối Phase 1 từ fixture/Jira tới checkpoint requirement.
 
     Workflow này sở hữu source loading, refiner, validator, artifact runtime và
@@ -157,10 +143,8 @@ class PhaseOneWorkflow:
         *,
         requirement_step_review: dict[str, object] | None = None,
     ):
-        self.settings = settings
-        self.store = RuntimeStore(repo_root=settings.repo_root, runtime_root=settings.runtime_root)
+        super().__init__(settings, requirement_step_review=requirement_step_review)
         self.llm_client = LlmClient(settings)
-        self.requirement_step_review = dict(requirement_step_review or {})
         self.refiner_v2 = RequirementModelV2Refiner(
             self.llm_client,
             store=self.store,
@@ -169,20 +153,6 @@ class PhaseOneWorkflow:
         self.clarification_updater = RequirementClarificationUpdater(self.llm_client)
         self.coverage_reviewer = RequirementCoverageReviewer(self.llm_client)
         self.interpretation_repairer = RequirementInterpretationRepairer(self.llm_client)
-
-    def _opencode_model(self, state: dict[str, Any], *, run_id: str) -> str | None:
-        """The run's OpenCode model; a run pinned to a retired OpenCode Phase 1 flow cannot continue."""
-
-        model = state.get("requirement_opencode_model")
-        if not model:
-            return None
-        if state.get("requirement_opencode_flow") != MARKDOWN_FLOW_VERSION:
-            raise HarnessError(
-                "requirement_session_not_resumable",
-                "This run uses a retired OpenCode Phase 1 flow; start a new run.",
-                run_id=run_id,
-            )
-        return str(model)
 
     def _interpretation_repairer_for(self, *, run_id: str, revision: int) -> RequirementInterpretationRepairer:
         if not bool(self.requirement_step_review.get("enabled")):
@@ -452,30 +422,9 @@ class PhaseOneWorkflow:
             }
             opencode_model = self._opencode_model(state, run_id=run_id)
             if opencode_model:
-                workspace = RunWorkspaceManager(self.settings).create_for_run(run_id)
-                worktree = Path(workspace.worktree_path)
-                if not (worktree / ".codegraph").exists():
-                    phase_pin = state.get("phase_worker_config") or {}
-                    fake_index = self.settings.llm_mode == "fake" and phase_pin.get("worker") != "codex"
-                    CodeGraphContextProvider(fake_mode=fake_index).prepare_index(worktree)
-                state = self.store.read_state(run_id)
-                existing_artifacts = self._normalized_artifacts(state)
-                markdown = run_markdown_requirement(
-                    settings=self.settings,
-                    store=self.store,
-                    run_id=run_id,
-                    model=opencode_model,
-                    reviewer_model=str(
-                        state.get("requirement_opencode_reviewer_model") or self.settings.phase1_opencode_reviewer_model
-                    ),
-                    source=source,
-                    catalog=source_catalog,
-                    step_review=self.requirement_step_review,
-                    phase_worker_config=state.get("phase_worker_config"),
-                )
-                return self._finish_markdown_requirement(
-                    state=state, source=source, markdown=markdown, artifacts=existing_artifacts, resume=resume,
-                )
+                return self._status_response(self._run_markdown_requirement(
+                    state=state, source=source, source_catalog=source_catalog, opencode_model=opencode_model,
+                ), created_new_run=not resume)
             else:
                 if resume:
                     refinement_kwargs["resume"] = True
@@ -611,30 +560,7 @@ class PhaseOneWorkflow:
             self.store.write_state(state)
             return self._status_response(state, created_new_run=not resume)
         except MarkdownQuestionsPending as pending:
-            state = self.store.read_state(run_id)
-            latest_artifacts = {**self._normalized_artifacts(state), **pending.artifacts}
-            state.update(
-                {
-                    "updated_at": utc_now_iso(),
-                    "current_phase": "requirement_clarification",
-                    "status": "waiting_requirement_clarification",
-                    "last_error": None,
-                    "latest_artifacts": latest_artifacts,
-                    "pending_checkpoint": {
-                        "checkpoint": "requirement_markdown_questions",
-                        "questions": pending.questions,
-                        **({"review_limit_reached": pending.review_limit_reached} if pending.review_limit_reached else {}),
-                    },
-                    "allowed_next_actions": list(ALLOWED_MARKDOWN_QUESTION_ACTIONS),
-                    "summary_for_user": (
-                        f"Requirement có {len(pending.questions)} câu hỏi cần anh trả lời một lượt "
-                        "(answer_markdown_questions); câu bỏ trống lấy phương án đề xuất."
-                        + (_MARKDOWN_REVIEW_LIMIT_SUMMARY if pending.review_limit_reached else "")
-                    ),
-                }
-            )
-            self.store.write_state(state)
-            return self._status_response(state, created_new_run=not resume)
+            return self._status_response(self._pause_for_markdown_questions(run_id, pending), created_new_run=not resume)
         except HarnessError as exc:
             if exc.error_code == "requirement_session_not_resumable" and resume:
                 raise
@@ -727,69 +653,6 @@ class PhaseOneWorkflow:
             )
             self.store.write_state(state)
             raise HarnessError(exc.error_code, exc.message, run_id=run_id) from exc
-
-    def _finish_markdown_requirement(
-        self,
-        *,
-        state: dict[str, object],
-        source: UseCaseSource,
-        markdown: MarkdownRequirementResult,
-        artifacts: dict[str, str],
-        resume: bool,
-    ) -> dict[str, object]:
-        """Store the requirement trace of an OpenCode run and open its Requirement checkpoint (Markdown + trace)."""
-
-        run_id = str(state["run_id"])
-        trace = {
-            **markdown.trace,
-            "run_id": run_id,
-            "source": {
-                "source_id": source.source_id,
-                "source_ref": source.source_ref,
-                "artifact_ref": artifacts.get("requirement_source_snapshot"),
-            },
-            "markdown_artifact": markdown.markdown_artifact,
-        }
-        path = self.store.artifact_path(run_id, TRACE_ARTIFACT)
-        if path.exists():
-            if json.loads(path.read_text(encoding="utf-8")) != trace:
-                raise HarnessError(
-                    "requirement_revision_conflict", f"{TRACE_ARTIFACT} already exists with different content.", run_id=run_id,
-                )
-        else:
-            self.store.write_json_artifact(run_id, TRACE_ARTIFACT, trace)
-        latest = {**artifacts, **markdown.artifacts, "requirement_trace": self.store.relative(path)}
-        open_questions = [str(item["id"]) for item in trace["questions"] if item.get("status") == "open"]
-        state = self.store.read_state(run_id)
-        state.update(
-            {
-                "updated_at": utc_now_iso(),
-                "current_phase": "waiting_requirement_approval",
-                "status": "waiting_requirement_approval",
-                "last_error": None,
-                "latest_artifacts": latest,
-                "pending_checkpoint": {
-                    "checkpoint_id": f"checkpoint_requirement_{run_id}",
-                    "type": "requirement_approval",
-                    "artifact_ref": TRACE_ARTIFACT.removesuffix(".json"),
-                    "artifact_path": self.store.relative(path),
-                    "review_projection_ref": markdown.markdown_artifact,
-                    "counts": {
-                        key: len(trace[key])
-                        for key in ("uc_clauses", "acceptance_criteria", "implied_obligations", "questions", "decisions")
-                    },
-                    "open_questions": open_questions,
-                    **({"review_limit_reached": markdown.review_limit_reached} if markdown.review_limit_reached else {}),
-                },
-                "allowed_next_actions": ["approve_checkpoint", "get_status", "cancel_run"],
-                "summary_for_user": (
-                    "Requirement (Markdown + trace) đã sẵn sàng để anh xem; duyệt thì Design Markdown (H-OC) bắt đầu."
-                    + (_MARKDOWN_REVIEW_LIMIT_SUMMARY if markdown.review_limit_reached else "")
-                ),
-            }
-        )
-        self.store.write_state(state)
-        return self._status_response(state, created_new_run=not resume)
 
     def _refuse_for_opencode(self, state: dict[str, object], *, run_id: str, action: str) -> None:
         if self._opencode_model(state, run_id=run_id):
@@ -1101,73 +964,9 @@ class PhaseOneWorkflow:
         answers: dict[str, str],
         answered_by: str,
     ) -> dict[str, object]:
-        """Store one batch of owner answers for an OpenCode run, then let the Refiner write them into the draft.
-
-        A question left blank takes its recommended option (or the suggested answer); one without either must be
-        answered. An answer that names an option key is stored as that option's text.
-        """
-
-        state = self.store.read_state(run_id)
-        checkpoint = state.get("pending_checkpoint")
-        if (
-            state.get("status") != "waiting_requirement_clarification"
-            or not isinstance(checkpoint, dict)
-            or checkpoint.get("checkpoint") != "requirement_markdown_questions"
-        ):
-            raise HarnessError(
-                "requirement_clarification_not_ready",
-                f"Run is not waiting for the owner's answers to the Markdown questions: {run_id}",
-                run_id=run_id,
-            )
-        questions = [item for item in checkpoint.get("questions", []) if isinstance(item, dict)]
-        unknown = sorted(set(answers) - {str(item.get("id")) for item in questions})
-        if unknown:
-            raise HarnessError(
-                "requirement_answers_invalid", f"Unknown question IDs: {', '.join(unknown)}.", run_id=run_id,
-            )
-        answered_at = utc_now_iso()
-        records = []
-        for question in questions:
-            ident = str(question["id"])
-            submitted = str(answers.get(ident) or "").strip()
-            if submitted:
-                source, text = "owner", resolve_clarification_answer(question, submitted)
-            elif question.get("recommended_option"):
-                source = "recommended_option"
-                text = resolve_clarification_answer(question, str(question["recommended_option"]))
-            elif str(question.get("suggested_answer") or "").strip():
-                source, text = "suggested_answer", str(question["suggested_answer"]).strip()
-            else:
-                raise HarnessError(
-                    "requirement_answers_invalid", f"{ident} has no recommended answer, so it needs one.", run_id=run_id,
-                )
-            records.append(
-                {
-                    "question_id": ident,
-                    "answer": text,
-                    "submitted": submitted or None,
-                    "source": source,
-                    "answered_by": answered_by,
-                    "answered_at": answered_at,
-                }
-            )
-        if self.store.artifact_path(run_id, ANSWERS_RECORD).exists():
-            raise HarnessError("requirement_answers_invalid", "Answers were already stored for this run.", run_id=run_id)
-        self.store.write_json_artifact(
-            run_id, ANSWERS_RECORD, {"version": "requirement_markdown_answers_v1", "answers": records},
+        return super().answer_markdown_questions(
+            run_id=run_id, answers=answers, answered_by=answered_by, continue_run=self.continue_requirement_run,
         )
-        state.update(
-            {
-                "updated_at": utc_now_iso(),
-                "current_phase": "requirement_drafting",
-                "status": "requirement_drafting",
-                "pending_checkpoint": None,
-                "allowed_next_actions": list(ALLOWED_REQUIREMENT_DRAFTING_ACTIONS),
-                "summary_for_user": "Đã nhận câu trả lời; Refiner đang đưa chúng vào bản Markdown.",
-            }
-        )
-        self.store.write_state(state)
-        return self.continue_requirement_run(run_id=run_id)
 
     def answer_clarification(
         self,
@@ -1680,12 +1479,6 @@ class PhaseOneWorkflow:
             )
         )
         return reasonable_default_quality_summary(report)
-
-    def _normalized_artifacts(self, state: dict[str, object]) -> dict[str, str]:
-        value = state.get("latest_artifacts")
-        if not isinstance(value, dict):
-            raise HarnessError("sync_not_ready", "Run artifacts are not ready.", run_id=str(state.get("run_id") or ""))
-        return {str(key): str(item) for key, item in value.items()}
 
     def _requirement_sync_context(self, state: dict[str, object]) -> dict[str, object]:
         checkpoint = state.get("pending_checkpoint")

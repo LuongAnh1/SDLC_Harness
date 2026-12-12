@@ -22,7 +22,7 @@ from sdlc_harness.llm.phase_worker import pin_phase_worker
 from sdlc_harness.llm.step_review import LlmStepReviewRequired
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.workflows import design_markdown_flow as flow
-from sdlc_harness.workflows.phase2 import PhaseTwoWorkflow
+from sdlc_harness.workflows.hoc_design import HocDesignWorkflow
 from tests.test_codex_worker import phase_runner, phase_worktree
 from tests.test_design_trace_v1 import DESIGN, FILES, TRACE as BASE_TRACE
 
@@ -340,7 +340,7 @@ class DesignFlowTests(unittest.TestCase):
         with phase_worktree(FakeWorker.root), phase_runner(script) as calls, event_scope(
             runtime_root=self.store.runtime_root, command="approve-checkpoint", run_id=RUN_ID,
         ) as events:
-            response = PhaseTwoWorkflow(settings)._start_hoc_design(state=state, run_id=RUN_ID)
+            response = HocDesignWorkflow(settings)._start_hoc_design(state=state, run_id=RUN_ID)
         self.assertEqual(response["status"], "waiting_design_approval", response.get("last_error"))
         self.assertEqual(response["pending_checkpoint"]["open_findings"], ["F-3"])
         self.assertEqual([row["id"] for row in response["pending_checkpoint"]["minor_findings"]], ["F-2"])

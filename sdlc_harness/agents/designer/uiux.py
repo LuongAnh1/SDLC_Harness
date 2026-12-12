@@ -10,15 +10,16 @@ import subprocess
 import sys
 from typing import Any
 
+from ...core import run_state
 from ...core.errors import HarnessError
 
 
+UIUX_MODE_STATE_KEY = run_state.UIUX_MODE_STATE_KEY
+UIUX_CONTRACT_STATE_KEY = run_state.UIUX_CONTRACT_STATE_KEY
 UIUX_CONTRACT_VERSION = "uiux_pro_max_search_v1"
 UI_EXPERIENCE_CONTRACT_V2 = "ui_experience_contract_v2"
 UI_CONTRACT_STATE_KEY = "designer_ui_contract_version"
 RUNTIME_SURFACE_BINDING_VERSION = "runtime_surface_binding_v1"
-UIUX_MODE_STATE_KEY = "designer_uiux_mode"
-UIUX_CONTRACT_STATE_KEY = "designer_uiux_contract_version"
 UIUX_ALLOWED_DOMAINS = frozenset({"ux", "icons", "react"})
 UIUX_ALLOWED_STACKS = frozenset({"react"})
 UIUX_MAX_RESULTS = 3
