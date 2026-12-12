@@ -15,6 +15,7 @@ from urllib.request import Request, urlopen
 
 from sdlc_harness.application import ApplicationCommand, ApplicationReadService
 from sdlc_harness.interfaces.http import ApiServerConfig, _http_status_for_error, create_server
+from sdlc_harness.profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot
 from sdlc_harness.operations import OperationManager, OperationStore
 
 
@@ -128,6 +129,20 @@ class WriteApiTests(unittest.TestCase):
                 return payload
             time.sleep(0.01)
         self.fail(f"Operation did not finish: {operation_id}")
+
+    def test_h_api_actions_return_conflict_before_queueing(self) -> None:
+        snapshot = build_profile_snapshot(project_profile_id="typescript_fullstack_v1",
+                                          target_remote="local-target", target_base_branch="main")
+        self.read_service.store.write_state({"run_id": "run_old", **CURRENT_CONTRACT_PINS,
+                                             "profile_snapshot": snapshot.to_dict()})
+        for action in ("continue_run", "approve_checkpoint"):
+            with self.subTest(action=action):
+                status, _, result = self.request("/api/v1/runs/run_old/actions", method="POST", token=self.token,
+                                                 body={"action": action, "requested_by": "owner"},
+                                                 idempotency_key=action)
+                self.assertEqual(status, 409)
+                self.assertEqual(result["error_code"], "h_api_run_retired")
+        self.assertEqual(self.recording_service.commands, [])
 
     def test_create_run_from_dataset_defaults_to_mock_and_returns_operation(self) -> None:
         body = {

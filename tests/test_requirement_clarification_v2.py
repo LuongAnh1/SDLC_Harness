@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
-import contextlib
 import hashlib
-import io
 import json
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -32,7 +29,7 @@ from sdlc_harness.artifacts import (
 )
 from sdlc_harness.core.config import LlmCallProfile, load_settings
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.interfaces.cli import build_parser, main as cli_main
+from sdlc_harness.interfaces.cli import build_parser
 from sdlc_harness.llm.client import LlmCompletion
 from sdlc_harness.llm.step_review import LlmStepReviewRequired
 from sdlc_harness.sources.fixtures import UseCaseSource, source_provenance_entry
@@ -852,7 +849,7 @@ class RequirementClarificationV2Test(unittest.TestCase):
         self.assertEqual(start.command, "start-or-get-run")
         self.assertEqual(answer.command, "answer-clarification")
 
-    def test_cli_v2_start_answer_and_status_sequence(self) -> None:
+    def test_workflow_v2_start_answer_and_status_sequence(self) -> None:
         with TemporaryDirectory() as directory:
             runtime_root = Path(directory)
             settings = load_settings(
@@ -870,67 +867,16 @@ class RequirementClarificationV2Test(unittest.TestCase):
                 ScriptedClient([self.accepted_q4()])
             )
 
-            with (
-                patch.dict(os.environ, {"SDLC_PROJECT_PROFILE": "typescript_fullstack_v1"}),
-                patch("sdlc_harness.application.service.PhaseOneWorkflow", return_value=workflow),
-            ):
-                start_stdout = io.StringIO()
-                with contextlib.redirect_stdout(start_stdout):
-                    start_code = cli_main(
-                        [
-                            "start-or-get-run",
-                            "--dataset",
-                            "eTour",
-                            "--use-case",
-                            "UC2",
-                            "--requested-by",
-                            "owner",
-                            "--llm-mode",
-                            "fake",
-                            "--runtime-root",
-                            str(runtime_root),
-                        ]
-                    )
-                started = json.loads(start_stdout.getvalue())
-                self.assertEqual(start_code, 0)
-                self.assertEqual(started["pending_checkpoint"]["current_question"]["id"], "Q-4")
-
-                answer_stdout = io.StringIO()
-                with contextlib.redirect_stdout(answer_stdout):
-                    answer_code = cli_main(
-                        [
-                            "answer-clarification",
-                            "--run-id",
-                            str(started["run_id"]),
-                            "--question-id",
-                            "Q-4",
-                            "--answer",
-                            "Use normalized heritage name and location.",
-                            "--answered-by",
-                            "owner",
-                            "--runtime-root",
-                            str(runtime_root),
-                        ]
-                    )
-                answered = json.loads(answer_stdout.getvalue())
-                self.assertEqual(answer_code, 0)
-                self.assertEqual(answered["pending_checkpoint"]["current_question"]["id"], "Q-1")
-
-                status_stdout = io.StringIO()
-                with contextlib.redirect_stdout(status_stdout):
-                    status_code = cli_main(
-                        [
-                            "get-status",
-                            "--run-id",
-                            str(started["run_id"]),
-                            "--runtime-root",
-                            str(runtime_root),
-                        ]
-                    )
-                status = json.loads(status_stdout.getvalue())
-                self.assertEqual(status_code, 0)
-                self.assertEqual(status["latest_artifacts"], answered["latest_artifacts"])
-                self.assertEqual(status["requirement_contract_version"], "v2")
+            started = workflow.start_or_get_run(dataset="eTour", use_case="UC2", requested_by="owner")
+            self.assertEqual(started["pending_checkpoint"]["current_question"]["id"], "Q-4")
+            run_id = str(started["run_id"])
+            answered = workflow.answer_clarification(
+                run_id=run_id, question_id="Q-4", answer="Use normalized heritage name and location.", answered_by="owner"
+            )
+            self.assertEqual(answered["pending_checkpoint"]["current_question"]["id"], "Q-1")
+            status = workflow.get_status(run_id=run_id)
+            self.assertEqual(status["latest_artifacts"], answered["latest_artifacts"])
+            self.assertEqual(status["requirement_contract_version"], "v2")
 
     def test_requirement_contract_is_fixed_to_v2(self) -> None:
         with TemporaryDirectory() as directory:

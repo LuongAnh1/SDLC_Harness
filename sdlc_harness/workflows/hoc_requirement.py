@@ -32,6 +32,10 @@ ALLOWED_MARKDOWN_QUESTION_ACTIONS = ["answer_markdown_questions", "get_status", 
 _MARKDOWN_REVIEW_LIMIT_SUMMARY = " Đã dùng hết lượt sửa và qua kiểm tra bằng máy. Xem phản hồi reviewer kèm checkpoint."
 
 
+def starts_hoc_requirement(settings: Settings) -> bool:
+    return settings.llm_mode == "deepseek" or settings.phase_worker == "codex"
+
+
 class HocRequirementWorkflow:
     def __init__(
         self,

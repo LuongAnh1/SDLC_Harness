@@ -16,6 +16,7 @@ from ..profiles import (
     require_project_profile_for_start,
     require_run_command_allowed,
 )
+from ..profiles.retirement import require_active_run_contracts
 from ..sources.fixtures import source_ref_for
 from ..sources.jira import jira_source_ref_for
 from ..storage.runtime import RuntimeStore, utc_now_iso
@@ -23,6 +24,7 @@ from ..workspaces.manager import RunWorkspaceManager
 from ..workflows.acceptance_lane import lane_visibility, pending_checkpoint_view, run_lane
 from ..workflows.approval import CheckpointApprovalWorkflow
 from ..workflows.graph import PHASE_FOUR, PHASE_HOC, PHASE_ONE, PHASE_THREE, PHASE_TWO, node_for
+from ..workflows.hoc_requirement import starts_hoc_requirement
 from ..workflows.hoc_execution import HocExecutionWorkflow
 from ..workflows.phase1 import PhaseOneWorkflow
 from ..workflows.phase2 import PhaseTwoWorkflow
@@ -81,10 +83,18 @@ class ApplicationService:
                 active_state = store.find_active_run(source_ref)
                 if active_state is not None:
                     active_run_id = str(active_state.get("run_id") or "")
-                    require_run_command_allowed(
+                    require_active_run_contracts(
                         active_state,
                         command_name=name,
                         run_id=active_run_id,
+                    )
+                    self._required_text(command, "requested_by")
+                    response = PhaseOneWorkflow(settings).get_status(run_id=active_run_id)
+                    return self._project_run_response(state=active_state, response=response)
+                if not starts_hoc_requirement(settings):
+                    raise HarnessError(
+                        "h_api_run_retired",
+                        "H-API run creation is retired. Set SDLC_PHASE_WORKER=codex to start an H-OC run.",
                     )
                 return self._execute_unlocked(command, settings=settings)
         if name in {
@@ -125,6 +135,10 @@ class ApplicationService:
                 )
                 response = self._execute_unlocked(command, settings=run_settings)
                 return self._project_run_response(state=state, response=response)
+        if name == "acceptance-lane":
+            # The lane owns its own lock and must be able to run alongside the main workflow.
+            run_id = self._required_text(command, "run_id")
+            require_run_command_allowed(store.read_state(run_id), command_name=name, run_id=run_id)
         if name == "get-status":
             run_id = self._required_text(command, "run_id")
             state = store.read_state(run_id)

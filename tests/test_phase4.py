@@ -4864,20 +4864,13 @@ class PhaseFourTest(unittest.TestCase):
         self.assertTrue(readme.read_bytes().endswith(b"owner edit\n"))
         self.assertFalse((self.store_run_dir(run_id) / "audit").exists())
 
-    def test_rewind_run_is_an_owner_action_of_the_cli(self) -> None:
+    def test_rewind_run_restores_the_approved_documentation(self) -> None:
         runner, publisher = FinalVerificationRunnerStub(), PreviewRecordingPublisher()
         run_id, _ = self._previewed_run(runner, publisher)
-        stdout = io.StringIO()
-        env = {"SDLC_TARGET_REPO_PATH": str(self.target_repo), "SDLC_TARGET_REPO_REMOTE": self.remote_url}
-
-        with patch.dict("os.environ", env), contextlib.redirect_stdout(stdout):
-            code = cli_main(
-                ["rewind-run", "--run-id", run_id, "--node", "documentation_approved", "--reason", "owner: rerun F1-F3",
-                 "--llm-mode", "fake", "--runtime-root", str(self.runtime_root)]
-            )
-
-        payload = json.loads(stdout.getvalue())
-        self.assertEqual((code, payload["status"]), (0, "documentation_approved"), payload)
+        payload = PhaseFourWorkflow(self.settings).rewind_run(
+            run_id=run_id, node="documentation_approved", reason="owner: rerun F1-F3",
+        )
+        self.assertEqual(payload["status"], "documentation_approved")
         state = PhaseOneWorkflow(self.settings).store.read_state(run_id)
         self.assertEqual(state["documentation_closure"]["status"], "approved")
         self.assertNotIn("final_verification", state)

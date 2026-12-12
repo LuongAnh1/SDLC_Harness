@@ -6,7 +6,7 @@ render các projection và lưu checkpoint để Niko có thể kiểm soát t�
 
 from __future__ import annotations
 
-from .hoc_requirement import ALLOWED_REQUIREMENT_DRAFTING_ACTIONS, HocRequirementWorkflow
+from .hoc_requirement import ALLOWED_REQUIREMENT_DRAFTING_ACTIONS, HocRequirementWorkflow, starts_hoc_requirement
 
 from dataclasses import replace
 from typing import Any
@@ -322,7 +322,7 @@ class PhaseOneWorkflow(HocRequirementWorkflow):
             },
             "summary_for_user": "Đang chuẩn hóa use case thành Requirement Model V2.",
         }
-        if self.settings.llm_mode == "deepseek" or self.settings.phase_worker == "codex":
+        if starts_hoc_requirement(self.settings):
             state["requirement_opencode_flow"] = MARKDOWN_FLOW_VERSION
             state["requirement_opencode_model"] = self.settings.phase1_opencode_model
             state["requirement_opencode_reviewer_model"] = self.settings.phase1_opencode_reviewer_model

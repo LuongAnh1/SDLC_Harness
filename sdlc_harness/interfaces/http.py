@@ -31,6 +31,7 @@ from ..core.config import Settings, load_settings, repo_root
 from ..core.errors import HarnessError
 from ..operations import OperationManager, OperationStore
 from ..ops.frontend import read_dashboard_asset
+from ..profiles import require_run_command_allowed
 
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
@@ -459,7 +460,14 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
             "sync_mode": sync_mode,
             "arguments": normalized_arguments,
         }
+
+        def validate_new() -> None:
+            store = self.server.read_service.store
+            if store.state_path(run_id).is_file():
+                require_run_command_allowed(store.read_state(run_id), command_name=command.name, run_id=run_id)
+
         return self.server.operation_manager.submit(
+            validate_new=validate_new,
             command=command,
             public_command=action,
             run_id=run_id,
@@ -744,6 +752,7 @@ def _http_status_for_error(error_code: str) -> int:
         "legacy_execution_profile_retired",
         "legacy_contract_retired",
         "legacy_developer_executor_retired",
+        "h_api_run_retired",
         "project_profile_required",
         "requirement_policy_challenge_not_ready",
         "requirement_assumption_stale",

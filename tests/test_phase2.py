@@ -13,7 +13,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from sdlc_harness.application import ApplicationCommand, ApplicationService
 from sdlc_harness.cli import main as cli_main
 from sdlc_harness.agents.designer.execution import DesignerToolLoopExecutor
 from sdlc_harness.agents.designer.graph import new_vertical_design_graph
@@ -305,32 +304,7 @@ class PhaseTwoTest(unittest.TestCase):
         self.assertTrue((run_dir / "designer_execution" / f"design_v{second_ordinal}").is_dir())
         self.assertIn("restart_design", restarted["allowed_next_actions"])
 
-    def _continue_through_service(self, run_id: str) -> dict[str, object]:
-        overrides = {
-            **self._target_overrides(),
-            "SDLC_LLM_MODE": "fake",
-            "SDLC_SYNC_MODE": "mock",
-            "SDLC_PROJECT_PROFILE": "typescript_fullstack_v1",
-            "SDLC_DESIGN_REPAIR_LIMIT": "2",
-            "SDLC_DESIGN_LLM_CALL_BUDGET": "16",
-        }
-        return ApplicationService(root=self.repo_root).execute(
-            ApplicationCommand(
-                name="continue-run",
-                arguments={"run_id": run_id},
-                settings_overrides=overrides,
-                runtime_root=self.runtime_root,
-            )
-        )
-
-    def _assert_interrupted_resume(self, run_id: str, *, from_status: str, handler: str) -> None:
-        recoveries = PhaseTwoWorkflow(self.settings).store.read_state(run_id).get("recoveries") or []
-        self.assertEqual(
-            [(item["code"], item["from_status"], item["handler"]) for item in recoveries],
-            [("interrupted_resume", from_status, handler)],
-        )
-
-    def test_designer_loop_killed_mid_session_resumes_from_continue_run(self) -> None:
+    def test_designer_loop_killed_mid_session_resumes_in_workflow(self) -> None:
         run_id = str(self._create_phase1_run()["run_id"])
         with patch.object(DesignerToolLoopExecutor, "_execute_fake", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
@@ -340,24 +314,24 @@ class PhaseTwoTest(unittest.TestCase):
         session_dir = PhaseTwoWorkflow(self.settings).store.run_dir(run_id) / "designer_execution"
         self.assertTrue(any(session_dir.glob("design_v*/designer_loop_session_v1.json")))
 
-        resumed = self._continue_through_service(run_id)
+        resumed = PhaseTwoWorkflow(self.settings).continue_design(run_id=run_id)
 
         self.assertEqual(resumed["status"], "waiting_design_approval")
-        self._assert_interrupted_resume(run_id, from_status="design_investigating", handler="continue_design")
+        self.assertEqual(resumed["pending_checkpoint"]["type"], "design_approval")
 
-    def test_repo_discovery_killed_mid_way_resumes_from_continue_run(self) -> None:
+    def test_repo_discovery_killed_mid_way_resumes_in_workflow(self) -> None:
         run_id = str(self._create_phase1_run()["run_id"])
         with patch("sdlc_harness.workflows.repo_discovery.build_repo_landscape", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 PhaseTwoWorkflow(self.settings).approve_checkpoint(run_id=run_id)
         self.assertEqual(PhaseTwoWorkflow(self.settings).store.read_state(run_id)["status"], "repo_discovery")
 
-        resumed = self._continue_through_service(run_id)
+        resumed = PhaseTwoWorkflow(self.settings).continue_repo_discovery(run_id=run_id)
 
         self.assertEqual(resumed["status"], "waiting_design_approval")
-        self._assert_interrupted_resume(run_id, from_status="repo_discovery", handler="continue_repo_discovery")
+        self.assertEqual(resumed["pending_checkpoint"]["type"], "design_approval")
 
-    def test_design_restart_killed_mid_way_restarts_again_from_continue_run(self) -> None:
+    def test_design_restart_killed_mid_way_restarts_again_in_workflow(self) -> None:
         run_id = str(self._create_phase1_run()["run_id"])
         review = {"enabled": True, "review_input": True, "review_output": True}
         paused = PhaseTwoWorkflow(self.settings, designer_step_review=review).approve_checkpoint(run_id=run_id)
@@ -367,10 +341,10 @@ class PhaseTwoTest(unittest.TestCase):
                 PhaseTwoWorkflow(self.settings).restart_design(run_id=run_id)
         self.assertEqual(PhaseTwoWorkflow(self.settings).store.read_state(run_id)["status"], "design_restarting")
 
-        resumed = self._continue_through_service(run_id)
+        resumed = PhaseTwoWorkflow(self.settings).restart_design(run_id=run_id)
 
         self.assertEqual(resumed["status"], "waiting_design_approval")
-        self._assert_interrupted_resume(run_id, from_status="design_restarting", handler="restart_design")
+        self.assertEqual(resumed["pending_checkpoint"]["type"], "design_approval")
 
     def test_restart_design_rejects_non_paused_run(self) -> None:
         created = self._create_phase1_run()
@@ -1211,9 +1185,8 @@ class PhaseTwoTest(unittest.TestCase):
             )
 
         payload = json.loads(stdout.getvalue())
-        self.assertEqual(code, 0)
-        self.assertEqual(payload["status"], "waiting_design_approval")
-        self.assertIn("revalidate_design", payload["allowed_next_actions"])
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["error_code"], "h_api_run_retired")
 
 
     def test_approve_checkpoint_rejects_missing_pending_checkpoint(self) -> None:
@@ -1269,10 +1242,8 @@ class PhaseTwoTest(unittest.TestCase):
             )
 
         payload = json.loads(stdout.getvalue())
-        self.assertEqual(code, 0)
-        self.assertTrue(payload["ok"])
-        self.assertEqual(payload["status"], "waiting_design_approval")
-        self.assertEqual(payload["last_sync"]["phase"], "design_checkpoint")
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["error_code"], "h_api_run_retired")
 
 
 class RepairSessionOrdinalTests(unittest.TestCase):

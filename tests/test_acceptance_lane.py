@@ -92,6 +92,10 @@ def rig(tmp_path, monkeypatch):
     pins = {**lane.pin_lane(settings, store, RUN, approved), "target": 0}
     store.write_state({
         "run_id": RUN, "status": "design_investigating", "current_phase": "design_investigating",
+        "requirement_opencode_flow": "markdown_first_v3", **CURRENT_CONTRACT_PINS,
+        "profile_snapshot": build_profile_snapshot(
+            project_profile_id="typescript_fullstack_v1", target_remote="local-target", target_base_branch="main",
+        ).to_dict(),
         "approved_artifacts": approved, "acceptance_lane_config": pins, "acceptance_lane": lane.lane_state("queued"),
     })
     calls, constructors, timeouts = [], [], []

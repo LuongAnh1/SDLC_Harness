@@ -73,6 +73,7 @@ class OperationManager:
         sync_mode: str,
         idempotency_key: str,
         canonical_request: dict[str, object],
+        validate_new: Callable[[], None] | None = None,
     ) -> dict[str, object]:
         key = idempotency_key.strip()
         if not key:
@@ -92,6 +93,8 @@ class OperationManager:
                     )
                 existing = self.store.read_operation(str(existing_index.get("operation_id") or ""))
                 return self._receipt(existing, replayed=True)
+            if validate_new is not None:
+                validate_new()
             if not self._accepting:
                 raise HarnessError("operation_manager_stopping", "Operation manager is shutting down.")
             if run_id and run_id in self._active_by_run:
