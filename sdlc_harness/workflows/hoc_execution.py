@@ -34,7 +34,7 @@ from .hoc_execution_flow import (
     HocExecutionContext, append_resumed, extend_integration_budget, last_review, rerun_last_review, resume_after_stop,
     run_hoc_execution,
 )
-from .phase4 import _verification_policy_for_state
+from ..profiles import verification_policy_for_state
 
 _PHASE = "hoc_execution"
 _PLAN_STATUS = "waiting_implementation_plan_review"
@@ -95,7 +95,7 @@ class HocExecutionWorkflow:
             latest = state["latest_artifacts"]
             if checkpoint.get("artifact_path") != latest.get("plan_graph"):
                 raise HarnessError("checkpoint_not_current", "The Plan checkpoint refers to another Plan.", run_id=run_id)
-            _verification_policy_for_state(state, run_id=run_id)
+            verification_policy_for_state(state, run_id=run_id)
             lane_design = state.get("acceptance_design")
             if lane_design and lane_design["approval_commit"] != record.head_sha:
                 raise HarnessError("acceptance_baseline_changed", "The Design-approved acceptance baseline changed.",
@@ -703,7 +703,7 @@ class HocExecutionWorkflow:
         facts = json.loads(data["plan_repo_facts"])
         if plan["schema_version"] != "plan_graph_v1":
             raise ValueError("Unsupported H-OC Plan schema.")
-        policy = _verification_policy_for_state(state, run_id=run_id)
+        policy = verification_policy_for_state(state, run_id=run_id)
         baseline = execution["approval_commit"]
         root = worktrees.root(None)
         files = worktrees._git(root, "ls-tree", "-r", "--name-only", "-z", worktrees._commit(root, baseline)).stdout

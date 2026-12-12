@@ -22,7 +22,11 @@ from ..agents.developer import hoc_merge_queue as git
 from ..agents.designer.design_trace_v1 import route_inventory
 from ..core.console import utf8_console
 from ..core.errors import HarnessError
-from ..profiles import read_profile_snapshot, verification_stage_policy_from_snapshot
+from ..profiles import (
+    read_profile_snapshot,
+    verification_policy_for_state,
+    verification_stage_policy_from_snapshot,
+)
 from ..verification.parallel_services import parallel_services_spec
 from ..verification.registry import resolve_verification_preparation_specs, resolve_verification_stage_specs
 from ..verification.runner import _run_bounded, _run_scoped_env
@@ -820,9 +824,7 @@ def _baseline_worktree(canonical, sha, policy, run_id):
 
 @contextmanager
 def baseline_session(settings, store, run_id, state):
-    from .phase4 import _verification_policy_for_state
-
-    policy = _verification_policy_for_state(state, run_id=run_id)
+    policy = verification_policy_for_state(state, run_id=run_id)
     with _baseline_worktree(settings.target_repo_path, state["acceptance_design"]["approval_commit"], policy, run_id) as root:
         yield Baseline(root, store, run_id, policy)
 

@@ -54,6 +54,7 @@ from .verification import (
     is_profiled_work_packet_schema,
     profiled_execution_field_paths,
     profiled_plan_contract_issues,
+    verification_policy_for_state,
     verification_stage_policy_from_snapshot,
 )
 from .signature import (
@@ -134,6 +135,7 @@ __all__ = [
     "planning_path_policy_from_snapshot",
     "prompt_directive_from_snapshot",
     "resolve_language_prompt_directive",
+    "verification_policy_for_state",
     "verification_stage_policy_from_snapshot",
     "code_trace_policy_from_snapshot",
     "LEGACY_RETIRED_ALLOWED_COMMANDS",

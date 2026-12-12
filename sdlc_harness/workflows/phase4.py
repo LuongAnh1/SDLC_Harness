@@ -56,7 +56,7 @@ from ..profiles.runtime_config import unsupported_runtime_config_changes
 from ..profiles import (
     CodeTracePolicy,
     PlanningPathPolicy,
-    VerificationStagePolicy,
+    verification_policy_for_state as _verification_policy_for_state,
     code_trace_policy_from_snapshot,
     planning_path_policy_from_snapshot,
     read_profile_snapshot,
@@ -1347,23 +1347,6 @@ def _planning_policy_for_state(
             run_id=run_id,
         )
     return planning_path_policy_from_snapshot(snapshot, run_id=run_id)
-
-
-def _verification_policy_for_state(
-    state: dict[str, object],
-    *,
-    run_id: str,
-) -> VerificationStagePolicy:
-    """Resolve executable stage identity chỉ từ run snapshot bất biến."""
-
-    snapshot = read_profile_snapshot(state, run_id=run_id)
-    if snapshot is None:
-        raise HarnessError(
-            "legacy_execution_profile_retired",
-            "Phase 4 verification requires an immutable project profile snapshot.",
-            run_id=run_id,
-        )
-    return verification_stage_policy_from_snapshot(snapshot, run_id=run_id)
 
 
 def _code_trace_policy_for_state(
