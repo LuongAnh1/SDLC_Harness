@@ -16,7 +16,8 @@ if hasattr(sys.stdout, "reconfigure"):
 
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.workflows.phase3 import PhaseThreeWorkflow
+from sdlc_harness.profiles import require_run_command_allowed
+from sdlc_harness.workflows.hoc_plan import HocPlanWorkflow
 
 
 def main() -> int:
@@ -69,7 +70,7 @@ def main() -> int:
             "SDLC_PROJECT_PROFILE": "typescript_fullstack_v1",
         },
     )
-    workflow = PhaseThreeWorkflow(
+    workflow = HocPlanWorkflow(
         settings,
         plan_step_review={
             "enabled": True,
@@ -77,6 +78,11 @@ def main() -> int:
             "decision": str(args.review_decision or ""),
             "note": str(args.review_note or ""),
         },
+    )
+    require_run_command_allowed(
+        workflow.store.read_state(args.run_id),
+        command_name="continue-run" if args.review_call_id else "approve-checkpoint",
+        run_id=args.run_id,
     )
     result = (
         workflow.continue_implementation_plan_step_review(run_id=args.run_id)

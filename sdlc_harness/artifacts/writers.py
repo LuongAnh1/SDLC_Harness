@@ -12,31 +12,14 @@ from __future__ import annotations
 
 import json
 
-from ..sources.fixtures import UseCaseSource
+from ..sources import snapshot
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..core.coerce import dict_items as _dict_items
 
 
-def write_use_case_packet(*, store: RuntimeStore, run_id: str, source: UseCaseSource) -> str:
-    """Lưu bản use case thô đã được đóng gói để truy vết."""
 
-    path = store.run_dir(run_id) / "artifacts" / "use_case_packet_v1.md"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    source_location = store.relative(source.source_path) if source.source_path else source.source_ref
-    content = f"""# Use Case Packet V1
 
-- Dataset: {source.dataset}
-- Use case: {source.use_case}
-- Source ref: `{source.source_ref}`
-- Source location: `{source_location}`
-
-## Raw Use Case
-
-{source.text}
-"""
-    path.write_text(content, encoding="utf-8")
-    return store.relative(path)
-
+write_use_case_packet = snapshot.write_use_case_packet
 
 def write_phase2_design_artifacts(
     *,
@@ -782,4 +765,3 @@ def _missing_links_markdown(missing_links: dict[str, list[dict[str, str]]]) -> s
         for item in items:
             lines.append(f"- {item.get('requirement')}: {item.get('content')}")
     return "\n".join(lines)
-

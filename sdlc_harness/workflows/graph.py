@@ -20,6 +20,10 @@ PHASE_ONE = "PhaseOneWorkflow"
 PHASE_TWO = "PhaseTwoWorkflow"
 PHASE_THREE = "PhaseThreeWorkflow"
 PHASE_FOUR = "PhaseFourWorkflow"
+HOC_REQUIREMENT = "HocRequirementWorkflow"
+HOC_DESIGN = "HocDesignWorkflow"
+HOC_PLAN = "HocPlanWorkflow"
+
 PHASE_HOC = "HocExecutionWorkflow"
 
 # What the next step of a node is (the four task types plus the states between them).
@@ -439,6 +443,48 @@ REVIEW_BLOCKER_ROUTES = {
 # The run's LLM call ceiling in unattended mode (U1.2); `adjust_budget` sets it like a repair budget.
 LLM_CALL_BUDGET = "llm_calls"
 
+
+# H-OC shares persisted status names with H-API. Select this table only for marked runs.
+HOC_NODES = {node.status: node for node in (
+    Node("requirement_drafting", "requirement_drafting", "requirement", "generate", HOC_REQUIREMENT,
+         (Route("continue_requirement_run"),)),
+    Node("requirement_paused", "requirement_drafting", "requirement", "generate", HOC_REQUIREMENT,
+         (Route("continue_requirement_run"),)),
+    Node("waiting_requirement_clarification", "requirement_clarification", "requirement", "human", HOC_REQUIREMENT),
+    Node("waiting_requirement_approval", "waiting_requirement_approval", "requirement", "human", HOC_DESIGN,
+         approve=Approval(HOC_DESIGN, "approve_checkpoint")),
+    Node("failed", "requirement_drafting", "requirement", "terminal", HOC_REQUIREMENT),
+    _running("design_investigating", "design", phase="design_investigating", resume=(HOC_DESIGN, "continue_design")),
+    Node("design_paused", "design_investigating", "design", "step_review", HOC_DESIGN,
+         step_review=StepReview(HOC_DESIGN, "designer_step_review", "continue_design", always_enabled=False)),
+    Node("design_blocked", "design_investigating", "design", "blocked", HOC_DESIGN),
+    Node("waiting_design_approval", "design_review", "design", "human", HOC_PLAN,
+         approve=Approval(HOC_PLAN, "approve_design_checkpoint")),
+    _running("implementation_planning", "plan", phase="implementation_planning",
+             resume=(HOC_PLAN, "continue_implementation_plan_step_review")),
+    _step_review("implementation_plan_step_review_required", "plan",
+                 StepReview(HOC_PLAN, "plan_step_review", "continue_implementation_plan_step_review")),
+    Node("waiting_implementation_plan_review", "implementation_planning", "plan", "human", PHASE_HOC,
+         approve=Approval(PHASE_HOC, "approve_plan_checkpoint")),
+    NODES_BY_STATUS["hoc_executing"],
+    Node("waiting_hoc_base_review", "hoc_execution", "execution", "human", PHASE_HOC,
+         (Route("continue_execution"),), approve=NODES_BY_STATUS["waiting_hoc_base_review"].approve),
+    Node("waiting_hoc_execution_review", "hoc_execution", "execution", "human", PHASE_HOC,
+         (Route("continue_execution"),), approve=NODES_BY_STATUS["waiting_hoc_execution_review"].approve, rerun_qa=True),
+    Node("hoc_execution_approved", "hoc_execution", "execution", "terminal", PHASE_HOC, (Route("continue_execution"),),
+         rerun_qa=True),
+)}
+
+
+def node_for_run(state: dict[str, object]) -> Node | None:
+    status = str(state.get("status") or "")
+    if not state.get("requirement_opencode_flow"):
+        return node_for(status)
+    if status == "blocked":
+        if state.get("current_phase") == "hoc_execution":
+            return Node(status, "hoc_execution", "execution", "blocked", PHASE_HOC, (Route("continue_execution"),))
+        return Node(status, "implementation_planning", "plan", "blocked", HOC_PLAN)
+    return HOC_NODES.get(status)
 
 def node_for(status: str) -> Node | None:
     return NODES_BY_STATUS.get(status)

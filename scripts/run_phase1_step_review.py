@@ -15,8 +15,8 @@ if hasattr(sys.stdout, "reconfigure"):
 
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.llm.step_review import LlmStepReviewRequired
-from sdlc_harness.workflows.phase1 import PhaseOneWorkflow
+from sdlc_harness.profiles import require_run_command_allowed
+from sdlc_harness.workflows.hoc_requirement import HocRequirementWorkflow
 
 
 def main() -> int:
@@ -118,7 +118,7 @@ def main() -> int:
             **profile_overrides,
         },
     )
-    workflow = PhaseOneWorkflow(
+    workflow = HocRequirementWorkflow(
         settings,
         requirement_step_review={
             "enabled": True,
@@ -129,6 +129,10 @@ def main() -> int:
             "note": str(args.review_note or ""),
         },
     )
+    if args.run_id:
+        command = ("answer-markdown-questions" if args.markdown_answers else
+                   "answer-clarification" if args.answer_question_id else "continue-run")
+        require_run_command_allowed(workflow.store.read_state(args.run_id), command_name=command, run_id=args.run_id)
     if args.markdown_answers:
         if not args.run_id:
             raise HarnessError("phase1_step_review_args_invalid", "--markdown-answers needs --run-id.")
@@ -140,18 +144,6 @@ def main() -> int:
             answers={str(key): str(value) for key, value in answers.items()},
             answered_by=str(args.answered_by),
         )
-    elif args.answer_question_id:
-        try:
-            result = workflow.answer_clarification(
-                run_id=str(args.run_id),
-                question_id=str(args.answer_question_id),
-                answer=str(args.answer),
-                answered_by=str(args.answered_by),
-            )
-        except LlmStepReviewRequired as exc:
-            # Nothing is written before the update call is approved: rerun with the same answer to resume.
-            print(json.dumps({"status": "clarification_update_paused", "pending_step_review": exc.progress}, indent=2))
-            return 0
     else:
         result = (
             workflow.continue_requirement_run(run_id=str(args.run_id))

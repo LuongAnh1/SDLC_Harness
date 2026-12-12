@@ -630,7 +630,7 @@ class PhaseOneTest(unittest.TestCase):
             text="Jira Issue: SDLC-1\nSummary: Delete cultural heritage\n\nDescription:\nDelete a cultural object.",
         )
         workflow = PhaseOneWorkflow(self.settings)
-        with patch("sdlc_harness.workflows.phase1.load_jira_issue_source", return_value=source):
+        with patch("sdlc_harness.workflows.run_intake.load_jira_issue_source", return_value=source):
             response = workflow.start_from_jira(issue_key="SDLC-1", requested_by="test")
             second = workflow.start_from_jira(issue_key="SDLC-1", requested_by="test")
 
@@ -988,6 +988,7 @@ class PhaseOneTest(unittest.TestCase):
             {
                 "run_id": run_id,
                 "profile_snapshot": self.profile_snapshot(),
+                "status": "waiting_requirement_approval",
                 "requirement_opencode_flow": "markdown_first_v3",
                 **CURRENT_CONTRACT_PINS,
             }
@@ -999,7 +1000,7 @@ class PhaseOneTest(unittest.TestCase):
             run_id=run_id,
         )
 
-        with patch("sdlc_harness.application.service.CheckpointApprovalWorkflow") as workflow_type:
+        with patch("sdlc_harness.application.service.HocDesignWorkflow") as workflow_type:
             workflow_type.return_value.approve_checkpoint.side_effect = failure
             with contextlib.redirect_stdout(stdout):
                 code = cli_main(
@@ -1046,7 +1047,7 @@ class PhaseOneTest(unittest.TestCase):
                     "SDLC_PROJECT_PROFILE": "typescript_fullstack_v1",
                 },
             ),
-            patch("sdlc_harness.workflows.phase1.load_jira_issue_source") as load_source,
+            patch("sdlc_harness.workflows.run_intake.load_jira_issue_source") as load_source,
             contextlib.redirect_stdout(stdout),
         ):
             code = cli_main([

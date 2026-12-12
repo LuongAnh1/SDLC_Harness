@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .hoc_design import ALLOWED_DESIGN_PAUSED_ACTIONS, HocDesignWorkflow
+from .hoc_design import DesignWorkflowState
 
 import hashlib
 import json
@@ -109,6 +109,13 @@ _PHASE2_ARTIFACT_KEYS = frozenset(
     }
 )
 
+ALLOWED_DESIGN_PAUSED_ACTIONS = [
+    "continue_run",
+    "restart_design",
+    "get_status",
+    "cancel_run",
+]
+
 _PHASE2_QUALITY_KEYS = frozenset(
     {"design_validation", "design_vertical_graph", "design_bundle", "vertical_trace"}
 )
@@ -123,7 +130,7 @@ DESIGN_ROUTING_ERROR_CODES = frozenset(
 )
 
 
-class PhaseTwoWorkflow(HocDesignWorkflow):
+class PhaseTwoWorkflow(DesignWorkflowState):
     """Coordinate Designer and hybrid Design Validator before human review."""
 
     def __init__(
@@ -154,8 +161,6 @@ class PhaseTwoWorkflow(HocDesignWorkflow):
 
         state = self.store.read_state(run_id)
         self._require_requirement_checkpoint(state, run_id=run_id, checkpoint_id=checkpoint_id)
-        if state.get("requirement_opencode_flow"):
-            return super()._start_hoc_design(state=state, run_id=run_id)
         approved = read_approved_requirement_input(store=self.store, state=state, run_id=run_id)
         if str(state.get(REPO_DISCOVERY_CONTRACT_STATE_KEY) or "") == REPO_DISCOVERY_CONTRACT_VERSION:
             state.update(
@@ -466,8 +471,6 @@ class PhaseTwoWorkflow(HocDesignWorkflow):
 
         self._reset_design_runtime()
         state = self.store.read_state(run_id)
-        if state.get("design_opencode_flow"):
-            return super().continue_design(state=state, run_id=run_id)
         if (
             str(state.get(DESIGNER_CONTRACT_STATE_KEY) or "") != GRAPH_VERSION
             or str(state.get("status") or "") not in {"design_paused", *_INTERRUPTED_DESIGNER_STATUSES}
@@ -1304,23 +1307,6 @@ class PhaseTwoWorkflow(HocDesignWorkflow):
 
     # H-OC: Markdown design by OpenCode -----------------------------------------------------------------------------
 
-    def _require_requirement_checkpoint(
-        self,
-        state: dict[str, object],
-        *,
-        run_id: str,
-        checkpoint_id: str | None,
-    ) -> None:
-        if str(state.get("status")) != "waiting_requirement_approval":
-            raise HarnessError("checkpoint_not_current", f"Run is not waiting for requirement approval: {run_id}", run_id=run_id)
-        checkpoint = _dict_value(state.get("pending_checkpoint"))
-        if not checkpoint:
-            raise HarnessError("no_pending_checkpoint", f"Run does not have a pending checkpoint: {run_id}", run_id=run_id)
-        if checkpoint.get("type") != "requirement_approval":
-            raise HarnessError("checkpoint_not_current", f"Pending checkpoint is not a requirement checkpoint: {run_id}", run_id=run_id)
-        current_checkpoint_id = str(checkpoint.get("checkpoint_id") or "")
-        if checkpoint_id and checkpoint_id != current_checkpoint_id:
-            raise HarnessError("checkpoint_not_current", f"Checkpoint is not current: {checkpoint_id}", run_id=run_id)
 
 
 def _vertical_trace_repair_feedback(

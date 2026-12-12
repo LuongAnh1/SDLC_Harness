@@ -32,6 +32,21 @@ LEGACY_RETIRED_ALLOWED_COMMANDS = frozenset(
 LEGACY_RETIRED_VISIBLE_ACTIONS = frozenset({"get_status", "sync_run"})
 
 
+# These handlers consume H-API artifacts or automate the Phase 4 API lanes.
+_H_API_ONLY_COMMANDS = {
+    "answer-clarification": "requirement_clarification_not_supported",
+    "clarify-more": "requirement_clarify_more_not_supported",
+    "challenge-assumption": "requirement_action_not_supported",
+    "revalidate-requirement": "requirement_action_not_supported",
+    "revalidate-design": "h_api_command_not_supported",
+    "revalidate-implementation-plan": "h_api_command_not_supported",
+    "revalidate-implementation": "h_api_command_not_supported",
+    "restart-design": "design_restart_not_allowed",
+    "rewind-run": "h_api_command_not_supported",
+    "run-until-checkpoint": "h_api_command_not_supported",
+    "set-step-review": "h_api_command_not_supported",
+}
+
 def require_project_profile_for_start(*, project_profile_id: str | None) -> None:
     """Không cho tạo run mới nếu chưa chọn execution profile hiện hành."""
 
@@ -96,6 +111,12 @@ def _h_api_retirement_message(run_id: str) -> str:
 
 def require_run_command_allowed(state: dict[str, object], *, command_name: str, run_id: str) -> None:
     require_active_run_contracts(state, command_name=command_name, run_id=run_id)
+    if state.get("requirement_opencode_flow") and command_name in _H_API_ONLY_COMMANDS:
+        raise HarnessError(
+            _H_API_ONLY_COMMANDS[command_name], f"{command_name} is an H-API command and cannot drive an H-OC run.",
+            run_id=run_id,
+        )
+
     if not state.get("requirement_opencode_flow") and command_name not in LEGACY_RETIRED_ALLOWED_COMMANDS:
         raise HarnessError(
             "h_api_run_retired",
@@ -120,7 +141,9 @@ def public_allowed_actions(
         and not _has_retired_developer_executor(state)
         and (not persisted or state.get("requirement_opencode_flow"))
     ):
-        if str(state.get("status") or "") == "design_paused" and "restart_design" not in normalized:
+        if persisted:
+            normalized = [action for action in normalized if action.replace("_", "-") not in _H_API_ONLY_COMMANDS]
+        elif str(state.get("status") or "") == "design_paused" and "restart_design" not in normalized:
             insert_at = normalized.index("continue_run") + 1 if "continue_run" in normalized else 0
             normalized.insert(insert_at, "restart_design")
         checkpoint = state.get("pending_checkpoint")

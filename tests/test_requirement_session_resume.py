@@ -167,7 +167,7 @@ class RequirementSessionResumeTest(unittest.TestCase):
                 ),
                 store=first.store,
             )
-            with patch("sdlc_harness.workflows.phase1.load_jira_issue_source", return_value=jira_source) as loader:
+            with patch("sdlc_harness.workflows.run_intake.load_jira_issue_source", return_value=jira_source) as loader:
                 paused = first.start_from_jira(issue_key="SDLC-77", requested_by="test")
             loader.assert_called_once()
             self.assertEqual(paused["status"], "requirement_paused")
@@ -181,7 +181,7 @@ class RequirementSessionResumeTest(unittest.TestCase):
                 store=resumed.store,
             )
             with patch(
-                "sdlc_harness.workflows.phase1.load_jira_issue_source",
+                "sdlc_harness.workflows.run_intake.load_jira_issue_source",
                 side_effect=AssertionError("Jira must not be fetched during resume"),
             ):
                 completed = resumed.continue_requirement_run(run_id=str(paused["run_id"]))

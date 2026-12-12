@@ -23,6 +23,9 @@ from sdlc_harness.profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.workflows import graph
 from sdlc_harness.workflows.approval import CheckpointApprovalWorkflow
+from sdlc_harness.workflows.hoc_design import HocDesignWorkflow
+from sdlc_harness.workflows.hoc_plan import HocPlanWorkflow
+from sdlc_harness.workflows.hoc_requirement import HocRequirementWorkflow
 from sdlc_harness.workflows.hoc_execution import HocExecutionWorkflow
 from sdlc_harness.workflows.phase1 import PhaseOneWorkflow
 from sdlc_harness.workflows.phase2 import PhaseTwoWorkflow
@@ -128,18 +131,20 @@ class WorkflowGraphShapeTest(unittest.TestCase):
         self.assertTrue(set(graph.PHASE_STAGES.values()) <= stages)
 
     def test_every_handler_approval_resume_and_predicate_exists(self) -> None:
-        for node in graph.NODES:
+        workflows = {**WORKFLOW_CLASSES, graph.HOC_DESIGN: HocDesignWorkflow, graph.HOC_PLAN: HocPlanWorkflow,
+                     graph.HOC_REQUIREMENT: HocRequirementWorkflow}
+        for node in (*graph.NODES, *graph.HOC_NODES.values()):
             with self.subTest(status=node.status):
                 if node.continue_routes:
-                    workflow = WORKFLOW_CLASSES[node.workflow]
+                    workflow = workflows[node.workflow]
                     for route in node.continue_routes:
                         self.assertTrue(callable(getattr(workflow, route.handler, None)), route.handler)
                         for predicate in route.when:
                             self.assertTrue(callable(getattr(workflow, predicate, None)), predicate)
                 if node.approve:
-                    self.assertTrue(callable(getattr(WORKFLOW_CLASSES[node.approve.workflow], node.approve.method, None)))
+                    self.assertTrue(callable(getattr(workflows[node.approve.workflow], node.approve.method, None)))
                 if node.step_review:
-                    workflow = WORKFLOW_CLASSES[node.step_review.workflow]
+                    workflow = workflows[node.step_review.workflow]
                     self.assertTrue(callable(getattr(workflow, node.step_review.method, None)))
 
     def test_dashboard_workflow_comes_from_the_graph(self) -> None:
@@ -315,7 +320,11 @@ class WorkflowGraphParityTest(unittest.TestCase):
         for node in (*graph.NODES, graph.Node("not_a_status", "", "", "terminal")):
             calls: list[tuple[str, str, tuple[str, ...]]] = []
             state = {"status": node.status}
-            with patch.multiple("sdlc_harness.application.service", **self._recorders(calls, state)):
+            with (
+                patch.multiple("sdlc_harness.application.service", **self._recorders(calls, state)),
+                patch("sdlc_harness.application.service.RuntimeStore") as store,
+            ):
+                store.return_value.read_state.return_value = state
                 service._execute_unlocked(
                     ApplicationCommand("continue-run", {"run_id": "run_graph"}), settings=self.settings
                 )
@@ -323,7 +332,10 @@ class WorkflowGraphParityTest(unittest.TestCase):
             if node.step_review is not None:
                 review = node.step_review
                 # The review argument is always passed; Phase 2 passes None when the caller sent no review arguments.
-                expected = (review.workflow, review.method, (review.argument,))
+                arguments = {review.argument}
+                if review.workflow == graph.PHASE_FOUR:
+                    arguments.update(("code_validation_step_review", "developer_step_review", "runtime_closure_step_review"))
+                expected = (review.workflow, review.method, tuple(sorted(arguments)))
             elif node.continue_routes and node.workflow != graph.PHASE_FOUR:
                 expected = (node.workflow, node.continue_routes[0].handler, ())
             else:

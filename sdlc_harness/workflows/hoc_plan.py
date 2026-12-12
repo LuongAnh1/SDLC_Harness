@@ -17,7 +17,15 @@ from .acceptance_lane import pin_design_input, start_design_lane
 from .plan_graph_flow import PLAN_FLOW_VERSION, run_plan_graph
 
 
-class HocPlanWorkflow:
+# In-progress plan statuses; finding one under the run lock means the plan run was killed (graph `running` nodes).
+_INTERRUPTED_PLAN_STATUSES = {
+    "implementation_planning",
+    "implementation_plan_validating",
+    "implementation_plan_repairing",
+    "implementation_plan_revalidating",
+}
+
+class PlanWorkflowState:
     def __init__(
         self,
         settings: Settings,
@@ -33,6 +41,90 @@ class HocPlanWorkflow:
             **dict(plan_step_review or {}),
         }
         self.workspace_manager = RunWorkspaceManager(settings)
+
+    def _status_response(self, state: dict[str, object], *, created_new_run: bool) -> dict[str, object]:
+        return {
+            "ok": True,
+            "created_new_run": created_new_run,
+            "source_ref": state.get("source_ref"),
+            "run_id": state.get("run_id"),
+            "current_phase": state.get("current_phase"),
+            "status": state.get("status"),
+            "latest_artifacts": state.get("latest_artifacts", {}),
+            "pending_checkpoint": state.get("pending_checkpoint"),
+            "pending_step_review": state.get("pending_step_review"),
+            "allowed_next_actions": state.get("allowed_next_actions", []),
+            "last_sync": state.get("last_sync"),
+            "last_error": state.get("last_error"),
+            "quality_reports": state.get("quality_reports", {}),
+            "workspace": state.get("workspace"),
+            "summary_for_user": state.get("summary_for_user"),
+            "llm": state.get("llm"),
+            "requirement_contract_version": state.get("requirement_contract_version", "v2"),
+            "implementation_plan_contract_version": state.get(IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY),
+        }
+
+    def _pause_for_plan_step_review(
+        self,
+        *,
+        run_id: str,
+        progress: dict[str, object],
+    ) -> dict[str, object]:
+        state = self.store.read_state(run_id)
+        actions = ["continue_run", "get_status", "cancel_run"]
+        if not state.get("plan_opencode_flow"):
+            actions.insert(1, "revalidate_design")
+        state.update(
+            {
+                "updated_at": utc_now_iso(),
+                "current_phase": "implementation_planning",
+                "status": "implementation_plan_step_review_required",
+                "pending_checkpoint": None,
+                "pending_step_review": progress,
+                "implementation_plan_step_review": {
+                    "enabled": True,
+                    "review_input": bool(self.plan_step_review.get("review_input", True)),
+                    "review_output": bool(self.plan_step_review.get("review_output", True)),
+                },
+                "allowed_next_actions": actions,
+                "last_error": None,
+                "summary_for_user": (
+                    f"Phase 3 paused for LLM exchange review: {progress.get('call_id')}."
+                ),
+            }
+        )
+        self.store.write_state(state)
+        return self._status_response(state, created_new_run=False)
+
+
+    def _resume_plan_review(self, state: dict[str, object], run_id: str) -> None:
+        pinned_review = state.get("implementation_plan_step_review")
+        status = str(state.get("status") or "")
+        # A plan run killed mid-way leaves an in-flight status: plan again from the frozen inputs; with review on,
+        # approved exchanges replay identically.
+        interrupted = status in _INTERRUPTED_PLAN_STATUSES
+        if status != "implementation_plan_step_review_required" and not interrupted:
+            raise HarnessError(
+                "implementation_plan_step_review_not_pending",
+                f"Run has no pending Phase 3 step review: {run_id}",
+                run_id=run_id,
+            )
+        if isinstance(pinned_review, dict):
+            decision = {
+                key: self.plan_step_review[key]
+                for key in ("call_id", "decision", "note")
+                if self.plan_step_review.get(key) is not None
+            }
+            self.plan_step_review = {**pinned_review, **decision, "enabled": True}
+
+class HocPlanWorkflow(PlanWorkflowState):
+
+    def approve_design_checkpoint(self, *, run_id: str, checkpoint_id: str | None = None) -> dict[str, object]:
+        return self._start_hoc_plan(state=self.store.read_state(run_id), run_id=run_id, checkpoint_id=checkpoint_id)
+
+    def continue_implementation_plan_step_review(self, *, run_id: str) -> dict[str, object]:
+        self._resume_plan_review(self.store.read_state(run_id), run_id)
+        return self._run_hoc_plan(run_id=run_id)
 
     def _start_hoc_plan(
         self, *, state: dict[str, object], run_id: str, checkpoint_id: str | None
@@ -176,56 +268,7 @@ class HocPlanWorkflow:
         self.store.write_state(state)
         return self._status_response(state, created_new_run=False)
 
-    def _pause_for_plan_step_review(
-        self,
-        *,
-        run_id: str,
-        progress: dict[str, object],
-    ) -> dict[str, object]:
-        state = self.store.read_state(run_id)
-        state.update(
-            {
-                "updated_at": utc_now_iso(),
-                "current_phase": "implementation_planning",
-                "status": "implementation_plan_step_review_required",
-                "pending_checkpoint": None,
-                "pending_step_review": progress,
-                "implementation_plan_step_review": {
-                    "enabled": True,
-                    "review_input": bool(self.plan_step_review.get("review_input", True)),
-                    "review_output": bool(self.plan_step_review.get("review_output", True)),
-                },
-                "allowed_next_actions": ["continue_run", "revalidate_design", "get_status", "cancel_run"],
-                "last_error": None,
-                "summary_for_user": (
-                    f"Phase 3 paused for LLM exchange review: {progress.get('call_id')}."
-                ),
-            }
-        )
-        self.store.write_state(state)
-        return self._status_response(state, created_new_run=False)
 
-    def _status_response(self, state: dict[str, object], *, created_new_run: bool) -> dict[str, object]:
-        return {
-            "ok": True,
-            "created_new_run": created_new_run,
-            "source_ref": state.get("source_ref"),
-            "run_id": state.get("run_id"),
-            "current_phase": state.get("current_phase"),
-            "status": state.get("status"),
-            "latest_artifacts": state.get("latest_artifacts", {}),
-            "pending_checkpoint": state.get("pending_checkpoint"),
-            "pending_step_review": state.get("pending_step_review"),
-            "allowed_next_actions": state.get("allowed_next_actions", []),
-            "last_sync": state.get("last_sync"),
-            "last_error": state.get("last_error"),
-            "quality_reports": state.get("quality_reports", {}),
-            "workspace": state.get("workspace"),
-            "summary_for_user": state.get("summary_for_user"),
-            "llm": state.get("llm"),
-            "requirement_contract_version": state.get("requirement_contract_version", "v2"),
-            "implementation_plan_contract_version": state.get(IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY),
-        }
 
     def restart_plan(self, *, run_id: str, reason: str) -> dict[str, object]:
         """Owner action: rebuild an OpenCode run's plan graph from the frozen Design (plan section 11.4).

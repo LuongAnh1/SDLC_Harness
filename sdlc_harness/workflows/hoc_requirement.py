@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 from ..core.config import Settings
 from ..core.errors import HarnessError
-from ..storage.runtime import RuntimeStore, utc_now_iso
+from ..storage.runtime import utc_now_iso
+from .run_intake import ALLOWED_REQUIREMENT_DRAFTING_ACTIONS, RunIntake
 from ..agents.requirements.answers import resolve_clarification_answer
 from ..agents.requirements.source_tools import RequirementSourceCatalog
 from ..repo_context import CodeGraphContextProvider
@@ -25,7 +24,7 @@ from .requirement_markdown_flow import (
 
 TRACE_ARTIFACT = "requirement_trace_v1_r1.json"
 
-ALLOWED_REQUIREMENT_DRAFTING_ACTIONS = ["continue_run", "get_status", "cancel_run"]
+
 
 ALLOWED_MARKDOWN_QUESTION_ACTIONS = ["answer_markdown_questions", "get_status", "cancel_run"]
 
@@ -36,36 +35,34 @@ def starts_hoc_requirement(settings: Settings) -> bool:
     return settings.llm_mode == "deepseek" or settings.phase_worker == "codex"
 
 
-class HocRequirementWorkflow:
-    def __init__(
+class HocRequirementWorkflow(RunIntake):
+    def _pin_requirement_flow(self, state: dict[str, object]) -> None:
+        state["requirement_opencode_flow"] = MARKDOWN_FLOW_VERSION
+        state["requirement_opencode_model"] = self.settings.phase1_opencode_model
+        state["requirement_opencode_reviewer_model"] = self.settings.phase1_opencode_reviewer_model
+
+    def _process_requirement(
         self,
-        settings: Settings,
         *,
-        requirement_step_review: dict[str, object] | None = None,
-    ):
-        self.settings = settings
-        self.store = RuntimeStore(repo_root=settings.repo_root, runtime_root=settings.runtime_root)
-        self.requirement_step_review = dict(requirement_step_review or {})
-
-    def _normalized_artifacts(self, state: dict[str, object]) -> dict[str, str]:
-        value = state.get("latest_artifacts")
-        if not isinstance(value, dict):
-            raise HarnessError("sync_not_ready", "Run artifacts are not ready.", run_id=str(state.get("run_id") or ""))
-        return {str(key): str(item) for key, item in value.items()}
-
-    def _opencode_model(self, state: dict[str, Any], *, run_id: str) -> str | None:
-        """The run's OpenCode model; a run pinned to a retired OpenCode Phase 1 flow cannot continue."""
-
-        model = state.get("requirement_opencode_model")
-        if not model:
-            return None
-        if state.get("requirement_opencode_flow") != MARKDOWN_FLOW_VERSION:
-            raise HarnessError(
-                "requirement_session_not_resumable",
-                "This run uses a retired OpenCode Phase 1 flow; start a new run.",
-                run_id=run_id,
+        source: UseCaseSource,
+        state: dict[str, object],
+        resume: bool,
+    ) -> dict[str, object]:
+        run_id = str(state["run_id"])
+        try:
+            _, source_catalog = self._prepare_requirement_inputs(source, state, resume=resume)
+            model = self._opencode_model(state, run_id=run_id)
+            if not model:
+                raise HarnessError("requirement_session_not_resumable", "Requirement run has no pinned model.", run_id=run_id)
+            result = self._run_markdown_requirement(
+                state=state, source=source, source_catalog=source_catalog, opencode_model=model,
             )
-        return str(model)
+            return self._status_response(result, created_new_run=not resume)
+        except MarkdownQuestionsPending as pending:
+            return self._status_response(self._pause_for_markdown_questions(run_id, pending), created_new_run=not resume)
+        except HarnessError as exc:
+            return self._requirement_failure(state, exc, resume=resume)
+
 
     def _run_markdown_requirement(
         self, *, state: dict[str, object], source: UseCaseSource, source_catalog: RequirementSourceCatalog,
@@ -78,7 +75,7 @@ class HocRequirementWorkflow:
             phase_pin = state.get("phase_worker_config") or {}
             fake_index = self.settings.llm_mode == "fake" and phase_pin.get("worker") != "codex"
             CodeGraphContextProvider(fake_mode=fake_index).prepare_index(worktree)
-        # The shell handles workspace and transport errors using this same state object.
+        # The error handler needs the workspace identity just persisted by create_for_run.
         current_state = self.store.read_state(run_id)
         state.clear()
         state.update(current_state)
@@ -194,7 +191,6 @@ class HocRequirementWorkflow:
         run_id: str,
         answers: dict[str, str],
         answered_by: str,
-        continue_run: Callable[..., dict[str, object]],
     ) -> dict[str, object]:
         """Store one batch of owner answers for an OpenCode run, then let the Refiner write them into the draft.
 
@@ -262,4 +258,4 @@ class HocRequirementWorkflow:
             }
         )
         self.store.write_state(state)
-        return continue_run(run_id=run_id)
+        return self.continue_requirement_run(run_id=run_id)

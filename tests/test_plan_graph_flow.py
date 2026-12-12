@@ -20,8 +20,7 @@ from sdlc_harness.llm.step_review import LlmStepReviewRequired
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.repo_context.plan_facts import RepoFacts
 from sdlc_harness.workflows import plan_graph_flow as flow
-from sdlc_harness.workflows.approval import CheckpointApprovalWorkflow
-from sdlc_harness.workflows.phase3 import PhaseThreeWorkflow
+from sdlc_harness.workflows.hoc_plan import HocPlanWorkflow
 from sdlc_harness.workspaces.manager import RunWorkspaceManager
 from tests.test_plan_planner_v1 import with_tests
 from tests.test_codex_worker import phase_runner, phase_worktree
@@ -197,7 +196,7 @@ class PlanWiringTests(FlowCase):
         super().tearDown()
 
     def test_design_approval_starts_the_plan_and_opens_a_plan_checkpoint(self) -> None:
-        response = CheckpointApprovalWorkflow(self.settings).approve_checkpoint(run_id=RUN_ID)
+        response = HocPlanWorkflow(self.settings).approve_design_checkpoint(run_id=RUN_ID)
         self.assertEqual(response["status"], "waiting_implementation_plan_review")
         state = self.store.read_state(RUN_ID)
         self.assertEqual(state["plan_opencode_flow"], "plan_graph_v1")
@@ -220,11 +219,11 @@ class PlanWiringTests(FlowCase):
 
     def _approve_planner_steps(self) -> None:
         review = {"enabled": True, "review_input": False, "review_output": True}
-        response = PhaseThreeWorkflow(self.settings, plan_step_review=review).approve_design_checkpoint(run_id=RUN_ID)
+        response = HocPlanWorkflow(self.settings, plan_step_review=review).approve_design_checkpoint(run_id=RUN_ID)
         self.assertEqual(response["status"], "implementation_plan_step_review_required")
         for _ in range(4):
             call_id = self.store.read_state(RUN_ID)["pending_step_review"]["call_id"]
-            response = PhaseThreeWorkflow(
+            response = HocPlanWorkflow(
                 self.settings, plan_step_review={"call_id": call_id, "decision": "approve"}
             ).continue_implementation_plan_step_review(run_id=RUN_ID)
             if response["status"] != "implementation_plan_step_review_required":
@@ -275,7 +274,7 @@ class PlanWiringTests(FlowCase):
             return output, [output]
 
         with phase_worktree(FakeWorker.root), phase_runner(script) as calls:
-            response = CheckpointApprovalWorkflow(self.settings).approve_checkpoint(run_id=RUN_ID)
+            response = HocPlanWorkflow(self.settings).approve_design_checkpoint(run_id=RUN_ID)
         self.assertEqual(response["status"], "waiting_implementation_plan_review")
         self.assertEqual(len(calls), 1)
         record = json.loads(self.store.artifact_path(RUN_ID, flow.FLOW_RECORD).read_bytes())
@@ -283,19 +282,19 @@ class PlanWiringTests(FlowCase):
 
     def test_a_transport_failure_stays_resumable(self) -> None:
         with patch.object(FakeWorker, "turn", side_effect=HarnessError("llm_transport_failed", "down")):
-            response = CheckpointApprovalWorkflow(self.settings).approve_checkpoint(run_id=RUN_ID)
+            response = HocPlanWorkflow(self.settings).approve_design_checkpoint(run_id=RUN_ID)
         self.assertEqual(response["status"], "implementation_planning")
         self.assertIn("continue_run", response["allowed_next_actions"])
-        response = PhaseThreeWorkflow(self.settings).continue_implementation_plan_step_review(run_id=RUN_ID)
+        response = HocPlanWorkflow(self.settings).continue_implementation_plan_step_review(run_id=RUN_ID)
         self.assertEqual(response["status"], "waiting_implementation_plan_review")
 
     def test_restart_plan_moves_the_old_plan_to_audit_and_plans_again(self) -> None:
-        CheckpointApprovalWorkflow(self.settings).approve_checkpoint(run_id=RUN_ID)
+        HocPlanWorkflow(self.settings).approve_design_checkpoint(run_id=RUN_ID)
         with self.assertRaises(HarnessError) as error:
-            PhaseThreeWorkflow(self.settings).restart_plan(run_id=RUN_ID, reason="  ")
+            HocPlanWorkflow(self.settings).restart_plan(run_id=RUN_ID, reason="  ")
         self.assertEqual(error.exception.error_code, "plan_restart_reason_required")
         FakeWorker.answers = [GOOD]
-        response = PhaseThreeWorkflow(self.settings).restart_plan(run_id=RUN_ID, reason="add the test part")
+        response = HocPlanWorkflow(self.settings).restart_plan(run_id=RUN_ID, reason="add the test part")
         self.assertEqual(response["status"], "waiting_implementation_plan_review")
         self.assertEqual([kind for kind, _ in FakeWorker.calls], ["first", "fix", "first"])  # a new Planner turn
         state = self.store.read_state(RUN_ID)
@@ -310,7 +309,7 @@ class PlanWiringTests(FlowCase):
 
     def test_restart_plan_only_for_an_opencode_plan(self) -> None:
         with self.assertRaises(HarnessError) as error:
-            PhaseThreeWorkflow(self.settings).restart_plan(run_id=RUN_ID, reason="too early")
+            HocPlanWorkflow(self.settings).restart_plan(run_id=RUN_ID, reason="too early")
         self.assertEqual(error.exception.error_code, "plan_restart_not_allowed")  # still at the Design checkpoint
 
 

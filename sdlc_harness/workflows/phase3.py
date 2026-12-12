@@ -8,7 +8,7 @@ sửa source/test, chưa tạo commit/PR; branch/worktree đã được cấp ph
 
 from __future__ import annotations
 
-from .hoc_plan import HocPlanWorkflow
+from .hoc_plan import PlanWorkflowState
 
 
 # Smart Developer V1 đọc CodeGraph từ snapshot worktree riêng của run. Phase 3
@@ -86,7 +86,7 @@ DESIGN_ROUTING_ERROR_CODES = frozenset(
 )
 
 
-class PhaseThreeWorkflow(HocPlanWorkflow):
+class PhaseThreeWorkflow(PlanWorkflowState):
     """Điều phối Phase 3 từ checkpoint design sang implementation plan."""
 
     def __init__(
@@ -105,8 +105,6 @@ class PhaseThreeWorkflow(HocPlanWorkflow):
         """Tạo workspace rồi duyệt design để sinh implementation plan checkpoint."""
 
         state = self.store.read_state(run_id)
-        if state.get("design_opencode_flow"):
-            return super()._start_hoc_plan(state=state, run_id=run_id, checkpoint_id=checkpoint_id)
         self._require_design_checkpoint(state, run_id=run_id, checkpoint_id=checkpoint_id)
         self._read_phase3_inputs(state=state, run_id=run_id)
         try:
@@ -136,27 +134,7 @@ class PhaseThreeWorkflow(HocPlanWorkflow):
         """Replay approved Phase 3 exchanges and pause at the next provider output."""
 
         state = self.store.read_state(run_id)
-        pinned_review = state.get("implementation_plan_step_review")
-        status = str(state.get("status") or "")
-        # A plan run killed mid-way leaves an in-flight status: plan again from the frozen inputs; with review on,
-        # approved exchanges replay identically.
-        interrupted = status in _INTERRUPTED_PLAN_STATUSES
-        if status != "implementation_plan_step_review_required" and not interrupted:
-            raise HarnessError(
-                "implementation_plan_step_review_not_pending",
-                f"Run has no pending Phase 3 step review: {run_id}",
-                run_id=run_id,
-            )
-        if isinstance(pinned_review, dict):
-            decision = {
-                key: self.plan_step_review[key]
-                for key in ("call_id", "decision", "note")
-                if self.plan_step_review.get(key) is not None
-            }
-            self.plan_step_review = {**pinned_review, **decision, "enabled": True}
-        if state.get("plan_opencode_flow"):
-            # OpenCode turns take the workspace lock themselves, so the H-OC plan runs without holding it.
-            return super()._run_hoc_plan(run_id=run_id)
+        self._resume_plan_review(state, run_id)
         with self.workspace_manager.locked_workspace(run_id):
             try:
                 return self._approve_design_checkpoint_locked(run_id=run_id, resume_step_review=True)
@@ -164,8 +142,6 @@ class PhaseThreeWorkflow(HocPlanWorkflow):
                 return self._pause_for_plan_step_review(run_id=run_id, progress=exc.progress)
 
 
-    def restart_plan(self, *, run_id: str, reason: str) -> dict[str, object]:
-        return super().restart_plan(run_id=run_id, reason=reason)
 
     def revalidate_implementation_plan(self, *, run_id: str) -> dict[str, object]:
         """Create a new plan version from frozen Phase 1/2 inputs and review it again."""
@@ -1257,15 +1233,6 @@ def _next_implementation_plan_version(artifact_dir: Path) -> int:
         if match:
             versions.append(int(match.group(1)))
     return max(versions, default=0) + 1
-
-
-# In-progress plan statuses; finding one under the run lock means the plan run was killed (graph `running` nodes).
-_INTERRUPTED_PLAN_STATUSES = {
-    "implementation_planning",
-    "implementation_plan_validating",
-    "implementation_plan_repairing",
-    "implementation_plan_revalidating",
-}
 
 
 def _previous_review_round(

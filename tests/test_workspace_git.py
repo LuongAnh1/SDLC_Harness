@@ -30,7 +30,7 @@ from sdlc_harness.events import EventStore
 from sdlc_harness.sources.fixtures import load_use_case
 from sdlc_harness.workflows.phase1 import PhaseOneWorkflow
 from sdlc_harness.agents.requirements.trace_v1 import use_case_segments
-from sdlc_harness.workflows.approval import CheckpointApprovalWorkflow
+from sdlc_harness.workflows.hoc_requirement import HocRequirementWorkflow
 from sdlc_harness.workflows.hoc_design import HocDesignWorkflow
 from sdlc_harness.profiles import build_profile_snapshot, get_language_profile, get_project_profile
 from sdlc_harness.repo_context import CodeGraphContextProvider
@@ -278,10 +278,10 @@ class WorkspaceGitTests(unittest.TestCase):
         settings = dataclass_replace(self.settings, llm_mode="deepseek" if backend == "opencode" else "fake",
                                      phase_worker=backend, phase_codex_model="pinned-refiner",
                                      phase_codex_reviewer_model="pinned-reviewer")
-        workflow = PhaseOneWorkflow(settings)
+        workflow = HocRequirementWorkflow(settings)
         source = load_use_case(dataset="eTour", use_case="UC1", repo_root=Path(__file__).resolve().parents[1])
         with (
-            patch("sdlc_harness.workflows.phase1.load_use_case", return_value=source),
+            patch("sdlc_harness.workflows.run_intake.load_use_case", return_value=source),
             patch.object(RunWorkspaceManager, "create_for_run", side_effect=HarnessError("workspace_fetch_failed", "offline")),
             patch("sdlc_harness.llm.opencode._find_opencode") as find_opencode,
         ):
@@ -513,7 +513,7 @@ class WorkspaceGitTests(unittest.TestCase):
                 reject = pending["call_id"].startswith("requirement-markdown-revise") and pauses[-2:-1] != pauses[-1:]
                 reject = reject and not any(call.startswith("requirement-markdown-revise") for call in pauses[:-1])
                 decision = {"decision": "reject", "note": "Keep the IDs."} if reject else {"decision": "approve"}
-                response = PhaseOneWorkflow(
+                response = HocRequirementWorkflow(
                     continued, requirement_step_review={**review_mode, "call_id": pending["call_id"], **decision},
                 ).continue_requirement_run(run_id=run_id)
             return response
@@ -529,7 +529,7 @@ class WorkspaceGitTests(unittest.TestCase):
             patch.object(CodeGraphContextProvider, "prepare_index", autospec=True, side_effect=prepare_index) as index,
         ):
             waiting = approve_all(
-                PhaseOneWorkflow(continued, requirement_step_review=review_mode).continue_requirement_run(run_id=run_id)
+                HocRequirementWorkflow(continued, requirement_step_review=review_mode).continue_requirement_run(run_id=run_id)
             )
             self.assertEqual(waiting["status"], "waiting_requirement_clarification")
             self.assertEqual([item["id"] for item in waiting["pending_checkpoint"]["questions"]], ["Q-1"])
@@ -540,7 +540,7 @@ class WorkspaceGitTests(unittest.TestCase):
                     run_id=run_id, question_id="Q-1", answer="a", answered_by="owner",
                 )
             response = approve_all(
-                PhaseOneWorkflow(continued, requirement_step_review=review_mode).answer_markdown_questions(
+                HocRequirementWorkflow(continued, requirement_step_review=review_mode).answer_markdown_questions(
                     run_id=run_id, answers={}, answered_by="owner",
                 )
             )
@@ -608,7 +608,7 @@ class WorkspaceGitTests(unittest.TestCase):
         self.assertEqual(stored["markdown_artifact"], artifacts["requirement_markdown_draft"])
         # Approving the Markdown requirement freezes it and starts the Markdown design (its flow is tested on its own).
         with patch.object(HocDesignWorkflow, "_run_hoc_design", return_value={"status": "design_investigating"}) as design:
-            CheckpointApprovalWorkflow(continued).approve_checkpoint(run_id=run_id)
+            HocDesignWorkflow(continued).approve_checkpoint(run_id=run_id)
         design.assert_called_once_with(run_id=run_id)
         started = self.store.read_state(run_id)
         self.assertEqual(started["phase_worker_config"], pin)

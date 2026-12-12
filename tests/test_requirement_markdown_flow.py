@@ -19,7 +19,7 @@ from sdlc_harness.agents.requirements.trace_v1 import (
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.llm.opencode import OpenCodeWorker, final_answer
-from sdlc_harness.workflows.phase1 import PhaseOneWorkflow
+from sdlc_harness.workflows.hoc_requirement import HocRequirementWorkflow
 from sdlc_harness.workflows.requirement_markdown_flow import (
     _DRAFT_STAGE,
     _MarkdownFlow,
@@ -336,7 +336,7 @@ class FinalAnswerTests(unittest.TestCase):
 class RetiredOpenCodeFlowTests(unittest.TestCase):
     def test_run_pinned_to_an_older_opencode_flow_is_not_resumable(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            workflow = PhaseOneWorkflow(load_settings(root=Path(temp), runtime_root=Path(temp) / ".runtime"))
+            workflow = HocRequirementWorkflow(load_settings(root=Path(temp), runtime_root=Path(temp) / ".runtime"))
             self.assertIsNone(workflow._opencode_model({}, run_id="run_x"))
             with self.assertRaises(HarnessError) as raised:
                 workflow._opencode_model(
