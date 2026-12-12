@@ -16,7 +16,6 @@ from unittest.mock import patch
 import urllib.parse
 
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.artifacts.writers import _test_report_markdown
 from sdlc_harness.profiles import (
     UNIT_AWARE_PROFILED_DEVELOPER_WORK_PACKET_SCHEMA_VERSION,
     VERIFICATION_STAGE_POLICY_VERSION,
@@ -25,7 +24,6 @@ from sdlc_harness.profiles import (
     build_verification_stage_policy_version,
     get_project_profile,
 )
-from sdlc_harness.agents.developer.closure_contract import CLOSURE_DEVELOPER_STAGE_IDS
 from sdlc_harness.profiles import (
     BROWSER_STAGE_POLICY_VERSION,
     RUNTIME_CLOSURE_STAGE_POLICY_VERSION,
@@ -38,9 +36,7 @@ from sdlc_harness.verification import (
     RUNTIME_PROBE_SPEC_PATH,
     BrowserCaptureRun,
     RuntimeProbeRun,
-    VerificationResult,
     VerificationRunner,
-    VerificationStageResult,
     resolve_verification_preparation_specs,
     resolve_verification_stage_specs,
 )
@@ -768,54 +764,6 @@ class ProfiledVerificationTest(unittest.TestCase):
                 )
             self.assertEqual(caught.exception.error_code, error_code)
 
-    def test_report_renders_each_stage_evidence(self) -> None:
-        preparation = VerificationStageResult(
-            stage_id="dependency_setup",
-            status="passed",
-            argv=("npm", "ci"),
-            cwd=".",
-            timeout_seconds=300,
-            exit_code=0,
-            duration_seconds=1.5,
-            stdout="installed",
-            stderr="",
-            reason="Dependency preparation completed successfully.",
-        )
-        stage = VerificationStageResult(
-            stage_id="typecheck",
-            status="passed",
-            argv=("npm", "run", "typecheck"),
-            cwd=".",
-            timeout_seconds=120,
-            exit_code=0,
-            duration_seconds=0.25,
-            stdout="types ok",
-            stderr="",
-            reason="Verification stage completed successfully: typecheck",
-        )
-        result = VerificationResult(
-            status="passed",
-            command="",
-            cwd=str(self.target),
-            exit_code=0,
-            duration_seconds=0.25,
-            stdout="types ok",
-            stderr="",
-            reason="All profile-owned verification stages completed successfully.",
-            planned_stage_ids=("typecheck", "unit"),
-            executed_stage_ids=("typecheck",),
-            stage_results=(stage,),
-            preparation_results=(preparation,),
-        )
-
-        markdown = _test_report_markdown(result.to_dict())
-
-        self.assertIn("## Verification Stages", markdown)
-        self.assertIn("## Verification Preparation", markdown)
-        self.assertIn("### dependency_setup", markdown)
-        self.assertIn("### typecheck", markdown)
-        self.assertIn('[\"npm\", \"run\", \"typecheck\"]', markdown)
-        self.assertIn("- Timeout: `120` seconds", markdown)
 
 
 CLOSURE_SCRIPTS = {
@@ -911,7 +859,7 @@ class RuntimeClosureVerificationTest(unittest.TestCase):
         self.assertEqual(ownership["runtime_probe"], "harness_global")
         self.assertEqual(
             tuple(stage for stage, owner in ownership.items() if owner == "developer_intent"),
-            CLOSURE_DEVELOPER_STAGE_IDS,
+            ("typecheck", "unit"),
         )
         self.assertNotIn("runtime_probe", self.project.verification_stage_ids)  # catalog untouched
         specs = {spec.stage_id: spec for spec in resolve_verification_stage_specs(self.policy)}

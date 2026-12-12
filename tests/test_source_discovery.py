@@ -11,7 +11,6 @@ import pytest
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.profiles import build_profile_snapshot, get_project_profile
 from sdlc_harness.repo_context import discover_profile_source_files
-from sdlc_harness.workflows.phase3 import _target_source_files
 
 
 RUN_ID = "run_20261020_120000_discovery"
@@ -72,11 +71,6 @@ def test_discovers_profile_source_and_test_files_in_stable_posix_order(tmp_path:
 
     assert discovered == sorted(included)
     assert all("\\" not in path for path in discovered)
-    assert _target_source_files(
-        tmp_path,
-        state={"profile_snapshot": snapshot.to_dict()},
-        run_id=RUN_ID,
-    ) == discovered
 
 
 def test_allows_empty_profile_source_roots(tmp_path: Path) -> None:

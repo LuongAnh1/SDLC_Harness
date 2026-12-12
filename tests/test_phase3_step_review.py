@@ -17,8 +17,7 @@ from sdlc_harness.llm.step_review import (
     _filesystem_path,
     _parsed_output,
 )
-from sdlc_harness.llm.client import LlmCompletion
-from sdlc_harness.core.errors import HarnessError
+from sdlc_harness.llm.types import LlmCompletion
 from sdlc_harness.storage.runtime import RuntimeStore
 
 

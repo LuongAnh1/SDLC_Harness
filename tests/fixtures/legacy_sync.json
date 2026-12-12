@@ -1,0 +1,181 @@
+{
+  "design_artifact": "# Vertical Design\n\n- Contract: `vertical_design_graph_v2`\n- Revision: `1`\n- Graph digest: `sha256:51c190dd81a6dc5c3af89a2dfc1895bd20edad8dcb1e0ee54672d7ff9db79f22`\n\n## Class Diagram\n\n@startuml\nclass \"CulturalHeritage\" as N_VDN_c402e6ab5ff75114 <<api>> {\n  +execute() : void\n}\n@enduml\n\n## Sequence Diagrams\n\n### sequence_sc_1\n\n@startuml\nparticipant \"CulturalHeritage\" as N_VDN_c402e6ab5ff75114\n@enduml\n\n## AS-IS / GAP / TO-BE\n\n- `SC-1` / `api`: {'business_rule': 'covered'}\n\n## Component Architecture\n\n| Component | Design elements |\n| --- | ---: |\n| api | 1 |\n\n## Runtime Wiring\n\n| Scenario | Design element | Runtime target | Attached by | Boundary mapping |\n| --- | --- | --- | --- | --- |\n| SC-1 | CulturalHeritage | service: apps/api/src/CulturalHeritage.ts#CulturalHeritage | called_by: apps/api/src/CulturalHeritage.ts#CulturalHeritage | same-runtime/no boundary |\n\n## Surface Contracts\n\n### UI\n\n| Scenario | Element | Disposition | Contract |\n| --- | --- | --- | --- |\n| — | Not applicable | — | No required surface in this use case. |\n\n### API\n\n| Scenario | Element | Disposition | Contract |\n| --- | --- | --- | --- |\n| — | Not applicable | — | No required surface in this use case. |\n\n### Business Rules\n\n| Scenario | Element | Disposition | Contract |\n| --- | --- | --- | --- |\n| SC-1 | CulturalHeritage | modify | Realize required business_rule behavior for scenario SC-1. |\n\n### Data\n\n| Scenario | Element | Disposition | Contract |\n| --- | --- | --- | --- |\n| — | Not applicable | — | No required surface in this use case. |\n\n## Change Impact\n\n| Scenario | Surface | Element | Decision | Evidence |\n| --- | --- | --- | --- | --- |\n| SC-1 | business_rule | CulturalHeritage | modify | RLA-b4f3125e81d569b2 |\n",
+  "requirement_packet": "# Requirement Packet V2 R1\n\n- Source: `dataset_use_case:eTour:UC1`\n- Use case: `UC-1` UC1\n- Validation: `valid`\n\n## Goal\n\n- [GOAL-1] Use case name: DeleteCulturalHeritage _(status: explicit)_\n\n## Actors\n\n- none\n\n## Preconditions\n\n- [PRE-1] Use case name: DeleteCulturalHeritage _(status: explicit)_\n\n## Main Flow\n\n- [MF-1] System Use case name: DeleteCulturalHeritage\n\n## Alternative Flows\n\n- none\n\n## Exception Flows\n\n- none\n\n## Postconditions\n\n- none\n\n## Business Rules\n\n- none\n\n## Acceptance Criteria\n\n- [AC-1] Use case name: DeleteCulturalHeritage _(status: explicit)_ (verifies: MF-1)\n\n## Scenarios and Surface Expectations\n\n- [SC-1] Complete the source-described behavior _(kind: main; acceptance: AC-1)_\n  - ui: `not_applicable` — The minimal fake source does not establish a user interface contract. (refs: none)\n  - api: `not_applicable` — The minimal fake source does not establish an API contract. (refs: none)\n  - business_rule: `required` — The source-described behavior must be implemented and verified. (refs: MF-1, AC-1)\n  - data: `not_applicable` — The minimal fake source does not establish persisted state. (refs: none)\n\n## Quality / Non-functional Requirements\n\n- none\n\n## Assumptions\n\n- none\n\n## Open Questions\n\n- none\n\n## Human Decisions\n\n- none\n\n## Source Provenance\n\n\n## Source Evidence\n\n- [E-1] `SRC-1` / `dataset_use_case:eTour:UC1` / source snapshot: Use case name: DeleteCulturalHeritage\n",
+  "design_quality_report": "# Design Quality Report V1\n\n- Validator mode: vertical_design_graph_v2\n- Requirement contract: v2\n- Requirement revision: 1\n- Requirement items checked: 3\n- Class graph parser: passed\n- Sequence graph parser: passed\n- Progressive gate: None\n- Traceability LLM: passed\n- Semantic review: not reached or blocked\n- Missing design links: 0\n- Hybrid validation blockers: 0\n- Hybrid validation warnings: 0\n- Repair iterations: 0\n\n## Result\nDesign validation passed.\n\n## Missing Links\n### Class Diagram\n- none\n### Sequence Diagram\n- none\n\n## Blocking Findings\n- None\n\n## Warnings\n- None\n",
+  "designer_analysis": "# Designer Analysis V1\n\nRepo-aware Designer investigated frozen AS-IS evidence and produced a bounded AS-IS/GAP/TO-BE graph delta.\n",
+  "use_case_packet": "# Use Case Packet V1\n\n- Dataset: eTour\n- Use case: UC1\n- Source ref: `dataset_use_case:eTour:UC1`\n- Source location: `fixtures/etour/UC1.txt`\n\n## Raw Use Case\n\nUse case name: DeleteCulturalHeritage \nDescription: Delete a cultural object in the system. \nParticipating Actor: initialization Agency Operator \nEntry Operator conditions: The agency has logged. \nFlow of events User System: \n1. View the list of CulturalHeritage as a result of the use case SearchCulturalHeritage, it selects and activates a function of elimination. \n2 Asks confirmation. \n3 Confirm the operation. \n4 Delete the cultural choice. \nExit conditions: The system shall notify the successful elimination of the cultural. \nOperator Agency cancels the operation. \nInterruption of connection to the server ETOUR. \nQuality requirements: The system requirements blocks of input controls on receipt of confirmation of cancellation to avoid multiple submissions before the end of the operation.\n",
+  "requirement_design_trace": {},
+  "missing_design_links": {},
+  "repo_landscape": {},
+  "implementation_plan_review": {},
+  "requirement_model": {
+    "schema_version": "requirement_model_v2",
+    "revision": 1,
+    "run_id": "artifacts/run_20261212_152238_8a91067a",
+    "source": {
+      "source_id": "SRC-1",
+      "source_ref": "dataset_use_case:eTour:UC1",
+      "artifact_ref": "artifacts/source_snapshot_SRC-1_v2.json",
+      "fingerprint": "sha256:7f2c3f8871c955a2513bb26bfc9daeeed9883c928f4dfe81356077ae61d21de4"
+    },
+    "provenance_ledger": {
+      "schema_version": "requirement_provenance_v1",
+      "sources": [
+        {
+          "id": "SRC-1",
+          "type": "dataset",
+          "source_ref": "dataset_use_case:eTour:UC1",
+          "locator": "fixtures/etour/UC1.txt",
+          "revision": null,
+          "artifact_ref": "artifacts/source_snapshot_SRC-1_v2.json",
+          "fingerprint": "sha256:7f2c3f8871c955a2513bb26bfc9daeeed9883c928f4dfe81356077ae61d21de4"
+        }
+      ]
+    },
+    "use_case": {
+      "id": "UC-1",
+      "name": "UC1",
+      "goal": {
+        "id": "GOAL-1",
+        "text": "Use case name: DeleteCulturalHeritage",
+        "status": "explicit",
+        "evidence_refs": [
+          "E-1"
+        ],
+        "open_question_refs": []
+      },
+      "actors": []
+    },
+    "scenario_contract": {
+      "schema_version": "requirement_scenario_surface_v1",
+      "scenarios": [
+        {
+          "id": "SC-1",
+          "name": "Complete the source-described behavior",
+          "kind": "main",
+          "actor_refs": [],
+          "requirement_refs": [
+            "MF-1"
+          ],
+          "acceptance_refs": [
+            "AC-1"
+          ],
+          "evidence_refs": [
+            "E-1"
+          ],
+          "open_question_refs": [],
+          "surfaces": {
+            "ui": {
+              "status": "not_applicable",
+              "reason": "The minimal fake source does not establish a user interface contract.",
+              "requirement_refs": [],
+              "evidence_refs": [],
+              "open_question_refs": []
+            },
+            "api": {
+              "status": "not_applicable",
+              "reason": "The minimal fake source does not establish an API contract.",
+              "requirement_refs": [],
+              "evidence_refs": [],
+              "open_question_refs": []
+            },
+            "business_rule": {
+              "status": "required",
+              "reason": "The source-described behavior must be implemented and verified.",
+              "requirement_refs": [
+                "MF-1",
+                "AC-1"
+              ],
+              "evidence_refs": [
+                "E-1"
+              ],
+              "open_question_refs": []
+            },
+            "data": {
+              "status": "not_applicable",
+              "reason": "The minimal fake source does not establish persisted state.",
+              "requirement_refs": [],
+              "evidence_refs": [],
+              "open_question_refs": []
+            }
+          }
+        }
+      ]
+    },
+    "preconditions": [
+      {
+        "id": "PRE-1",
+        "text": "Use case name: DeleteCulturalHeritage",
+        "status": "explicit",
+        "evidence_refs": [
+          "E-1"
+        ],
+        "open_question_refs": []
+      }
+    ],
+    "flows": {
+      "main": [
+        {
+          "id": "MF-1",
+          "actor": "System",
+          "action": "Use case name: DeleteCulturalHeritage",
+          "target": null,
+          "evidence_refs": [
+            "E-1"
+          ],
+          "open_question_refs": []
+        }
+      ],
+      "alternatives": [],
+      "exceptions": []
+    },
+    "postconditions": [],
+    "business_rules": [],
+    "acceptance_criteria": [
+      {
+        "id": "AC-1",
+        "text": "Use case name: DeleteCulturalHeritage",
+        "status": "explicit",
+        "evidence_refs": [
+          "E-1"
+        ],
+        "open_question_refs": [],
+        "verifies": [
+          "MF-1"
+        ]
+      }
+    ],
+    "quality_requirements": [],
+    "assumptions": [],
+    "open_questions": [],
+    "decisions": [],
+    "evidence": [
+      {
+        "id": "E-1",
+        "source_id": "SRC-1",
+        "location": "source snapshot",
+        "quote": "Use case name: DeleteCulturalHeritage"
+      }
+    ],
+    "validation": {
+      "status": "valid",
+      "errors": [],
+      "clarification_policy_version": "clarification_disposition_v3"
+    }
+  },
+  "implementation_plan": "# Implementation Plan V5\n\n## Design-to-code mappings\n\nImplement or update methods from the class diagram.\n",
+  "implementation_plan_structured": {
+    "design_mappings": [
+      {
+        "design_element_id": "UC1",
+        "planned_code_target": "src/service.ts",
+        "reason": "Implement or update methods from the class diagram."
+      }
+    ]
+  },
+  "class_diagram_graph": {},
+  "sequence_diagram_graph": {},
+  "design_component_view": {
+    "schema_version": "design_component_view_v2"
+  }
+}

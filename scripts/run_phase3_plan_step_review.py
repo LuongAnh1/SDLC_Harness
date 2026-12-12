@@ -21,7 +21,7 @@ from sdlc_harness.workflows.hoc_plan import HocPlanWorkflow
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run controlled Phase 3 plan review with DeepSeek.")
+    parser = argparse.ArgumentParser(description="Review each Phase 3 plan worker call.")
     parser.add_argument("--runtime-root", required=True)
     parser.add_argument("--target-repo", required=True)
     parser.add_argument("--worktree-root", required=True)

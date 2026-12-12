@@ -1,12 +1,12 @@
 """Read-only validation and public summary of a saved requirement-loop session."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import Any
 
 from ..core.errors import HarnessError
-from ..loop import canonical_json_hash
 from .runtime import RuntimeStore
 
 
@@ -14,6 +14,22 @@ SESSION_VERSION = "requirement_loop_session_v1"
 SESSION_FILENAME = "requirement_loop_session_v1.json"
 _SESSION_STATUSES = {"created", "running", "paused", "completed", "blocked"}
 _CALL_ID = re.compile(r"^RST-[1-9][0-9]*$")
+
+
+def canonical_json_hash(value: object) -> str:
+    """Băm JSON theo thứ tự ổn định để bind input/output audit."""
+
+    try:
+        encoded = json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise HarnessError("role_tool_result_invalid", "Tool result payload is not canonical JSON.") from exc
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
 def read_requirement_session(*, store: RuntimeStore, run_id: str) -> dict[str, Any]:

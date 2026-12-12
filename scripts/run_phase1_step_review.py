@@ -21,7 +21,7 @@ from sdlc_harness.workflows.hoc_requirement import HocRequirementWorkflow
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Run controlled Phase 1 and inspect each DeepSeek input/output."
+        description="Run controlled Phase 1 and review each phase worker input/output."
     )
     parser.add_argument("--runtime-root", required=True)
     parser.add_argument("--run-id")
@@ -43,21 +43,13 @@ def main() -> int:
     parser.add_argument("--review-call-id")
     parser.add_argument("--review-decision", choices=("approve", "reject"))
     parser.add_argument("--review-note", default="")
-    parser.add_argument("--answer-question-id", help="With --run-id: answer this clarification question.")
-    parser.add_argument("--answer", default="", help="Answer text or option key for --answer-question-id.")
     parser.add_argument("--answered-by", default="owner")
     parser.add_argument(
         "--markdown-answers",
-        help='With --run-id: one JSON object {"Q-1": "a", ...} answering the OpenCode Markdown questions; '
+        help='With --run-id: one JSON object {"Q-1": "a", ...} answering the Markdown questions; '
         "a question left out takes its recommended option.",
     )
     args = parser.parse_args()
-    if args.answer_question_id and (not args.run_id or not str(args.answer).strip()):
-        raise HarnessError(
-            "phase1_step_review_args_invalid",
-            "--answer-question-id needs --run-id and a non-empty --answer.",
-        )
-
     if bool(args.run_id) == bool(args.dataset or args.use_case):
         raise HarnessError(
             "phase1_step_review_args_invalid",
@@ -130,8 +122,7 @@ def main() -> int:
         },
     )
     if args.run_id:
-        command = ("answer-markdown-questions" if args.markdown_answers else
-                   "answer-clarification" if args.answer_question_id else "continue-run")
+        command = "answer-markdown-questions" if args.markdown_answers else "continue-run"
         require_run_command_allowed(workflow.store.read_state(args.run_id), command_name=command, run_id=args.run_id)
     if args.markdown_answers:
         if not args.run_id:

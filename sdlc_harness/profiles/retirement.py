@@ -32,20 +32,21 @@ LEGACY_RETIRED_ALLOWED_COMMANDS = frozenset(
 LEGACY_RETIRED_VISIBLE_ACTIONS = frozenset({"get_status", "sync_run"})
 
 
-# These handlers consume H-API artifacts or automate the Phase 4 API lanes.
-_H_API_ONLY_COMMANDS = {
-    "answer-clarification": "requirement_clarification_not_supported",
-    "clarify-more": "requirement_clarify_more_not_supported",
-    "challenge-assumption": "requirement_action_not_supported",
-    "revalidate-requirement": "requirement_action_not_supported",
-    "revalidate-design": "h_api_command_not_supported",
-    "revalidate-implementation-plan": "h_api_command_not_supported",
-    "revalidate-implementation": "h_api_command_not_supported",
-    "restart-design": "design_restart_not_allowed",
-    "rewind-run": "h_api_command_not_supported",
-    "run-until-checkpoint": "h_api_command_not_supported",
-    "set-step-review": "h_api_command_not_supported",
-}
+# Older projections can contain actions whose handlers have been removed.
+_RETIRED_ACTIONS = frozenset({
+    "answer_clarification",
+    "challenge_assumption",
+    "clarify_more",
+    "restart_design",
+    "revalidate_design",
+    "revalidate_implementation",
+    "revalidate_implementation_plan",
+    "revalidate_requirement",
+    "rewind_run",
+    "run_until_checkpoint",
+    "set_step_review",
+})
+
 
 def require_project_profile_for_start(*, project_profile_id: str | None) -> None:
     """Không cho tạo run mới nếu chưa chọn execution profile hiện hành."""
@@ -109,13 +110,19 @@ def _h_api_retirement_message(run_id: str) -> str:
     )
 
 
+def _retired_code_review(state: Mapping[str, object]) -> bool:
+    checkpoint = state.get("pending_checkpoint")
+    return not state.get("requirement_opencode_flow") and (
+        str(state.get("status") or "").startswith("code_review")
+        or str(state.get("current_phase") or "").startswith("code_review")
+        or (isinstance(checkpoint, Mapping) and checkpoint.get("type") == "code_review")
+    )
+
+
 def require_run_command_allowed(state: dict[str, object], *, command_name: str, run_id: str) -> None:
     require_active_run_contracts(state, command_name=command_name, run_id=run_id)
-    if state.get("requirement_opencode_flow") and command_name in _H_API_ONLY_COMMANDS:
-        raise HarnessError(
-            _H_API_ONLY_COMMANDS[command_name], f"{command_name} is an H-API command and cannot drive an H-OC run.",
-            run_id=run_id,
-        )
+    if command_name == "sync-run" and _retired_code_review(state):
+        raise HarnessError("h_api_run_retired", "Code Review sync belongs to the retired H-API path.", run_id=run_id)
 
     if not state.get("requirement_opencode_flow") and command_name not in LEGACY_RETIRED_ALLOWED_COMMANDS:
         raise HarnessError(
@@ -141,16 +148,14 @@ def public_allowed_actions(
         and not _has_retired_developer_executor(state)
         and (not persisted or state.get("requirement_opencode_flow"))
     ):
-        if persisted:
-            normalized = [action for action in normalized if action.replace("_", "-") not in _H_API_ONLY_COMMANDS]
-        elif str(state.get("status") or "") == "design_paused" and "restart_design" not in normalized:
-            insert_at = normalized.index("continue_run") + 1 if "continue_run" in normalized else 0
-            normalized.insert(insert_at, "restart_design")
+        normalized = [action for action in normalized if action not in _RETIRED_ACTIONS]
         checkpoint = state.get("pending_checkpoint")
         if (state.get("status") == "waiting_design_approval" and isinstance(checkpoint, Mapping)
                 and checkpoint.get("type") == "design_approval" and "approve_checkpoint" not in normalized):
             normalized.insert(0, "approve_checkpoint")
         return normalized
+    if persisted and _retired_code_review(state):
+        return [action for action in normalized if action == "get_status"]
     return [action for action in normalized if action in LEGACY_RETIRED_VISIBLE_ACTIONS]
 
 

@@ -14,7 +14,6 @@ INTEGRATION_MODULES = {
     "test_operations.py",
     "test_phase1.py",
     "test_read_api.py",
-    "test_requirement_clarification_v2.py",
     "test_write_api.py",
 }
 

@@ -226,22 +226,17 @@ class ApplicationServiceTests(unittest.TestCase):
         )
         self.assertEqual(after, before)
 
-    def test_sync_routes_code_review_state_to_phase_four(self) -> None:
-        self.write_state(hoc=False, status="code_review_ready")
-        phase_one = Mock()
-        phase_one.store.read_state.return_value = {"status": "code_review_ready"}
-        response = {"ok": True, "status": "code_review_ready"}
-        with (
-            patch("sdlc_harness.application.service.HocRequirementWorkflow", return_value=phase_one),
-            patch("sdlc_harness.application.service.PhaseFourWorkflow") as phase_four_type,
-        ):
-            phase_four_type.return_value.sync_code_review.return_value = response
-
-            result = self.service.execute(self.command("sync-run", {"run_id": "run_1"}))
-
-        self.assertEqual(result, response)
-        phase_four_type.return_value.sync_code_review.assert_called_once_with(run_id="run_1")
-        phase_one.sync_run.assert_not_called()
+    def test_code_review_sync_is_retired_before_workspace_access(self) -> None:
+        cases = [(True, "code_review_ready", "code_review"), (False, "code_review_ready", "code_review"),
+                 (True, "publication_previewed", "code_review_publishing"), (True, "blocked", "code_review_syncing")]
+        for profiled, status_name, phase in cases:
+            with self.subTest(profiled=profiled, status=status_name):
+                self.write_state(hoc=False, profiled=profiled, status=status_name, current_phase=phase)
+                with patch("sdlc_harness.application.service.RunWorkspaceManager") as manager:
+                    self.assert_h_api_refusal("sync-run")
+                manager.assert_not_called()
+                status = self.service.execute(self.command("get-status", {"run_id": "run_1"}))
+                self.assertNotIn("sync_run", status["allowed_next_actions"])
 
     def test_sync_routes_non_code_review_state_to_phase_one(self) -> None:
         self.write_state(hoc=False)
@@ -290,23 +285,16 @@ class ApplicationServiceTests(unittest.TestCase):
     def test_legacy_run_blocks_artifact_producing_commands_before_dispatch(self) -> None:
         self.write_state(profiled=False)
         cases = [
-            ("answer-clarification", {"run_id": "run_1", "question_id": "Q-1", "answer": "A", "answered_by": "owner"}),
             ("approve-checkpoint", {"run_id": "run_1"}),
             ("continue-run", {"run_id": "run_1"}),
-            ("revalidate-design", {"run_id": "run_1"}),
-            ("restart-design", {"run_id": "run_1"}),
-            ("revalidate-requirement", {"run_id": "run_1"}),
-            ("revalidate-implementation-plan", {"run_id": "run_1"}),
-            ("revalidate-implementation", {"run_id": "run_1"}),
             ("adopt-run-workspace", {"run_id": "run_1"}),
         ]
 
         with (
-            patch("sdlc_harness.application.service.PhaseOneWorkflow") as phase_one,
-            patch("sdlc_harness.application.service.PhaseTwoWorkflow") as phase_two,
-            patch("sdlc_harness.application.service.PhaseThreeWorkflow") as phase_three,
-            patch("sdlc_harness.application.service.PhaseFourWorkflow") as phase_four,
-            patch("sdlc_harness.application.service.CheckpointApprovalWorkflow") as approval,
+            patch("sdlc_harness.application.service.HocRequirementWorkflow") as phase_one,
+            patch("sdlc_harness.application.service.HocDesignWorkflow") as phase_two,
+            patch("sdlc_harness.application.service.HocPlanWorkflow") as phase_three,
+            patch("sdlc_harness.application.service.HocExecutionWorkflow") as phase_four,
             patch("sdlc_harness.application.service.WorkspaceAdoptionWorkflow") as adoption,
         ):
             for name, arguments in cases:
@@ -315,7 +303,7 @@ class ApplicationServiceTests(unittest.TestCase):
                         self.service.execute(self.command(name, arguments))
                     self.assertEqual(context.exception.error_code, "legacy_execution_profile_retired")
 
-        for workflow_type in (phase_one, phase_two, phase_three, phase_four, approval, adoption):
+        for workflow_type in (phase_one, phase_two, phase_three, phase_four, adoption):
             workflow_type.assert_not_called()
 
 
@@ -331,33 +319,6 @@ class ApplicationServiceTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         phase_one.sync_run.assert_called_once_with(run_id="run_1")
 
-    def test_legacy_code_review_sync_uses_persisted_workspace_identity(self) -> None:
-        self.write_state(hoc=False, profiled=False, status="code_review_ready")
-        record = Mock(
-            canonical_repo=str(self.root.parent / "SDLC_Target_eTour"),
-            worktree_path=str(self.root.parent / "SDLC_Target_eTour-worktrees" / "run_1"),
-            remote="https://github.com/example/legacy.git",
-            base_ref="origin/legacy-main",
-        )
-        phase_one = Mock()
-        phase_one.store.read_state.return_value = {"status": "code_review_ready"}
-
-        with (
-            patch("sdlc_harness.application.service.RunWorkspaceManager") as manager_type,
-            patch("sdlc_harness.application.service.HocRequirementWorkflow", return_value=phase_one),
-            patch("sdlc_harness.application.service.PhaseFourWorkflow") as workflow_type,
-        ):
-            manager_type.return_value.read.return_value = record
-            workflow_type.return_value.sync_code_review.return_value = {"ok": True}
-            result = self.service.execute(self.command("sync-run", {"run_id": "run_1"}))
-
-        self.assertTrue(result["ok"])
-        settings = workflow_type.call_args.args[0]
-        self.assertIsNone(settings.project_profile_id)
-        self.assertEqual(settings.target_repo_path, Path(record.canonical_repo).resolve())
-        self.assertEqual(settings.target_repo_remote, record.remote)
-        self.assertEqual(settings.target_base_branch, "legacy-main")
-        workflow_type.return_value.sync_code_review.assert_called_once_with(run_id="run_1")
 
     def test_legacy_cleanup_uses_persisted_workspace_identity(self) -> None:
         self.write_state(profiled=False, status="cancelled")
@@ -450,29 +411,6 @@ class ApplicationServiceTests(unittest.TestCase):
         self.assertEqual(result["run_id"], "run_1")
         self.assertEqual(result["allowed_next_actions"], ["get_status", "sync_run"])
 
-    def test_hoc_refuses_api_only_commands_before_dispatch_without_writing_state(self) -> None:
-        self.write_state()
-        path = RuntimeStore(repo_root=self.root, runtime_root=self.runtime_root).state_path("run_1")
-        initial = path.read_bytes()
-        for command, code in (
-            ("answer-clarification", "requirement_clarification_not_supported"),
-            ("clarify-more", "requirement_clarify_more_not_supported"),
-            ("challenge-assumption", "requirement_action_not_supported"),
-            ("revalidate-requirement", "requirement_action_not_supported"),
-            ("revalidate-design", "h_api_command_not_supported"),
-            ("revalidate-implementation-plan", "h_api_command_not_supported"),
-            ("revalidate-implementation", "h_api_command_not_supported"),
-            ("restart-design", "design_restart_not_allowed"),
-            ("rewind-run", "h_api_command_not_supported"),
-            ("run-until-checkpoint", "h_api_command_not_supported"),
-            ("set-step-review", "h_api_command_not_supported"),
-        ):
-            with self.subTest(command=command), patch.object(self.service, "_execute_unlocked") as dispatch:
-                with self.assertRaises(HarnessError) as ctx:
-                    self.service.execute(self.command(command, {"run_id": "run_1"}))
-                self.assertEqual(ctx.exception.error_code, code)
-                dispatch.assert_not_called()
-                self.assertEqual(path.read_bytes(), initial)
 
     def test_hoc_status_hides_api_revalidation_on_old_checkpoints(self) -> None:
         for status, phase in (("waiting_design_approval", "design_review"),
@@ -486,18 +424,10 @@ class ApplicationServiceTests(unittest.TestCase):
                 self.assertEqual(result["allowed_next_actions"],
                                  ["approve_checkpoint", "request_change", "cancel_run", "get_status"])
 
-    def test_h_api_requirement_commands_are_refused(self) -> None:
-        self.write_state(hoc=False)
-        for name in ("answer-clarification", "revalidate-requirement", "clarify-more"):
-            with self.subTest(command=name):
-                self.assert_h_api_refusal(name)
 
     def test_h_api_design_plan_and_execution_commands_are_refused(self) -> None:
         self.write_state(hoc=False)
-        for name in ("revalidate-design", "restart-design", "revalidate-implementation-plan",
-                     "revalidate-implementation", "acceptance-lane"):
-            with self.subTest(command=name):
-                self.assert_h_api_refusal(name)
+        self.assert_h_api_refusal("acceptance-lane")
 
     def test_continue_run_refuses_h_api_developer_review(self) -> None:
         self.write_state(hoc=False, status="implementation_ready")
@@ -515,13 +445,13 @@ class ApplicationServiceTests(unittest.TestCase):
                 "sdlc_harness.application.service.HocRequirementWorkflow.continue_requirement_run",
                 return_value=response,
             ) as phase_one_continue,
-            patch("sdlc_harness.application.service.PhaseFourWorkflow") as phase_four,
+            patch("sdlc_harness.application.service.HocExecutionWorkflow") as phase_four,
         ):
             result = self.service.execute(self.command("continue-run", {"run_id": "run_1"}))
 
         self.assertEqual(result, response)
         phase_one_continue.assert_called_once_with(run_id="run_1")
-        phase_four.return_value.continue_until_implementation_checkpoint.assert_not_called()
+        phase_four.return_value.continue_execution.assert_not_called()
 
     def test_continue_run_refuses_h_api_repo_discovery(self) -> None:
         self.write_state(hoc=False, status="repo_discovery_paused")
@@ -543,7 +473,7 @@ class ApplicationServiceTests(unittest.TestCase):
         }
         with (
             patch("sdlc_harness.application.service.HocDesignWorkflow") as phase_two_type,
-            patch("sdlc_harness.application.service.PhaseFourWorkflow") as phase_four_type,
+            patch("sdlc_harness.application.service.HocExecutionWorkflow") as phase_four_type,
         ):
             phase_two_type.return_value.continue_design.return_value = response
 
@@ -560,7 +490,7 @@ class ApplicationServiceTests(unittest.TestCase):
             },
         )
         phase_two_type.return_value.continue_design.assert_called_once_with(run_id="run_1")
-        phase_four_type.return_value.continue_until_implementation_checkpoint.assert_not_called()
+        phase_four_type.return_value.continue_execution.assert_not_called()
 
     def test_continue_run_routes_implementation_plan_step_review_to_phase_three(self) -> None:
         self.write_state(
@@ -578,7 +508,7 @@ class ApplicationServiceTests(unittest.TestCase):
         }
         with (
             patch("sdlc_harness.application.service.HocPlanWorkflow") as phase_three_type,
-            patch("sdlc_harness.application.service.PhaseFourWorkflow") as phase_four_type,
+            patch("sdlc_harness.application.service.HocExecutionWorkflow") as phase_four_type,
         ):
             phase_three_type.return_value.continue_implementation_plan_step_review.return_value = response
 
@@ -598,7 +528,7 @@ class ApplicationServiceTests(unittest.TestCase):
         phase_three_type.return_value.continue_implementation_plan_step_review.assert_called_once_with(
             run_id="run_1"
         )
-        phase_four_type.return_value.continue_until_implementation_checkpoint.assert_not_called()
+        phase_four_type.return_value.continue_execution.assert_not_called()
 
 
     def test_continue_run_refuses_h_api_runtime_closure(self) -> None:
@@ -650,7 +580,7 @@ class ApplicationServiceTests(unittest.TestCase):
     def test_invalid_profile_snapshot_blocks_mutation_before_workflow_dispatch(self) -> None:
         self.write_state(profile_snapshot={"version": "profile_snapshot_v2"})
 
-        with patch("sdlc_harness.application.service.PhaseFourWorkflow") as workflow_type:
+        with patch("sdlc_harness.application.service.HocExecutionWorkflow") as workflow_type:
             with self.assertRaises(HarnessError) as context:
                 self.service.execute(self.command("continue-run", {"run_id": "run_1"}))
 
@@ -666,7 +596,7 @@ class ApplicationServiceTests(unittest.TestCase):
         snapshot["language_profile_schema"] = "language_profile_v2"
         self.write_state(profile_snapshot=snapshot)
 
-        with patch("sdlc_harness.application.service.PhaseFourWorkflow") as workflow_type:
+        with patch("sdlc_harness.application.service.HocExecutionWorkflow") as workflow_type:
             with self.assertRaises(HarnessError) as context:
                 self.service.execute(self.command("continue-run", {"run_id": "run_1"}))
 

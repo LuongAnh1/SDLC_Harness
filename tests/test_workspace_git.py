@@ -28,7 +28,6 @@ from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore
 from sdlc_harness.sources.fixtures import load_use_case
-from sdlc_harness.workflows.phase1 import PhaseOneWorkflow
 from sdlc_harness.agents.requirements.trace_v1 import use_case_segments
 from sdlc_harness.workflows.hoc_requirement import HocRequirementWorkflow
 from sdlc_harness.workflows.hoc_design import HocDesignWorkflow
@@ -535,10 +534,12 @@ class WorkspaceGitTests(unittest.TestCase):
             self.assertEqual([item["id"] for item in waiting["pending_checkpoint"]["questions"]], ["Q-1"])
             if check_final_revision:
                 self.assertEqual(set(waiting["pending_checkpoint"]["review_limit_reached"]), {"draft"})
-            with self.assertRaises(HarnessError):
-                PhaseOneWorkflow(continued).answer_clarification(
-                    run_id=run_id, question_id="Q-1", answer="a", answered_by="owner",
-                )
+            with self.assertRaises(HarnessError) as retired:
+                ApplicationService(root=settings.repo_root).execute(ApplicationCommand(
+                    "answer-clarification", {"run_id": run_id, "question_id": "Q-1", "answer": "a",
+                                             "answered_by": "owner"}, runtime_root=settings.runtime_root,
+                ))
+            self.assertEqual(retired.exception.error_code, "unknown_command")
             response = approve_all(
                 HocRequirementWorkflow(continued, requirement_step_review=review_mode).answer_markdown_questions(
                     run_id=run_id, answers={}, answered_by="owner",

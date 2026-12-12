@@ -322,11 +322,6 @@ class RunIntake:
         )
         if profiled_qa_path_retry and "continue_run" not in allowed_next_actions:
             allowed_next_actions.insert(0, "continue_run")
-        if (
-            str(state.get("status") or "") in {"implementation_repair_needed", "implementation_traced"}
-            and "revalidate_implementation" not in allowed_next_actions
-        ):
-            allowed_next_actions.insert(1 if allowed_next_actions else 0, "revalidate_implementation")
         response = {
             "ok": True,
             "created_new_run": created_new_run,
@@ -372,34 +367,6 @@ class RunIntake:
             response["requirement_execution"] = requirement_execution
         checkpoint = response.get("pending_checkpoint")
         last_sync = response.get("last_sync")
-        last_error = response.get("last_error")
-        if (
-            response.get("status") == "failed"
-            and str(response.get("current_phase") or "").startswith("design_")
-            and isinstance(last_error, dict)
-            and last_error.get("error_code") == "validator_traceability_failed"
-        ):
-            allowed_actions = [str(action) for action in response["allowed_next_actions"]]
-            if "revalidate_design" not in allowed_actions:
-                allowed_actions.insert(0, "revalidate_design")
-            response["allowed_next_actions"] = allowed_actions
-        if response.get("current_phase") == "implementation_planning" and response.get("status") in {
-            "waiting_implementation_plan_review",
-            "blocked",
-            "design_blocked",
-        }:
-            allowed_actions = [str(action) for action in response["allowed_next_actions"]]
-            if "revalidate_implementation_plan" not in allowed_actions:
-                allowed_actions.insert(0, "revalidate_implementation_plan")
-            response["allowed_next_actions"] = allowed_actions
-        if response.get("current_phase") == "design_review" and response.get("status") in {
-            "waiting_design_approval",
-            "blocked",
-        }:
-            allowed_actions = [str(action) for action in response["allowed_next_actions"]]
-            if "revalidate_design" not in allowed_actions:
-                allowed_actions.insert(0, "revalidate_design")
-            response["allowed_next_actions"] = allowed_actions
         if (
             isinstance(checkpoint, dict)
             and isinstance(last_sync, dict)

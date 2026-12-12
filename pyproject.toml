@@ -15,7 +15,6 @@ test = [
 ]
 
 [tool.setuptools.package-data]
-"sdlc_harness.agents.validator" = ["*.cjs"]
 "sdlc_harness.workflows" = ["*.cjs", "*.ts.txt"]
 
 [tool.pytest.ini_options]

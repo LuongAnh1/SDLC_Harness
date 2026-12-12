@@ -901,12 +901,22 @@ def test_observability_exemption_only_covers_named_layers(tmp_path):
     assert "web" in proof["issues"][0]["detail"]
 
 
+def _installed_typescript_node_modules() -> Path | None:
+    harness_root = Path(__file__).resolve().parents[1]
+    candidates = [os.environ.get("SDLC_TEST_TYPESCRIPT_NODE_MODULES", "")] + [
+        str(harness_root.parent / name / "node_modules") for name in ("SDLC_Target_Conduit", "SDLC_Target_TypeScript")
+    ]
+    for candidate in candidates:
+        if candidate and (Path(candidate) / "typescript" / "package.json").is_file():
+            return Path(candidate)
+    return None
+
+
 def test_source_checker_names_the_identifier_and_lines(tmp_path):
     """r4 SQ 2026-11-29: qa-g1 spent its whole fix chain on a local `const global`, told only "only the staged QA
     harness may load modules"."""
 
     import shutil
-    from tests.test_profiled_code_trace import _installed_typescript_node_modules
 
     node_modules = _installed_typescript_node_modules()
     if node_modules is None or shutil.which("node") is None:
@@ -1021,7 +1031,7 @@ def test_qa_prompt_names_the_gate_rules_and_the_self_check_tool():
     assert packets.REVIEW_REQUIREMENT_FIRST in review and "product_defect" not in review
     assert all(verdict in review for verdict in packets.QA_VERDICTS)
     # the self-check call in the form that passes G15 (r4 epoch 5: `python -c "import subprocess"` was stopped)
-    assert f"\n@'\n| SC | AC | Verdict | Steps | Problem |" in review
+    assert "\n@'\n| SC | AC | Verdict | Steps | Problem |" in review
     assert f"\n'@ | python {packets.QA_SELF_CHECK} reviewer-qa --review -\n" in review
     shell = '"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '
     piped = (shell + f"\"@'\n| SC-1 | AC-1 | satisfied | SC-1-T1-S1 | |\n'@ | python {packets.QA_SELF_CHECK} "

@@ -1,9 +1,7 @@
-import json
 
 import pytest
 
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.llm.fake import fake_completion
 from sdlc_harness.profiles import (
     build_planning_path_policy,
     build_verification_stage_policy,
@@ -22,105 +20,6 @@ def _verification_policy():
     return build_verification_stage_policy(
         project=get_project_profile("typescript_fullstack_v1")
     )
-
-
-def _graphs():
-    return (
-        {
-            "nodes": [
-                {
-                    "className": "DeleteHeritagePage",
-                    "stereotype": "web",
-                    "methods": [{"name": "submitDeletion"}],
-                },
-                {
-                    "className": "DeleteHeritageService",
-                    "stereotype": "api",
-                    "methods": [{"name": "deleteHeritage"}],
-                },
-                {
-                    "className": "DeleteHeritageRequest",
-                    "stereotype": "contracts",
-                    "methods": [],
-                },
-                {
-                    "className": "HeritageRepository",
-                    "stereotype": "database",
-                    "methods": [{"name": "delete"}],
-                },
-            ]
-        },
-        {
-            "sequenceDiagrams": [
-                {
-                    "id": "delete-flow",
-                    "nodes": [
-                        {"id": "Page", "label": "DeleteHeritagePage"},
-                        {"id": "Service", "label": "DeleteHeritageService"},
-                        {"id": "Repository", "label": "HeritageRepository"},
-                    ],
-                    "messages": [
-                        {
-                            "from": "Page",
-                            "to": "Service",
-                            "message": "deleteHeritage()",
-                            "type": "synchronous",
-                        },
-                        {
-                            "from": "Service",
-                            "to": "Repository",
-                            "message": "delete()",
-                            "type": "synchronous",
-                        },
-                    ],
-                }
-            ]
-        },
-    )
-
-
-class _HostilePlanningLlm:
-    def complete(self, **_kwargs):
-        return json.dumps(
-            {
-                "summary": "Attempt to replace deterministic targets.",
-                "repo_evidence": [],
-                "implementation_steps": [
-                    {
-                        "order": 1,
-                        "title": "Wrong paths",
-                        "description": "Use paths that are not in the frozen profile.",
-                        "files": ["src/main/java/DeleteHeritageService.java", "../escape.ts"],
-                        "design_refs": ["class:DeleteHeritageService"],
-                    }
-                ],
-                "proposed_files": [
-                    {"path": "src/main/java/DeleteHeritageService.java", "action": "create"},
-                    {"path": "package.json", "action": "update"},
-                ],
-                "design_mappings": [
-                    {
-                        "design_element_id": "class:DeleteHeritageService",
-                        "planned_code_target": "src/main/java/DeleteHeritageService.java",
-                        "component_id": "web",
-                        "reason": "LLM-selected target",
-                    },
-                    {
-                        "design_element_id": "class:InventedService",
-                        "planned_code_target": "apps/api/src/InventedService.ts",
-                    },
-                ],
-                "test_intents": [],
-                "assumptions": [],
-                "open_questions": [],
-            }
-        )
-
-
-class _ProfiledPlanningLlm:
-    def complete(self, *, system: str, prompt: str) -> str:
-        del system
-        return fake_completion(prompt)
 
 
 def test_policy_routes_typescript_components_and_test_suffixes():
