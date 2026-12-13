@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from sdlc_harness.agents.developer import hoc_qa_packets as packets
+from sdlc_harness.agents.execution import qa_packets as packets
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.llm.codex import forbidden_command
 from sdlc_harness.workflows import hoc_qa as qa, hoc_qa_runtime as runtime
@@ -1311,7 +1311,7 @@ def test_reviewer_self_check_reads_the_table_from_standard_input(tmp_path, monke
 @pytest.mark.parametrize("mode", ["--ux-review", "--ux-recheck"])
 def test_ux_self_check_reviewer_reads_staged_facts_and_stdin(tmp_path, monkeypatch, capsys, mode):
     import io
-    from sdlc_harness.agents.developer.hoc_ux_packets import UX_CHECK
+    from sdlc_harness.agents.execution.ux_packets import UX_CHECK
     from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
 
     check = tmp_path / UX_CHECK
@@ -1338,7 +1338,7 @@ def test_ux_self_check_reviewer_reads_staged_facts_and_stdin(tmp_path, monkeypat
 
 
 def test_ux_self_check_fixes_reads_draft_and_runs_scope_gate_on_changed_files(tmp_path, monkeypatch, capsys):
-    from sdlc_harness.agents.developer.hoc_ux_packets import UX_CHECK
+    from sdlc_harness.agents.execution.ux_packets import UX_CHECK
     from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
 
     check = tmp_path / UX_CHECK

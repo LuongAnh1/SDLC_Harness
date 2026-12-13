@@ -27,8 +27,8 @@ import shutil
 import subprocess
 import sys
 
-from ..agents.developer import hoc_qa_packets as packets
-from ..agents.developer import hoc_ux_packets as ux_packets
+from ..agents.execution import qa_packets as packets
+from ..agents.execution import ux_packets
 from ..verification.runner import _run_bounded
 from . import hoc_qa, hoc_ux
 from .hoc_e2e import _npx

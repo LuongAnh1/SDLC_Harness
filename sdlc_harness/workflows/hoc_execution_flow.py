@@ -20,11 +20,11 @@ from time import sleep
 from typing import Protocol
 from uuid import uuid4
 
-from ..agents.developer import hoc_agent_state as states
-from ..agents.developer import hoc_merge_queue as git
-from ..agents.developer import hoc_packets as packets
-from ..agents.developer import hoc_qa_packets as qa_packets
-from ..agents.developer import hoc_ux_packets as ux_packets
+from ..agents.execution import agent_state as states
+from ..agents.execution import merge_queue as git
+from ..agents.execution import packets
+from ..agents.execution import qa_packets
+from ..agents.execution import ux_packets
 from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..events import emit_current

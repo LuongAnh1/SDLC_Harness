@@ -11,7 +11,7 @@ import sys
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
-from ..agents.developer.hoc_qa_packets import QA_CONFIG, QA_LOCAL, QA_SELF_CHECK
+from ..agents.execution.qa_packets import QA_CONFIG, QA_LOCAL, QA_SELF_CHECK
 from ..core.errors import HarnessError
 from ..verification.runner import _run_bounded
 from .hoc_e2e import _npx, integration_e2e_session

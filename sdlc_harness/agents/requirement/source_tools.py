@@ -1,10 +1,19 @@
-"""Công cụ chỉ đọc nguồn bất biến cho Requirement Refiner tool-loop."""
+"""Cung cấp danh mục nguồn chỉ đọc cho lượt làm rõ Requirement.
+
+`RequirementSourceCatalog` giữ bản chụp use case để Refiner và workflow cùng tra một
+nội dung. Mỗi nguồn phải có ID riêng, đủ metadata và dấu vân tay khớp nội dung.
+
+    `RequirementSourceCatalog.__init__` → kiểm từng nguồn và SHA-256
+        → `list_sources` liệt kê nguồn
+        → `search` tìm đoạn khớp hoặc `read` đọc một khoảng dòng
+
+Nguồn hỏng làm dừng việc tạo danh mục. Truy vấn sai trả mã lỗi. Truy vấn hợp lệ
+vẫn chịu giới hạn dòng, số kết quả và số ký tự."""
 
 from __future__ import annotations
 
 from copy import deepcopy
 import hashlib
-from typing import Any
 
 from ...core.errors import HarnessError
 
@@ -26,7 +35,6 @@ class RequirementSourceCatalog:
         sources: list[dict[str, object]],
         source_text_by_id: dict[str, str],
     ):
-        self.run_id = run_id
         self._sources: list[dict[str, object]] = []
         self._texts: dict[str, str] = {}
         seen: set[str] = set()
@@ -195,10 +203,6 @@ class RequirementSourceCatalog:
             added = len(line) + (1 if selected else 0)
             if selected and char_count + added > MAX_READ_CHARS:
                 break
-            if not selected and added > MAX_READ_CHARS:
-                selected.append(line[:MAX_READ_CHARS])
-                char_count = MAX_READ_CHARS
-                break
             selected.append(line)
             char_count += added
         end_line = start + len(selected) - 1
@@ -240,12 +244,3 @@ class RequirementSourceCatalog:
     @staticmethod
     def _error(code: str, message: str) -> dict[str, object]:
         return {"ok": False, "error_code": code, "message": message}
-
-
-def observation_text_contains_quote(observation: dict[str, object], quote: object) -> bool:
-    """Kiểm quote trên text tool đã trả, dùng cùng chuẩn whitespace với validator."""
-
-    normalized_quote = " ".join(str(quote or "").split())
-    normalized_text = " ".join(str(observation.get("text") or "").split())
-    return bool(normalized_quote) and normalized_quote in normalized_text
-

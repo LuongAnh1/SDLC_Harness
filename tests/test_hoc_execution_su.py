@@ -12,7 +12,7 @@ from urllib.parse import unquote
 
 import pytest
 
-from sdlc_harness.agents.developer import hoc_ux_packets as packets
+from sdlc_harness.agents.execution import ux_packets as packets
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.workflows import acceptance_lane as lane

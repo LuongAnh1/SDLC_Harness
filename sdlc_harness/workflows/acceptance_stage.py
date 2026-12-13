@@ -8,7 +8,7 @@ import json
 import os
 from pathlib import Path
 
-from ..agents.developer import hoc_merge_queue as git, hoc_qa_packets
+from ..agents.execution import merge_queue as git, qa_packets
 from ..core.errors import HarnessError
 from ..storage import RuntimeActionLock
 from ..storage.runtime import utc_now_iso
@@ -382,19 +382,19 @@ class _AcceptanceStage:
     def _review(self, step, evidence):
         if previous := self._previous("AccReview", step):
             return previous["verdicts"]
-        steps = hoc_qa_packets.acceptance_steps(evidence)
+        steps = qa_packets.acceptance_steps(evidence)
         self.ctx.store._write_json(_lane_file(self.lane.root, "review-checks.json"), steps)
         again = any(row["type"] == "AccReview" for row in self.flow.events)
-        prompt = hoc_qa_packets.acceptance_review_packet(steps, again=again)
+        prompt = qa_packets.acceptance_review_packet(steps, again=again)
         reply, _ = self._turn("reviewer-qa", prompt, step=step)
         try:
-            verdicts = hoc_qa_packets.parse_acceptance_review(reply.completion.content, steps)
+            verdicts = qa_packets.parse_acceptance_review(reply.completion.content, steps)
         except ValueError as exc:
             self._event("AccFormatRetry", step, problem=str(exc), role="reviewer-qa")
             retry, _ = self._turn("reviewer-qa", f"{prompt}\n\nFormat-only retry. {exc}", step=step, format_only=True)
             if retry.session_id != reply.session_id:
                 raise ValueError("The acceptance QA reviewer did not reuse its session for the format retry")
-            verdicts = hoc_qa_packets.parse_acceptance_review(retry.completion.content, steps)
+            verdicts = qa_packets.parse_acceptance_review(retry.completion.content, steps)
         self._event("AccReview", step, verdicts=verdicts)
         return verdicts
 

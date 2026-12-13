@@ -1,11 +1,21 @@
-"""Packets and mechanical answer gates for the two SU roles."""
+"""Soạn lượt đánh giá, sửa và kiểm lại giao diện cho hai vai UX.
+
+`reviewer-ux` ghi finding theo trang và bước đã quan sát. `ux` nêu rõ từng file sửa.
+Workflow cần đối chiếu bảng trả lời với thay đổi thực tế trước khi chấm lại.
+
+    `review_packet` → `parse_ux_review` lấy finding và vấn đề ngoài web
+    `fix_packet` → `parse_ux_fixes` → `check_ux_files` đối chiếu diff và phạm vi
+    `recheck_packet` → `parse_ux_recheck` kiểm verdict và ID mới
+
+Harness phát hiện bảng thiếu, ID sai hoặc file sửa ngoài phạm vi. Reviewer kết luận
+finding đã được giải quyết hay còn xuất hiện trong bằng chứng mới."""
 
 from __future__ import annotations
 
 from pathlib import PurePosixPath
 import re
 
-from .hoc_qa_packets import JOURNEY, QA_LOCAL, QA_SELF_CHECK, _cells, answer_draft, find_table
+from .qa_packets import JOURNEY, QA_LOCAL, QA_SELF_CHECK, _cells, answer_draft, find_table
 
 UX_CHECK = f"{QA_LOCAL}/ux-check.json"
 UX_FINDINGS = ("UX-n", "Page", "Step", "Shot", "Problem", "Proposal")

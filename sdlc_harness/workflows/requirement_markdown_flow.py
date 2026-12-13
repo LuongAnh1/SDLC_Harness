@@ -21,8 +21,8 @@ from pathlib import Path
 import re
 from types import SimpleNamespace
 
-from ..agents.requirements.source_tools import RequirementSourceCatalog
-from ..agents.requirements.trace_v1 import (
+from ..agents.requirement.source_tools import RequirementSourceCatalog
+from ..agents.requirement.trace import (
     TRACE_SCHEMA_VERSION,
     block_field,
     defined_ids,
@@ -51,7 +51,7 @@ DRAFT_NAME = "requirements-draft.md"
 # How ReviewableLlmClient starts the prompt of a call it reruns after the owner rejected its output.
 _REJECTED_PREFIX = "Operator review rejected the previous response."
 
-_PROMPTS = Path(__file__).resolve().parents[1] / "agents" / "requirements" / "prompts"
+_PROMPTS = Path(__file__).resolve().parents[1] / "agents" / "requirement" / "prompts"
 _DISPOSITIONS = {"human_required", "agent_default", "deferred_to_design"}
 _SOURCES = {"use_case", "repository_survey"}
 _KINDS = {"main_step", "alternative", "exception", "exit", "quality", "context"}

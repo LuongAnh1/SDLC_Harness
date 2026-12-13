@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import sys
 
-from ..agents.developer import hoc_merge_queue as git, hoc_packets as packets
+from ..agents.execution import merge_queue as git, packets
 from ..core.console import utf8_console
 from . import hoc_finding_edits
 

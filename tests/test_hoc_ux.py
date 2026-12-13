@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from sdlc_harness.agents.developer.hoc_qa_packets import QA_LOCAL
+from sdlc_harness.agents.execution.qa_packets import QA_LOCAL
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.workflows import hoc_qa, hoc_ux as ux
 

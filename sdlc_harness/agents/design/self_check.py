@@ -1,8 +1,14 @@
-"""Designer self-check (owner 2026-12-03, r5 P9): the Harness's own Design frame checks, run by the Designer in its
-session before it answers, so a frame or response-file slip is fixed in the same turn instead of costing a fix turn.
+"""Tạo lệnh để Designer tự kiểm khung Design ngay trong lượt viết hoặc sửa.
 
-The flow stages a small script next to the design (docs/sdlc-local) that calls `main` with the worktree root and the
-staged JSON input (requirement trace, route inventory and, in a revision, the findings and the design before it)."""
+Workflow đặt script cạnh bản thiết kế trong worktree. Khi sửa theo finding, Designer
+truyền thêm file trả lời để đối chiếu từng `F-n` được giao.
+
+    `script` → script gọi `main` → đọc dữ liệu kiểm và Markdown → `issues`
+        → `frame_issues` kiểm khung
+        → nếu có finding: `responses` kiểm câu trả lời. `rereview_scope` kiểm phần quyết định đã sửa
+
+Mã thoát 0 nghĩa là qua kiểm khung, 1 là còn lỗi, 2 là sai đối số hoặc không đọc được
+đầu vào. Reviewer vẫn chịu trách nhiệm đánh giá nội dung thiết kế."""
 
 from __future__ import annotations
 
@@ -10,11 +16,11 @@ import json
 from pathlib import Path
 
 from ...core.console import utf8_console
-from . import design_trace_v1 as dt
+from . import trace as dt
 
 SCRIPT = (
     "import sys\nfrom pathlib import Path\nsys.path.insert(0, {source!r})\n"
-    "from sdlc_harness.agents.designer.design_self_check import main\n"
+    "from sdlc_harness.agents.design.self_check import main\n"
     "raise SystemExit(main(Path(__file__).resolve().parents[2], {input_ref!r}, sys.argv[1:]))\n"
 )
 

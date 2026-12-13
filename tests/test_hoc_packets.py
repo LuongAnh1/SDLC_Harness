@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from sdlc_harness.agents.developer.hoc_agent_state import project_agent, undelivered
-from sdlc_harness.agents.developer.hoc_packets import (
+from sdlc_harness.agents.execution.agent_state import project_agent, undelivered
+from sdlc_harness.agents.execution.packets import (
     OutsideFile,
     ScopeVerdict,
     TurnEnd,
@@ -398,7 +398,7 @@ def test_reviewers_check_test_first_evidence_only_when_supplied(render, args):
 
 
 def test_a_base_review_finding_outside_the_agents_files_is_answered_not_blocked():
-    from sdlc_harness.agents.developer.hoc_packets import _fix_lines
+    from sdlc_harness.agents.execution.packets import _fix_lines
 
     lines = "\n".join(_fix_lines({"kind": "reviewer", "findings": [
         {"finding_id": "F-1", "units": ["U-1"], "refs": ["AC-1"], "problem": "Proves is too broad", "evidence": "x"}]}))

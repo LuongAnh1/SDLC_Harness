@@ -1,26 +1,20 @@
-"""H-OC Phase 3: the Plan is a task graph the Harness builds and schedules from the Design and repository facts.
+"""Dựng đồ thị task và lịch thực thi từ Design cùng các dữ kiện của repo.
 
-Nodes are the Design's units (`U-n`). An edge `u -> v` means u uses v; its type comes from repository facts only
-(`repo_context/plan_facts.py`), never from names:
+Mỗi unit `U-n` là một nút. Cạnh `build` buộc bên dùng chờ đầu vào sinh mã. Cạnh
+`schema` giữ các unit cùng sửa một gốc schema trong một khối. Cạnh `import` có thể
+cắt bằng stub có kiểu. Cạnh `http` gặp nhau qua contract khi chạy. Unit `verify`
+kiểm toàn hệ sau khi tích hợp. Planner quyết định các cạnh phụ thuộc hành vi `reliance`.
 
-- `build`: v writes an input of the code generator and u's package compiles against the generated code (not cuttable);
-- `import`: u's package may import v's package (cuttable only by a typed stub committed in the base);
-- `http`: u's package cannot import v's package; the two meet at runtime through the shared contract (cut, owner
-  decision 2026-11-27; the contract units start in the base);
-- `verify`: u only writes whole-system check files (e2e specs, stage scripts); u runs after every merge;
-- `reliance`: u relies on v's behaviour without using it (the Planner keeps it from a Harness candidate, with a reason);
-- `schema`: u and v both write under one schema root of the profile (a database schema and its migrations), which
-  changes as one piece: the edge runs both ways, so the writers form one atomic component (not cuttable).
+    `build_plan_graph`
+        → `classify_edges` gán kiểu cho cạnh
+        → `search_base` thử base và stub, `score` so thời gian ước tính
+        → `lpt` xếp nhóm trên các agent, `turns` chia lượt theo ngân sách file
+        → `check_plan` ghi lỗi vào Plan
+    `plan_markdown` và `plan_mermaid` trình bày kết quả cho owner.
 
-Strongly connected components are atomic. The base is a down-set (build sources, contract units and the hub units the
-search adds), the integration task an up-set (check units), and the groups are the weakly connected components of the
-middle joined by hard edges and shared non-barrel files, so they all run in one wave. The base is chosen by the
-estimated makespan `T = w(base) + C0 + LPT max load over k (each group w + C0) + w(integration) + C0`; a split that adds
-base units or stubs is kept only if it lowers T by at least the threshold. Nothing here calls an LLM or judges meaning
-(Harness/Validator boundary).
-
-Plan `docs/maintenance/2026-11-27-h-oc-phase3-plan-graph.md` sections 2, 3, 3c, 5 and 10.
-"""
+Các unit trong vòng phụ thuộc được giữ cùng nhau. Thêm unit vào base hoặc dùng stub
+phải giảm đủ thời gian ước tính theo ngưỡng. Harness kiểm `G0`–`G7` trên Plan.
+`G8`–`G10` cần bằng chứng khi thực thi."""
 
 from __future__ import annotations
 

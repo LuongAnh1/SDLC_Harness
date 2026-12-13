@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from sdlc_harness.agents.developer.hoc_merge_queue import GateResult
+from sdlc_harness.agents.execution.merge_queue import GateResult
 from sdlc_harness.llm.types import LlmCompletion
 from sdlc_harness.llm.codex import CodexTurn
 from sdlc_harness.profiles import build_verification_stage_policy

@@ -18,8 +18,8 @@ from hashlib import sha256
 import json
 from types import SimpleNamespace
 
-from ..agents.developer import plan_graph_v1 as pg
-from ..agents.developer import plan_planner_v1 as pp
+from ..agents.plan import task_graph as pg
+from ..agents.plan import planner as pp
 from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..llm.types import LlmCompletion

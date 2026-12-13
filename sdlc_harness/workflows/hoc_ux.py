@@ -11,9 +11,9 @@ import shutil
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from ..agents.developer.hoc_merge_queue import _commit_sha, _git, _paths, _preview_index
-from ..agents.developer.hoc_qa_packets import QA_LOCAL
-from ..agents.developer.hoc_ux_packets import in_web_package
+from ..agents.execution.merge_queue import _commit_sha, _git, _paths, _preview_index
+from ..agents.execution.qa_packets import QA_LOCAL
+from ..agents.execution.ux_packets import in_web_package
 from ..core.errors import HarnessError
 from ..repo_context.plan_facts import clean_path, package_of
 from . import hoc_qa

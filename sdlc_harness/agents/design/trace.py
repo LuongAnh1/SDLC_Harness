@@ -1,14 +1,14 @@
-"""H-OC Phase 2: the light frame of the Markdown Design and every check the Harness decides mechanically.
+"""Đọc khung Design để kiểm liên kết giữa các unit, Requirement và bản trace.
 
-The Designer writes `design.md` by system unit (`U-n`, each with Kind, Status, Files, Serves, Decided by, Uses), plus
-the Endpoint branches, Scenario paths, Unchanged surfaces, Design decisions (`DD-n`) and Requirement decisions (`Q-n`
-the Designer settles itself) sections. Everything here reads text and the approved requirement trace; nothing calls an
-LLM or judges meaning (Harness/Validator boundary): the Reviewer judges whether the units satisfy the requirements, the
-Harness only checks IDs, coverage, links, ledgers and what must be reviewed again after a revision.
+Designer khai báo `U-n`, `Uses`, `Serves`, quyết định `DD-n` và đường đi của từng
+kịch bản. Reviewer dùng các nhóm kịch bản và danh sách phần bị ảnh hưởng khi chấm lại.
 
-Ported from the owner-approved pilot (`.runtime/conduit-uc4-hoc-r4/pilot-design/pilot.py`, plan
-`docs/maintenance/2026-11-26-h-oc-phase2-design-plan.md` sections 4, 5, 8a, 8b).
-"""
+    `frame_issues` → đối chiếu unit, route và liên kết với Requirement
+    `groups` → chia kịch bản để review → `rereview_scope` khoanh phần cần chấm lại
+    `design_trace_issues` → so JSON với Markdown → `complete_design_trace` gắn quyết định
+
+Harness trả lỗi khi ID, liên kết hoặc bảng kết quả không nhất quán. Reviewer đánh
+giá mỗi unit có thực hiện đúng hành vi mà nó nhận trách nhiệm hay không."""
 
 from __future__ import annotations
 

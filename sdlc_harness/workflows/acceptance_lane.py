@@ -14,7 +14,7 @@ import sys
 import tempfile
 from time import monotonic
 
-from ..agents.developer import hoc_merge_queue as git
+from ..agents.execution import merge_queue as git
 from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..events import event_scope, update_current_state

@@ -1,18 +1,14 @@
-"""H-OC Phase 4 agent event projection (plan sections 2.2, 2.5 and 3.4).
+"""Dựng trạng thái của từng agent từ lịch đã giao và các sự kiện trong journal.
 
-All event dicts carry type, agent_id and version. The additional fields are:
-- TurnStarted: groups, optional session_id and fix (whether this is a repair turn).
-- TurnChecked: groups, result, optional gate, files, session_id and queue_position.
-  Includes sha and seq when a commit was made.
-  Scope rejections may include causes (file, cause and detail for each rejected path).
-- MergeFinished: sha, result, integration_head, optional gate, files, suspects, held,
-  released and carried (the last three are lists of SHAs affected by the merge).
-  preexisting_gate records the H commit and files when G11's failure is proven to predate the merge.
-- FixRequested: groups, kind (scope, gate, conflict, reviewer or integration), optional sha, finding_id or route_id.
-- ScopeExtended: groups, files.
-- Delivered: delivered_version, the version of the snapshot the agent received.
-- AgentStopped: reason.
-"""
+Workflow cần biết nhóm nào đã xong, commit nào còn chờ ghép và yêu cầu sửa nào chưa
+được giao. Hàm dựng lại trạng thái theo phiên bản sự kiện để có thể tiếp tục giữa chừng.
+
+    Lịch và journal → `project_agent` → `_agent_events` lọc theo agent và sắp xếp theo phiên bản
+        → cập nhật nhóm, commit, lượt sửa và mốc nhận sự kiện
+    `undelivered` lấy phần sau mốc. `needs_fix` cho biết có việc sửa đang chờ.
+
+`scope_claims` phát hiện hai agent cùng nhận một đường dẫn. Sự kiện sai loại, sai
+phiên bản hoặc kết quả merge mâu thuẫn làm phép dựng trạng thái báo lỗi."""
 
 from __future__ import annotations
 

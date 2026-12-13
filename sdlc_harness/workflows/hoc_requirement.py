@@ -9,8 +9,8 @@ from ..llm.phase_worker import require_phase_worker_pin
 from ..core.errors import HarnessError
 from ..storage.runtime import utc_now_iso
 from .run_intake import ALLOWED_REQUIREMENT_DRAFTING_ACTIONS, RunIntake
-from ..agents.requirements.answers import resolve_clarification_answer
-from ..agents.requirements.source_tools import RequirementSourceCatalog
+from ..agents.requirement.answers import resolve_clarification_answer
+from ..agents.requirement.source_tools import RequirementSourceCatalog
 from ..repo_context import CodeGraphContextProvider
 from ..sources.fixtures import UseCaseSource
 from ..workspaces.manager import RunWorkspaceManager

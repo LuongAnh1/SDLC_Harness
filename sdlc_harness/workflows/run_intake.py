@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 
-from ..agents.requirements.source_tools import RequirementSourceCatalog
+from ..agents.requirement.source_tools import RequirementSourceCatalog
 from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..core.run_state import (

@@ -15,14 +15,7 @@ def _is_h_api_module(name: str) -> bool:
     package, _, child = name.partition(".")
     if package != "agents":
         return False
-    role, _, module = child.partition(".")
-    if not module or role not in {"designer", "developer", "requirements", "validator", "tester"}:
-        return False
-    return not (child.startswith("developer.hoc_") or child in {
-        "designer.design_self_check", "designer.design_trace_v1",
-        "developer.plan_graph_v1", "developer.plan_planner_v1",
-        "requirements.answers", "requirements.source_tools", "requirements.trace_v1",
-    })
+    return child.split(".", 1)[0] in {"designer", "developer", "requirements", "validator", "tester"}
 
 
 class ImportContractTests(unittest.TestCase):

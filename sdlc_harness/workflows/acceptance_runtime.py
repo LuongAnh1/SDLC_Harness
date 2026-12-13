@@ -18,8 +18,8 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
-from ..agents.developer import hoc_merge_queue as git
-from ..agents.designer.design_trace_v1 import route_inventory
+from ..agents.execution import merge_queue as git
+from ..agents.design.trace import route_inventory
 from ..core.console import utf8_console
 from ..core.errors import HarnessError
 from ..profiles import (

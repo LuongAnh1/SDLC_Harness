@@ -1,4 +1,15 @@
-"""H-OC Phase 4 merge queue (plan sections 2.1, 2.4, 3.2 and rules G9, G11, G12)."""
+"""Kiểm commit trên nhánh agent rồi ghép từng commit vào worktree tích hợp.
+
+Các agent có thể hoàn thành cùng lúc. Workflow gọi hàng đợi tuần tự để một lượt sửa
+mang theo đúng commit lỗi và các commit phụ thuộc của cùng agent.
+
+    `check_turn` kiểm phạm vi, tạo commit và chạy gate riêng
+        → `MergeQueue.submit` ghi kết quả. Commit đủ điều kiện mới được lấy
+        → `MergeQueue.take` → `merge_commit` thử ghép trên worktree tích hợp
+        → `MergeQueue.finish` ghi kết quả và cập nhật các commit đang chờ
+
+Xung đột hoặc gate tích hợp trượt khiến lần ghép được hoàn tác. Với lỗi barrel,
+`_preexisting_g11` kiểm liệu lỗi đã có từ trước trên nhánh tích hợp."""
 
 from __future__ import annotations
 

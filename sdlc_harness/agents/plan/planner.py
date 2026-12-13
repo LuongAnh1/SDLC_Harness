@@ -1,12 +1,14 @@
-"""H-OC Phase 3: the one Planner turn, its prompt inputs and every mechanical check of its answer.
+"""Soạn lượt làm việc của Planner và kiểm các quyết định trong câu trả lời.
 
-The Planner keeps or drops each `reliance` candidate the Harness found (with a reason citing the Design) and confirms
-one of the base options. The options come from the plan built with every candidate kept, so the chosen option stays
-valid for any subset of kept edges. Nothing here judges meaning: the Harness checks the layout, that every candidate is
-answered once, that IDs exist, that reasons are present and that a stub option is justified per stub unit.
+Planner chọn phương án base, giải thích các cạnh `reliance` và ghi test nào kiểm
+hành vi nào. Các phương án được tính khi tạm giữ mọi cạnh ứng viên.
 
-Plan `docs/maintenance/2026-11-27-h-oc-phase3-plan-graph.md` sections 6 and 10.4.
-"""
+    `assumed_reliance` → Plan ứng viên → `planner_prompt`
+    Câu trả lời → `parse_planner` → `planner_issues`
+        → nếu hợp lệ: `chosen_option`, `kept_reliance`, `test_intents` cho Plan cuối
+
+Harness kiểm ID, số lần trả lời, lý do cho cạnh và stub, cùng nơi chịu trách nhiệm
+cho test. Nếu còn lỗi, workflow chưa dùng lựa chọn đó để dựng Plan cuối."""
 
 from __future__ import annotations
 

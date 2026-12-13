@@ -34,8 +34,8 @@ from pathlib import Path
 import re
 from types import SimpleNamespace
 
-from ..agents.designer import design_self_check
-from ..agents.designer import design_trace_v1 as dt
+from ..agents.design import self_check
+from ..agents.design import trace as dt
 from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..llm.types import LlmCompletion
@@ -59,7 +59,7 @@ MAX_PARALLEL = 6
 # settings when a run needs another value.
 DESIGNER_TIMEOUT = 3600
 REVIEWER_TIMEOUT = 3600
-_PROMPTS = Path(__file__).resolve().parents[1] / "agents" / "designer" / "prompts"
+_PROMPTS = Path(__file__).resolve().parents[1] / "agents" / "design" / "prompts"
 # How ReviewableLlmClient starts the prompt of a call it reruns after the owner rejected its output.
 _REJECTED_PREFIX = "Operator review rejected the previous response."
 
@@ -373,7 +373,7 @@ class _DesignFlow:
 
         data = {"trace": self.trace, "routes": self.record["routes"], "findings": list(findings), "before": before}
         input_ref = self.designer.stage("design-self-check", ".json", json.dumps(data, ensure_ascii=False))
-        script_ref = self.designer.stage("design-self-check", ".py", design_self_check.script(input_ref))
+        script_ref = self.designer.stage("design-self-check", ".py", self_check.script(input_ref))
         args = design_ref + (f" {response_ref}" if response_ref else "")
         return (f"Before answering, run the Harness frame check: `python {script_ref} {args}`. It prints every frame "
                 "issue the Harness would reject (unit fields, Uses links, served ACs, routes, scenario paths"

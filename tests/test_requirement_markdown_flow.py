@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from sdlc_harness.agents.requirements.trace_v1 import (
+from sdlc_harness.agents.requirement.trace import (
     coverage_issues,
     defined_ids,
     frame_issues,

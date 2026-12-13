@@ -98,7 +98,7 @@ adapter và test đã kiểm). `rerun-qa` mở một epoch SA mới. Tiến đ�
 | Thư mục | Vai trò |
 | --- | --- |
 | `sdlc_harness/workflows/` | Graph trạng thái (`graph.py`, 4 stage H-OC). Lối vào: `run_intake.py` (tạo run, `get-status`, `sync-run`), `hoc_requirement.py`, `hoc_design.py`, `hoc_plan.py`, `hoc_execution.py` (owner action, checkpoint). Luồng: `requirement_markdown_flow.py`, `design_markdown_flow.py`, `plan_graph_flow.py`, `hoc_execution_flow.py` (S0-S6), `hoc_qa*.py`, `hoc_ux*.py`, `acceptance_*.py` (luồng nghiệm thu, SA), `hoc_e2e.py`, `hoc_execution_report.py` |
-| `sdlc_harness/agents/` | `requirements/` (`trace_v1.py`, nguồn UC, prompt), `designer/` (`design_trace_v1.py`, `design_self_check.py`, prompt), `developer/` (`plan_graph_v1.py`, `plan_planner_v1.py`, `hoc_packets.py`, `hoc_qa_packets.py`, `hoc_ux_packets.py`, `hoc_merge_queue.py`, `hoc_agent_state.py`, prompt) |
+| `sdlc_harness/agents/` | Chia theo phase, mỗi phase phục vụ các vai của nó: `requirement/` (`trace.py`, `source_tools.py`, `answers.py`, prompt Refiner/Reviewer), `design/` (`trace.py`, `self_check.py`, prompt Designer/Reviewer), `plan/` (`task_graph.py`, `planner.py`, prompt Planner), `execution/` (`packets.py`, `qa_packets.py`, `ux_packets.py`, `merge_queue.py`, `agent_state.py`) |
 | `sdlc_harness/llm/` | `codex.py` (Codex worker), `g15.py` (luật lệnh của agent), `phase_worker.py` (ghim worker theo run), `step_review.py`, `types.py` |
 | `sdlc_harness/repo_context/` | Sự thật về repo: `plan_facts.py` (package, barrel, test có sẵn, schema), `providers.py`, `landscape.py`, `codegraph.py` |
 | `sdlc_harness/verification/` | Chạy các stage của profile (typecheck, unit, DB, build, e2e...) ngoài sandbox, bản sao app cho QA |

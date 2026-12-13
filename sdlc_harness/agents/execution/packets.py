@@ -1,4 +1,15 @@
-"""H-OC Phase 4 packets and scope review (plan sections 2.4, 2.5, 3.1, 3.3, G9 and G14)."""
+"""Soạn nhiệm vụ cho các vai viết code và reviewer, rồi đọc kết quả từng lượt.
+
+`base`, `agent-i` và `integration` nhận danh sách task, file được phép sửa và test
+từ Plan. Reviewer nhận phần thay đổi cần chấm hoặc finding `F-n` cần kiểm lại.
+
+    `turn_packet` → lượt viết code hoặc sửa lỗi → `parse_turn_end`
+    `write_scope` + file thực sự đổi → `classify_outside_files`
+        → nếu cần xét thêm: `reviewer_scope_packet` → `parse_scope_review`
+    `finding_tests_packet` → `parse_finding_tests` → test gắn với từng `F-n`
+
+Harness kiểm vai sở hữu task, phạm vi file, ID và cấu trúc câu trả lời. Sai hợp đồng
+thì báo lỗi. Reviewer xét lý do mở rộng phạm vi và thay đổi có giải quyết finding."""
 
 from __future__ import annotations
 

@@ -7,9 +7,9 @@ from pathlib import Path
 import re
 import sys
 
-from ..agents.developer import hoc_merge_queue as git
+from ..agents.execution import merge_queue as git
 from ..core.console import utf8_console
-from ..agents.developer.hoc_qa_packets import QA_DENIED_NAMES
+from ..agents.execution.qa_packets import QA_DENIED_NAMES
 from .acceptance_checks import (
     check_appended_decisions, parse_action_review, parse_baseline_review, parse_check_draft, parse_decision_review,
     parse_review, parse_test_review, parse_triage,

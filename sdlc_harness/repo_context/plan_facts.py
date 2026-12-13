@@ -1,6 +1,6 @@
 """H-OC Phase 3: the repository facts the Plan graph needs, read mechanically from the worktree and the profile.
 
-The Plan graph (`agents/developer/plan_graph_v1.py`) types every Design `Uses` edge from these facts, never from unit
+The Plan graph (`agents/plan/task_graph.py`) types every Design `Uses` edge from these facts, never from unit
 names: which package a file belongs to and which packages its code may import (workspace `package.json`), which files a
 verification stage runs as a whole-system check (stage commands followed through npm scripts, plus the e2e component),
 which files feed a code generator and who compiles against the output (the profile's generated-source preparation),

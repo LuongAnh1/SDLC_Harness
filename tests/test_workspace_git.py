@@ -27,7 +27,7 @@ from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore
 from sdlc_harness.sources.fixtures import load_use_case
-from sdlc_harness.agents.requirements.trace_v1 import use_case_segments
+from sdlc_harness.agents.requirement.trace import use_case_segments
 from sdlc_harness.workflows.hoc_requirement import HocRequirementWorkflow
 from sdlc_harness.workflows.hoc_design import HocDesignWorkflow
 from sdlc_harness.profiles import build_profile_snapshot, get_language_profile, get_project_profile

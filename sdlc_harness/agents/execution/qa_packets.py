@@ -1,11 +1,21 @@
-"""Typed H-OC QA turn contracts."""
+"""Soạn nhiệm vụ QA và kiểm kết quả theo từng kịch bản, tiêu chí nghiệm thu và bước chạy.
+
+Vai `qa` ghi spec và bằng chứng cho từng `SC-n`. Vai `reviewer-qa` đọc bằng chứng
+để chấm từng cặp kịch bản và `AC-n`. Luồng nghiệm thu dùng bảng verdict tương ứng.
+
+    `qa_packet` → `parse_qa_answer` kiểm spec, trạng thái và phạm vi kịch bản
+    `review_packet` → `parse_qa_review` đối chiếu cặp SC/AC và các bước
+    `acceptance_review_packet` → `parse_acceptance_review` đối chiếu bằng chứng nghiệm thu
+
+Thiếu dòng, trùng ID hoặc trích bước không có trong bằng chứng đều bị từ chối.
+Reviewer dựa vào Requirement để phân biệt lỗi sản phẩm với sai khác so với Design."""
 
 from __future__ import annotations
 
 import json
 import re
 
-from .hoc_packets import _unique_rows, parse_turn_end
+from .packets import _unique_rows, parse_turn_end
 
 LAYERS = ("web", "api", "data")
 JOURNEY = re.compile(r"tests/qa/sc-([1-9][0-9]*)\.qa\.ts")

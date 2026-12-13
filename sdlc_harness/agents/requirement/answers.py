@@ -1,4 +1,8 @@
-"""Resolve a submitted requirement question option."""
+"""Đổi lựa chọn của owner thành nội dung trả lời câu hỏi Requirement.
+
+`resolve_clarification_answer` nhận cả mã như `A)` lẫn câu trả lời tự viết. Nếu mã
+khớp, hàm lấy nội dung `answer` hoặc `label` của phương án. Nếu không tìm được
+nội dung tương ứng, Refiner nhận nguyên câu trả lời đã bỏ khoảng trắng ở hai đầu."""
 
 def resolve_clarification_answer(question: dict[str, object], answer: str) -> str:
     """Đổi lựa chọn A/B/... thành nội dung đáp án trước khi đưa vào update loop."""

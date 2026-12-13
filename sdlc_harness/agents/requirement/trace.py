@@ -1,9 +1,14 @@
-"""Requirement trace V1: the light traceability model of H-OC Phase 1 and its mechanical checks.
+"""Kiểm dấu vết từ tiêu chí nghiệm thu của Requirement về câu gốc trong use case.
 
-Design reads the Markdown requirements; this model keeps only what traceability needs. Use-case clauses (`UC-n`,
-verbatim quotes) are the root of the graph, acceptance criteria (`AC-n`) cover clauses, implied obligations (`IMP-n`)
-serve clauses and cite repository files. The same checks run on the Markdown frame and on the converted JSON.
-"""
+Refiner ghi trích dẫn ở `UC-n`, liên kết `AC-n` qua `Covers` và nêu file làm căn cứ
+cho nghĩa vụ `IMP-n`. Workflow dùng cùng một phép kiểm cho hai cách biểu diễn.
+
+    Markdown → `parse_markdown_frame` ─┐
+    JSON     → `frame_from_trace`     ─┴→ `frame_issues` → danh sách lỗi
+                                            └→ `coverage_issues` so trích dẫn với nguồn
+
+Harness phát hiện trích dẫn sai, ID thiếu, câu chưa được phủ và file không tồn tại.
+Reviewer xét tiêu chí đã mô tả đúng hành vi hay chưa."""
 
 from __future__ import annotations
 

@@ -12,8 +12,8 @@ import re
 import shutil
 import zipfile
 
-from ..agents.designer.design_trace_v1 import groups, scenarios, units as design_units
-from ..agents.developer.hoc_qa_packets import JOURNEY
+from ..agents.design.trace import groups, scenarios, units as design_units
+from ..agents.execution.qa_packets import JOURNEY
 
 def evidence_text(view, root):
     """A readable listing of a reviewer's evidence view: one line per step with its API calls and attachments.

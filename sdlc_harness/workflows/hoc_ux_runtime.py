@@ -13,7 +13,7 @@ import time
 from urllib.request import urlopen
 from uuid import uuid4
 
-from ..agents.developer.hoc_qa_packets import QA_LOCAL
+from ..agents.execution.qa_packets import QA_LOCAL
 from ..core.errors import HarnessError
 from ..llm.codex import CodexMcp
 from ..verification.runner import _run_bounded

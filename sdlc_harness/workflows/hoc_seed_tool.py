@@ -7,7 +7,7 @@ import secrets
 from threading import Thread
 from uuid import uuid4
 
-from ..agents.developer import hoc_merge_queue as git
+from ..agents.execution import merge_queue as git
 from .hoc_qa_control import control_server
 from .hoc_qa_runtime import database_role
 

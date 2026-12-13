@@ -205,9 +205,10 @@ python -m sdlc_harness.cli <action> --run-id $R --runtime-root "$SDLC_RUNTIME_RO
   Luồng: `requirement_markdown_flow.py`, `design_markdown_flow.py`, `plan_graph_flow.py`, `hoc_execution_flow.py`
   (S0–S6), `hoc_qa*.py`, `hoc_ux*.py`, `hoc_e2e.py`, `hoc_seed_*`, `acceptance_*.py` (luồng nghiệm thu, SA),
   `hoc_resources.py` (RAM), `workspace_*.py`.
-- `agents/`: `requirements/` (`trace_v1.py`, `source_tools.py`, `answers.py`, prompt), `designer/` (`design_trace_v1.py`,
-  `design_self_check.py`, prompt), `developer/` (`plan_graph_v1.py`, `plan_planner_v1.py`, `hoc_packets.py`,
-  `hoc_qa_packets.py`, `hoc_ux_packets.py`, `hoc_merge_queue.py`, `hoc_agent_state.py`, prompt).
+- `agents/` (chia theo phase, bản đồ phase → vai → file ở `agents/__init__.py`): `requirement/` (`trace.py`,
+  `source_tools.py`, `answers.py`, prompt), `design/` (`trace.py`, `self_check.py`, prompt), `plan/` (`task_graph.py`,
+  `planner.py`, prompt), `execution/` (`packets.py`, `qa_packets.py`, `ux_packets.py`, `merge_queue.py`,
+  `agent_state.py`).
 - `llm/`: `codex.py` (Codex worker), `g15.py` (luật lệnh của agent), `phase_worker.py` (ghim worker theo run),
   `step_review.py`, `types.py`, `json_utils.py`.
 - `application/`: command, settings, dispatch dùng chung cho CLI/HTTP; `action_specs.py` là danh sách action.
