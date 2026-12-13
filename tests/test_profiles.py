@@ -348,7 +348,7 @@ class ProfileRegistryTests(unittest.TestCase):
         )
         self.assertEqual(retired_contract_pins({**current, "profile_snapshot": {"version": "profile_snapshot_v2"}}), [])
 
-    def test_profiled_paused_design_advertises_restart_for_persisted_runs(self) -> None:
+    def test_hoc_paused_design_keeps_continue_and_hides_legacy_restart(self) -> None:
         state = {
             "run_id": "run_paused",
             "requirement_opencode_flow": "markdown_first_v3",
@@ -362,8 +362,8 @@ class ProfileRegistryTests(unittest.TestCase):
         }
 
         self.assertEqual(
-            public_allowed_actions(state, ["continue_run", "get_status", "cancel_run"]),
-            ["continue_run", "restart_design", "get_status", "cancel_run"],
+            public_allowed_actions(state, ["continue_run", "restart_design", "get_status", "cancel_run"]),
+            ["continue_run", "get_status", "cancel_run"],
         )
 
 

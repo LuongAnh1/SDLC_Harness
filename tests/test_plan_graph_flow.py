@@ -1,4 +1,4 @@
-"""H-OC Phase 3 plan graph flow with a fake OpenCode worker, and its wiring into Phase 3 approval (no LLM, no git)."""
+"""H-OC Phase 3 plan graph flow with a fake phase worker, and its wiring into Phase 3 approval (no LLM, no git)."""
 
 from __future__ import annotations
 
@@ -15,13 +15,12 @@ from unittest.mock import patch
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.llm.types import LlmCompletion
-from sdlc_harness.llm.phase_worker import pin_phase_worker
+from sdlc_harness.llm.phase_worker import phase_worker, pin_phase_worker
 from sdlc_harness.llm.step_review import LlmStepReviewRequired
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.repo_context.plan_facts import RepoFacts
 from sdlc_harness.workflows import plan_graph_flow as flow
-from sdlc_harness.workflows.approval import CheckpointApprovalWorkflow
-from sdlc_harness.workflows.phase3 import PhaseThreeWorkflow
+from sdlc_harness.workflows.hoc_plan import HocPlanWorkflow
 from sdlc_harness.workspaces.manager import RunWorkspaceManager
 from tests.test_plan_planner_v1 import with_tests
 from tests.test_codex_worker import phase_runner, phase_worktree
@@ -37,15 +36,15 @@ MISSING_ONE = GOOD.replace("| U-25 -> U-26 | drop | U-25 promises 200 `{ tags: s
 
 
 class FakeWorker:
-    """Stands in for OpenCodeWorker: the first answer misses a candidate, the format fix completes it."""
+    """Stands in for the phase worker: the first answer misses a candidate, the format fix completes it."""
 
     root: Path
     answers: list[str] = []
     calls: list[tuple[str, str]] = []
     outside: list[str] = []
 
-    def __init__(self, settings, *, run_id: str, model: str):
-        self.model = model
+    def __init__(self, settings, *, run_id: str, pin=None, reviewer=False):
+        self.model = "reviewer" if reviewer else "writer"
 
     def stage(self, label: str, suffix: str, text: str) -> str:
         ref = f"docs/sdlc-local/{label}-{sha256(text.encode()).hexdigest()[:16]}{suffix}"
@@ -91,7 +90,7 @@ class FlowCase(unittest.TestCase):
         self.store = RuntimeStore(repo_root=base, runtime_root=base / "runtime")
         self.store.run_dir(RUN_ID).mkdir(parents=True)
         self.patches = [
-            patch.object(flow, "OpenCodeWorker", FakeWorker),
+            patch.object(flow, "phase_worker", FakeWorker),
             patch.object(flow, "repo_facts_for_profile", return_value=FACTS),
         ]
         for item in self.patches:
@@ -106,7 +105,7 @@ class FlowCase(unittest.TestCase):
 class PlanFlowTests(FlowCase):
     def run_flow(self, review: dict[str, object]):
         return flow.run_plan_graph(
-            settings=None, store=self.store, run_id=RUN_ID, model="deepseek/deepseek-flash#high", design_trace=TRACE,
+            settings=None, store=self.store, run_id=RUN_ID, design_trace=TRACE,
             design_markdown="# Design\n", requirement_trace=REQUIREMENT, project_profile_id="typescript_fullstack_v1",
             k=3, step_review=review,
         )
@@ -155,7 +154,7 @@ class PlanFlowTests(FlowCase):
         trace = {"units": [*TRACE["units"], {"id": "U-36", "files": ["package.json"], "uses": []}]}
         with self.assertRaises(HarnessError) as error:
             flow.run_plan_graph(
-                settings=None, store=self.store, run_id=RUN_ID, model="m/x", design_trace=trace,
+                settings=None, store=self.store, run_id=RUN_ID, design_trace=trace,
                 design_markdown="# Design\n", requirement_trace=REQUIREMENT,
                 project_profile_id="typescript_fullstack_v1", k=3, step_review={"enabled": False},
             )
@@ -167,7 +166,7 @@ class PlanWiringTests(FlowCase):
     def setUp(self) -> None:
         super().setUp()
         self.settings = load_settings(root=self.base, runtime_root=self.base / "runtime",
-                                      overrides={"SDLC_LLM_MODE": "fake", "SDLC_HOC_PARALLEL_AGENTS": "3"})
+                                      overrides={"SDLC_HOC_PARALLEL_AGENTS": "3"})
         artifacts = self.store.run_dir(RUN_ID) / "artifacts"
         artifacts.mkdir(parents=True, exist_ok=True)
         (artifacts / "design_trace_v1_r1.json").write_text(json.dumps(TRACE), encoding="utf-8")
@@ -179,7 +178,7 @@ class PlanWiringTests(FlowCase):
                 "status": "waiting_design_approval",
                 "current_phase": "design_review",
                 "design_opencode_flow": "design_markdown_v1",
-                "design_opencode_model": "deepseek/deepseek-flash#high",
+                "phase_worker_config": pin_phase_worker(self.settings),
                 "profile_snapshot": {"project_profile_id": "typescript_fullstack_v1"},
                 "approved_artifacts": {"requirement_trace": f"runtime/runs/{RUN_ID}/artifacts/requirement_trace_v1_r1.json"},
                 "latest_artifacts": {
@@ -197,7 +196,7 @@ class PlanWiringTests(FlowCase):
         super().tearDown()
 
     def test_design_approval_starts_the_plan_and_opens_a_plan_checkpoint(self) -> None:
-        response = CheckpointApprovalWorkflow(self.settings).approve_checkpoint(run_id=RUN_ID)
+        response = HocPlanWorkflow(self.settings).approve_design_checkpoint(run_id=RUN_ID)
         self.assertEqual(response["status"], "waiting_implementation_plan_review")
         state = self.store.read_state(RUN_ID)
         self.assertEqual(state["plan_opencode_flow"], "plan_graph_v1")
@@ -220,11 +219,11 @@ class PlanWiringTests(FlowCase):
 
     def _approve_planner_steps(self) -> None:
         review = {"enabled": True, "review_input": False, "review_output": True}
-        response = PhaseThreeWorkflow(self.settings, plan_step_review=review).approve_design_checkpoint(run_id=RUN_ID)
+        response = HocPlanWorkflow(self.settings, plan_step_review=review).approve_design_checkpoint(run_id=RUN_ID)
         self.assertEqual(response["status"], "implementation_plan_step_review_required")
         for _ in range(4):
             call_id = self.store.read_state(RUN_ID)["pending_step_review"]["call_id"]
-            response = PhaseThreeWorkflow(
+            response = HocPlanWorkflow(
                 self.settings, plan_step_review={"call_id": call_id, "decision": "approve"}
             ).continue_implementation_plan_step_review(run_id=RUN_ID)
             if response["status"] != "implementation_plan_step_review_required":
@@ -238,7 +237,7 @@ class PlanWiringTests(FlowCase):
         state = self.store.read_state(RUN_ID)
         state["phase_worker_config"] = pin_phase_worker(pinned)
         self.store.write_state(state)
-        fake = FakeWorker(self.settings, run_id=RUN_ID, model="fixture")
+        fake = FakeWorker(self.settings, run_id=RUN_ID)
 
         def script(root, task, role, model):
             self.assertEqual(root, FakeWorker.root.resolve())
@@ -246,7 +245,7 @@ class PlanWiringTests(FlowCase):
             completion, _ = fake.turn(task=task, timeout=1, role=role, output_ref=output)
             return completion.content, [output]
 
-        with phase_worktree(FakeWorker.root), phase_runner(script) as calls:
+        with patch.object(flow, "phase_worker", phase_worker), phase_worktree(FakeWorker.root), phase_runner(script) as calls:
             self._approve_planner_steps()
         self.assertEqual(calls, [("planner", "pinned-planner", "high", 0), ("planner", "pinned-planner", "high", 1)])
         self.assertEqual(self.store.read_state(RUN_ID)["phase_worker_config"], state["phase_worker_config"])
@@ -274,8 +273,8 @@ class PlanWiringTests(FlowCase):
             self.assertIn("OK", passed.stdout)
             return output, [output]
 
-        with phase_worktree(FakeWorker.root), phase_runner(script) as calls:
-            response = CheckpointApprovalWorkflow(self.settings).approve_checkpoint(run_id=RUN_ID)
+        with patch.object(flow, "phase_worker", phase_worker), phase_worktree(FakeWorker.root), phase_runner(script) as calls:
+            response = HocPlanWorkflow(self.settings).approve_design_checkpoint(run_id=RUN_ID)
         self.assertEqual(response["status"], "waiting_implementation_plan_review")
         self.assertEqual(len(calls), 1)
         record = json.loads(self.store.artifact_path(RUN_ID, flow.FLOW_RECORD).read_bytes())
@@ -283,19 +282,22 @@ class PlanWiringTests(FlowCase):
 
     def test_a_transport_failure_stays_resumable(self) -> None:
         with patch.object(FakeWorker, "turn", side_effect=HarnessError("llm_transport_failed", "down")):
-            response = CheckpointApprovalWorkflow(self.settings).approve_checkpoint(run_id=RUN_ID)
+            response = HocPlanWorkflow(self.settings).approve_design_checkpoint(run_id=RUN_ID)
         self.assertEqual(response["status"], "implementation_planning")
         self.assertIn("continue_run", response["allowed_next_actions"])
-        response = PhaseThreeWorkflow(self.settings).continue_implementation_plan_step_review(run_id=RUN_ID)
+        response = HocPlanWorkflow(self.settings).continue_implementation_plan_step_review(run_id=RUN_ID)
         self.assertEqual(response["status"], "waiting_implementation_plan_review")
 
     def test_restart_plan_moves_the_old_plan_to_audit_and_plans_again(self) -> None:
-        CheckpointApprovalWorkflow(self.settings).approve_checkpoint(run_id=RUN_ID)
+        HocPlanWorkflow(self.settings).approve_design_checkpoint(run_id=RUN_ID)
         with self.assertRaises(HarnessError) as error:
-            PhaseThreeWorkflow(self.settings).restart_plan(run_id=RUN_ID, reason="  ")
+            HocPlanWorkflow(self.settings).restart_plan(run_id=RUN_ID, reason="  ")
         self.assertEqual(error.exception.error_code, "plan_restart_reason_required")
+        sessions = ("codex_phase_planner_session_v1.json", "opencode_planner_session_v1.json")
+        for name in sessions:
+            self.store.write_json_artifact(RUN_ID, name, {"thread_id": "old-thread"})
         FakeWorker.answers = [GOOD]
-        response = PhaseThreeWorkflow(self.settings).restart_plan(run_id=RUN_ID, reason="add the test part")
+        response = HocPlanWorkflow(self.settings).restart_plan(run_id=RUN_ID, reason="add the test part")
         self.assertEqual(response["status"], "waiting_implementation_plan_review")
         self.assertEqual([kind for kind, _ in FakeWorker.calls], ["first", "fix", "first"])  # a new Planner turn
         state = self.store.read_state(RUN_ID)
@@ -303,14 +305,17 @@ class PlanWiringTests(FlowCase):
         self.assertEqual((recovery["code"], recovery["from_status"], recovery["reason"]),
                          ("restart_plan", "waiting_implementation_plan_review", "add the test part"))
         audit = self.base / recovery["audit_dir"]
+        for name in sessions:
+            self.assertFalse(self.store.artifact_path(RUN_ID, name).exists())
+            self.assertEqual(json.loads((audit / name).read_bytes()), {"thread_id": "old-thread"})
         for name in ("plan_graph_v1.json", "plan_planner_a1.md", "plan_planner_a2.md", "plan_execution", "state.json"):
             self.assertTrue((audit / name).exists(), name)
         new_plan = json.loads((self.base / state["latest_artifacts"]["plan_graph"]).read_text(encoding="utf-8"))
         self.assertEqual(new_plan["planner"]["attempts"], 1)
 
-    def test_restart_plan_only_for_an_opencode_plan(self) -> None:
+    def test_restart_plan_only_for_a_markdown_plan(self) -> None:
         with self.assertRaises(HarnessError) as error:
-            PhaseThreeWorkflow(self.settings).restart_plan(run_id=RUN_ID, reason="too early")
+            HocPlanWorkflow(self.settings).restart_plan(run_id=RUN_ID, reason="too early")
         self.assertEqual(error.exception.error_code, "plan_restart_not_allowed")  # still at the Design checkpoint
 
 

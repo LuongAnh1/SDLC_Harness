@@ -17,7 +17,6 @@ from urllib.request import Request, urlopen
 from sdlc_harness.application import ApplicationReadService
 from sdlc_harness.application.action_specs import ACTION_SPECS
 from sdlc_harness.application.read_service import MAX_ARTIFACT_BYTES
-from sdlc_harness.agents.requirements.clarification_policy_v1 import SHADOW_POLICY_VERSION
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore
 from sdlc_harness.interfaces.http import ApiServerConfig, create_server
@@ -36,7 +35,6 @@ class ReadApiFixture(unittest.TestCase):
             os.environ,
             {
                 "SDLC_API_TOKEN": self.api_token,
-                "SDLC_LLM_API_KEY": "slice-2-llm-secret",
                 "ATLASSIAN_API_TOKEN": "slice-2-atlassian-secret",
             },
         )
@@ -78,7 +76,7 @@ class ReadApiFixture(unittest.TestCase):
             "workspace": {"worktree_path": str(self.root / "private-worktree")},
             "summary_for_user": (
                 f"See https://example.test/result at {self.root}; "
-                "credential=slice-2-llm-secret"
+                "credential=slice-2-atlassian-secret"
             ),
             "llm": {"mode": "fake", "model": "test"},
             "developer_execution": {},
@@ -204,7 +202,7 @@ class ApplicationReadServiceTests(ReadApiFixture):
         self.assertIn("https://example.test/result", encoded)
         self.assertNotIn(str(self.root), encoded)
         self.assertNotIn(self.api_token, encoded)
-        self.assertNotIn("slice-2-llm-secret", encoded)
+        self.assertNotIn("slice-2-atlassian-secret", encoded)
         self.assertEqual(result["workspace"]["worktree_path"], "<local-path>")
 
     def test_get_run_exposes_deferred_requirement_handoff_metadata(self) -> None:
@@ -213,7 +211,7 @@ class ApplicationReadServiceTests(ReadApiFixture):
             {
                 "current_phase": "requirement_review",
                 "status": "waiting_requirement_approval",
-                "requirement_clarification_policy_version": SHADOW_POLICY_VERSION,
+                "requirement_clarification_policy_version": "clarification_disposition_v1",
                 "pending_checkpoint": {
                     "id": "cp-requirement",
                     "type": "requirement_approval",
@@ -222,7 +220,7 @@ class ApplicationReadServiceTests(ReadApiFixture):
                 },
                 "quality_reports": {
                     "requirement_clarification_disposition": {
-                        "policy_version": SHADOW_POLICY_VERSION,
+                        "policy_version": "clarification_disposition_v1",
                         "deferred_to_design_count": 1,
                         "deferred_to_design_question_ids": ["Q-1"],
                     }
@@ -233,12 +231,12 @@ class ApplicationReadServiceTests(ReadApiFixture):
 
         result = self.read_service.get_run(run_id=self.run_id)
 
-        self.assertEqual(result["requirement_clarification_policy_version"], SHADOW_POLICY_VERSION)
+        self.assertEqual(result["requirement_clarification_policy_version"], "clarification_disposition_v1")
         self.assertEqual(result["pending_checkpoint"]["deferred_to_design_count"], 1)
         self.assertEqual(result["pending_checkpoint"]["deferred_to_design_question_ids"], ["Q-1"])
         self.assertEqual(
             result["quality_reports"]["requirement_clarification_disposition"]["policy_version"],
-            SHADOW_POLICY_VERSION,
+            "clarification_disposition_v1",
         )
 
     def test_run_reads_expose_minimal_profile_metadata_without_target_identity(self) -> None:
@@ -556,7 +554,7 @@ class HttpReadApiTests(ReadApiFixture):
         self.assertEqual(status, 200)
         self.assertEqual(schema["version"], "dashboard_schema_v1")
         self.assertEqual(set(schema["actions"]), set(ACTION_SPECS))
-        self.assertEqual(len(schema["workflow"]["nodes"]), 12)
+        self.assertEqual([node["id"] for node in schema["workflow"]["nodes"]], ["requirement", "design", "plan", "execution"])
 
     def test_browser_evidence_route_returns_png_bytes_and_requires_auth(self) -> None:
         content, _ = self.install_browser_evidence()

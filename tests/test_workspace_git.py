@@ -8,7 +8,6 @@ còn nguyên trạng thái mới tạo/nhận nuôi. Cleanup dùng PR giả và 
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from dataclasses import replace as dataclass_replace
 import hashlib
 import json
@@ -28,9 +27,8 @@ from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore
 from sdlc_harness.sources.fixtures import load_use_case
-from sdlc_harness.workflows.phase1 import PhaseOneWorkflow
 from sdlc_harness.agents.requirements.trace_v1 import use_case_segments
-from sdlc_harness.workflows.approval import CheckpointApprovalWorkflow
+from sdlc_harness.workflows.hoc_requirement import HocRequirementWorkflow
 from sdlc_harness.workflows.hoc_design import HocDesignWorkflow
 from sdlc_harness.profiles import build_profile_snapshot, get_language_profile, get_project_profile
 from sdlc_harness.repo_context import CodeGraphContextProvider
@@ -265,36 +263,33 @@ class WorkspaceGitTests(unittest.TestCase):
             }
         )
 
-    def test_phase1_opencode_markdown_requirements_reach_a_trace_checkpoint(self) -> None:
-        self._exercise_phase1_markdown("opencode")
-
     def test_phase1_pinned_codex_requirements_reach_a_trace_checkpoint(self) -> None:
-        self._exercise_phase1_markdown("codex")
+        self._exercise_phase1_markdown()
 
     def test_phase1_checked_final_revisions_reach_both_owner_checkpoints(self) -> None:
-        self._exercise_phase1_markdown("codex", check_final_revision=True)
+        self._exercise_phase1_markdown(check_final_revision=True)
 
-    def _exercise_phase1_markdown(self, backend: str, *, check_final_revision: bool = False) -> None:
-        settings = dataclass_replace(self.settings, llm_mode="deepseek" if backend == "opencode" else "fake",
-                                     phase_worker=backend, phase_codex_model="pinned-refiner",
+    def _exercise_phase1_markdown(self, *, check_final_revision: bool = False) -> None:
+        settings = dataclass_replace(self.settings,
+                                     phase_codex_model="pinned-refiner",
                                      phase_codex_reviewer_model="pinned-reviewer")
-        workflow = PhaseOneWorkflow(settings)
+        workflow = HocRequirementWorkflow(settings)
         source = load_use_case(dataset="eTour", use_case="UC1", repo_root=Path(__file__).resolve().parents[1])
         with (
-            patch("sdlc_harness.workflows.phase1.load_use_case", return_value=source),
+            patch("sdlc_harness.workflows.run_intake.load_use_case", return_value=source),
             patch.object(RunWorkspaceManager, "create_for_run", side_effect=HarnessError("workspace_fetch_failed", "offline")),
-            patch("sdlc_harness.llm.opencode._find_opencode") as find_opencode,
+            patch("sdlc_harness.llm.codex.CodexWorker.turn") as codex_turn,
         ):
             paused = workflow.start_or_get_run(dataset="eTour", use_case="UC1", requested_by="test")
         self.assertEqual(paused["status"], "requirement_paused")
-        find_opencode.assert_not_called()
+        codex_turn.assert_not_called()
         run_id = paused["run_id"]
         state = self.store.read_state(run_id)
         self.assertEqual(state["requirement_opencode_flow"], "markdown_first_v3")
-        self.assertEqual(state["requirement_opencode_reviewer_model"], settings.phase1_opencode_reviewer_model)
+        self.assertNotIn("requirement_opencode_reviewer_model", state)
         pin = state["phase_worker_config"]
-        self.assertEqual(pin["worker"], backend)
-        continued = dataclass_replace(settings, phase_worker="opencode" if backend == "codex" else "codex",
+        self.assertEqual(pin["worker"], "codex")
+        continued = dataclass_replace(settings,
                                       phase_codex_model="live-refiner", phase_codex_reviewer_model="live-reviewer")
         worktree = self.manager.expected_worktree_path(run_id)
         draft_ref = "docs/sdlc-local/requirements-draft.md"
@@ -348,9 +343,7 @@ class WorkspaceGitTests(unittest.TestCase):
                  "decided_by": []},
             ],
         }
-        run = subprocess.run
         calls: list[dict[str, object]] = []
-        sessions = {"refiner": "ses_testrefiner", "reviewer": "ses_testreviewer"}
 
         def respond(prompt, output, model_arg):
             self.assertIn(output, prompt)
@@ -359,7 +352,7 @@ class WorkspaceGitTests(unittest.TestCase):
             def self_check(expected, code):
                 command = re.search(r"`python -B (docs/sdlc-local/[^`]+\.py)`", prompt)
                 self.assertIsNotNone(command, prompt)
-                result = run([sys.executable, "-B", command[1]], cwd=worktree, capture_output=True, encoding="utf-8")
+                result = subprocess.run([sys.executable, "-B", command[1]], cwd=worktree, capture_output=True, encoding="utf-8")
                 self.assertEqual(result.returncode, code, result.stdout + result.stderr)
                 self.assertIn(expected, result.stdout)
 
@@ -369,9 +362,8 @@ class WorkspaceGitTests(unittest.TestCase):
                 self.assertIn(source.text.strip(), prompt)
                 self.assertFalse(draft_file.exists())
                 draft_file.write_text(unframed, encoding="utf-8")
-                if backend == "codex":
-                    self_check("AC-1: add a 'Covers:' line", 1)
-                    draft_file.write_text(framed, encoding="utf-8")
+                self_check("AC-1: add a 'Covers:' line", 1)
+                draft_file.write_text(framed, encoding="utf-8")
             elif "checked the frame of your requirements" in prompt:
                 kind, role = "frame", "refiner"
                 self.assertIn("AC-1: add a 'Covers:' line", prompt)
@@ -400,9 +392,8 @@ class WorkspaceGitTests(unittest.TestCase):
                 second = any(call["kind"] == "answered_revise" for call in calls)
                 baseline = agent_decided if second else answered
                 self.assertEqual(draft_file.read_text(encoding="utf-8"), baseline)
-                if backend == "codex":
-                    draft_file.write_text(baseline.replace("- Answer: HTTP 404", "- Answer: HTTP 409"), encoding="utf-8")
-                    self_check("Q-1: its 'Answer:' line changed after the answers", 1)
+                draft_file.write_text(baseline.replace("- Answer: HTTP 404", "- Answer: HTTP 409"), encoding="utf-8")
+                self_check("Q-1: its 'Answer:' line changed after the answers", 1)
                 text = agent_decided.replace("- 1: clarified AC-1.", "- 1: clarified refusal details.") if second else agent_decided
                 draft_file.write_text(text, encoding="utf-8")
             elif "You are the independent Requirement Reviewer" in prompt:
@@ -435,9 +426,8 @@ class WorkspaceGitTests(unittest.TestCase):
                 draft_file.write_text(final_draft if second else revised, encoding="utf-8")
             elif "Write the open questions file" in prompt:
                 kind, role = "questions", "refiner"
-                if backend == "codex":
-                    (worktree / output).write_text('{"questions": []}', encoding="utf-8")
-                    self_check("Q-1", 1)
+                (worktree / output).write_text('{"questions": []}', encoding="utf-8")
+                self_check("Q-1", 1)
                 (worktree / output).write_text(json.dumps({"questions": [question]}), encoding="utf-8")
             elif "# Apply the answers" in prompt:
                 kind, role = "answers", "refiner"
@@ -448,48 +438,18 @@ class WorkspaceGitTests(unittest.TestCase):
                 kind, role = "convert", "refiner"
                 self.assertIn("docs/sdlc-local/source-", prompt)
                 (worktree / output).write_text("{not json", encoding="utf-8")
-                if backend == "codex":
-                    self_check("The file is not valid JSON (", 1)
-                    (worktree / output).write_text(json.dumps(trace), encoding="utf-8")
+                self_check("The file is not valid JSON (", 1)
+                (worktree / output).write_text(json.dumps(trace), encoding="utf-8")
             else:
                 kind, role = "fix", "refiner"
                 self.assertIn("failed these Harness checks", prompt)
                 self.assertIn("not valid JSON", prompt)
                 (worktree / output).write_text(json.dumps(trace), encoding="utf-8")
-            if backend == "codex":
-                expected = pin["reviewer_model" if role == "reviewer" else "model"]
-                if role == "refiner":
-                    self_check("OK", 0)
-            else:
-                expected = settings.phase1_opencode_reviewer_model if role == "reviewer" else settings.phase1_opencode_model
+            expected = pin["reviewer_model" if role == "reviewer" else "model"]
+            if role == "refiner":
+                self_check("OK", 0)
             self.assertEqual(model_arg, expected)
             return kind, role, answer
-
-        def invoke(args, **kwargs):
-            if args[0] != "fake-opencode":
-                self.assertEqual(args[0], "git")
-                return run(args, **kwargs)
-            self.assertEqual(Path(kwargs["cwd"]), worktree)
-            config = json.loads(kwargs["env"]["OPENCODE_CONFIG_CONTENT"])
-            permissions = config["agents"]["sdlc-requirement"]["permissions"]
-            editable = [rule["resource"] for rule in permissions if rule["action"] == "edit"]
-            self.assertEqual(len(editable), 1)
-            self.assertIs(config["mcp"]["servers"]["codegraph"]["codemode"], False)
-            self.assertIn({"action": "codegraph*", "resource": "*", "effect": "allow"}, permissions)
-            session = args[args.index("--session") + 1] if "--session" in args else None
-            kind, role, answer = respond(kwargs["input"], editable[0], args[args.index("--model") + 1])
-            previous = [call for call in calls if call["role"] == role]
-            self.assertEqual(session, sessions[role] if previous else None)
-            calls.append({"kind": kind, "role": role})
-            events = [
-                {"type": "step_start", "sessionID": sessions[role]},
-                {"type": "text", "part": {"text": "Working."}},
-                {"type": "step_finish", "part": {"reason": "tool-calls"}},
-                {"type": "step_start", "sessionID": sessions[role]},
-                {"type": "text", "part": {"text": answer}},
-                {"type": "step_finish", "part": {"reason": "stop"}},
-            ]
-            return subprocess.CompletedProcess(args, 0, "\n".join(map(json.dumps, events)), "")
 
         def invoke_codex(root, prompt, role, model):
             self.assertEqual(root, worktree.resolve())
@@ -513,7 +473,7 @@ class WorkspaceGitTests(unittest.TestCase):
                 reject = pending["call_id"].startswith("requirement-markdown-revise") and pauses[-2:-1] != pauses[-1:]
                 reject = reject and not any(call.startswith("requirement-markdown-revise") for call in pauses[:-1])
                 decision = {"decision": "reject", "note": "Keep the IDs."} if reject else {"decision": "approve"}
-                response = PhaseOneWorkflow(
+                response = HocRequirementWorkflow(
                     continued, requirement_step_review={**review_mode, "call_id": pending["call_id"], **decision},
                 ).continue_requirement_run(run_id=run_id)
             return response
@@ -523,24 +483,24 @@ class WorkspaceGitTests(unittest.TestCase):
             return {}
 
         with (
-            patch("sdlc_harness.llm.opencode._find_opencode", return_value="fake-opencode"),
-            patch("sdlc_harness.llm.opencode.subprocess.run", side_effect=invoke) if backend == "opencode" else nullcontext(),
-            phase_runner(invoke_codex) if backend == "codex" else nullcontext(),
+            phase_runner(invoke_codex),
             patch.object(CodeGraphContextProvider, "prepare_index", autospec=True, side_effect=prepare_index) as index,
         ):
             waiting = approve_all(
-                PhaseOneWorkflow(continued, requirement_step_review=review_mode).continue_requirement_run(run_id=run_id)
+                HocRequirementWorkflow(continued, requirement_step_review=review_mode).continue_requirement_run(run_id=run_id)
             )
             self.assertEqual(waiting["status"], "waiting_requirement_clarification")
             self.assertEqual([item["id"] for item in waiting["pending_checkpoint"]["questions"]], ["Q-1"])
             if check_final_revision:
                 self.assertEqual(set(waiting["pending_checkpoint"]["review_limit_reached"]), {"draft"})
-            with self.assertRaises(HarnessError):
-                PhaseOneWorkflow(continued).answer_clarification(
-                    run_id=run_id, question_id="Q-1", answer="a", answered_by="owner",
-                )
+            with self.assertRaises(HarnessError) as retired:
+                ApplicationService(root=settings.repo_root).execute(ApplicationCommand(
+                    "answer-clarification", {"run_id": run_id, "question_id": "Q-1", "answer": "a",
+                                             "answered_by": "owner"}, runtime_root=settings.runtime_root,
+                ))
+            self.assertEqual(retired.exception.error_code, "unknown_command")
             response = approve_all(
-                PhaseOneWorkflow(continued, requirement_step_review=review_mode).answer_markdown_questions(
+                HocRequirementWorkflow(continued, requirement_step_review=review_mode).answer_markdown_questions(
                     run_id=run_id, answers={}, answered_by="owner",
                 )
             )
@@ -559,7 +519,7 @@ class WorkspaceGitTests(unittest.TestCase):
             self.assertEqual(sum(call["kind"] == "answered_review" for call in calls), 2)
             self.assertIn("kiểm tra bằng máy", response["summary_for_user"])
             return
-        first_review_round = 1 if backend == "codex" else 2
+        first_review_round = 1
         revision_round = first_review_round + 1
         expected_pauses = [
             "requirement-markdown-draft",
@@ -579,19 +539,12 @@ class WorkspaceGitTests(unittest.TestCase):
             "answered_review", "answered_revise", "answered_review", "convert",
         ]
         expected_rounds = ["draft", "revise"]
-        if backend == "opencode":
-            expected_pauses.insert(1, "requirement-markdown-frame-r2")
-            expected_pauses.append("requirement-json-conversion-a2")
-            expected_calls.insert(1, "frame")
-            expected_calls.append("fix")
-            expected_rounds.insert(1, "frame_fix")
         self.assertEqual([call_id.rsplit("-", 2)[0] for call_id in pauses], expected_pauses)
         self.assertEqual([call["kind"] for call in calls], expected_calls)
-        if backend == "codex":
-            events = EventStore(runtime_root=self.store.runtime_root).read(run_id=run_id)["events"]
-            turns = [row for row in events if row["type"] == "codex_call_completed"]
-            self.assertEqual(len(turns), len(expected_calls))
-            self.assertEqual({row["phase"] for row in turns}, {"requirement_drafting"})
+        events = EventStore(runtime_root=self.store.runtime_root).read(run_id=run_id)["events"]
+        turns = [row for row in events if row["type"] == "codex_call_completed"]
+        self.assertEqual(len(turns), len(expected_calls))
+        self.assertEqual({row["phase"] for row in turns}, {"requirement_drafting"})
         checkpoint = response["pending_checkpoint"]
         self.assertEqual(checkpoint["artifact_ref"], "requirement_trace_v1_r1")
         self.assertEqual(checkpoint["counts"]["decisions"], 2)
@@ -608,14 +561,14 @@ class WorkspaceGitTests(unittest.TestCase):
         self.assertEqual(stored["markdown_artifact"], artifacts["requirement_markdown_draft"])
         # Approving the Markdown requirement freezes it and starts the Markdown design (its flow is tested on its own).
         with patch.object(HocDesignWorkflow, "_run_hoc_design", return_value={"status": "design_investigating"}) as design:
-            CheckpointApprovalWorkflow(continued).approve_checkpoint(run_id=run_id)
+            HocDesignWorkflow(continued).approve_checkpoint(run_id=run_id)
         design.assert_called_once_with(run_id=run_id)
         started = self.store.read_state(run_id)
         self.assertEqual(started["phase_worker_config"], pin)
         self.assertEqual(started["design_opencode_flow"], "design_markdown_v1")
         self.assertEqual(started["approved_artifacts"]["requirement_trace"], artifacts["requirement_trace"])
         self.assertEqual(started["approved_artifacts"]["requirement_markdown"], artifacts["requirement_markdown_draft"])
-        self.assertEqual(started["design_opencode_reviewer_model"], settings.phase1_opencode_reviewer_model)
+        self.assertNotIn("design_opencode_reviewer_model", started)
         status = [line for line in _git(worktree, "status", "--porcelain").splitlines() if ".codegraph" not in line]
         self.assertEqual(status, [])
 

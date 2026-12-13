@@ -12,11 +12,9 @@ import unittest
 from unittest.mock import patch
 
 from sdlc_harness.events import EventStore, bind_current_run, emit_current, event_scope
-from sdlc_harness.llm.client import LlmClient
 from sdlc_harness.operations import OperationManager, OperationStore
 from sdlc_harness.storage import RUNTIME_README, RuntimeStore
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.verification import VerificationResult, VerificationRunner
 
 
 class EventFixture(unittest.TestCase):
@@ -260,41 +258,6 @@ class RuntimeEventIntegrationTests(unittest.TestCase):
             bind_current_run(run_id)
         events = EventStore(runtime_root=self.runtime_root).read(run_id=run_id)["events"]
         self.assertEqual(events[0]["operation_id"], "op_20261018_buffer")
-
-    def test_fake_llm_and_verification_events_exclude_inputs_and_outputs(self) -> None:
-        run_id = "run_20261018_boundaries"
-        (self.runtime_root / "runs" / run_id).mkdir(parents=True)
-        (self.runtime_root / "runs" / run_id / "state.json").write_text(
-            json.dumps({"run_id": run_id}) + "\n",
-            encoding="utf-8",
-        )
-        settings = SimpleNamespace(llm_mode="fake", llm_model="fixture-model")
-        with event_scope(runtime_root=self.runtime_root, command="test", run_id=run_id):
-            LlmClient(settings).complete(system="private system", prompt="private prompt")  # type: ignore[arg-type]
-            runner = VerificationRunner(timeout_seconds=5)
-            with patch.object(
-                runner,
-                "_run_internal",
-                return_value=VerificationResult(
-                    status="passed",
-                    command="npm run test:unit",
-                    cwd=str(self.root),
-                    exit_code=0,
-                    duration_seconds=0.01,
-                    stdout="verification-ok",
-                    stderr="",
-                    reason="Profiled verification passed.",
-                ),
-            ):
-                runner.run(target_path=self.root, work_packet={"schema_version": "profiled"})
-        encoded = (self.runtime_root / "runs" / run_id / "events.jsonl").read_text(encoding="utf-8")
-        self.assertIn("llm_call_started", encoded)
-        self.assertIn("llm_call_completed", encoded)
-        self.assertIn("verification_completed", encoded)
-        self.assertNotIn("private system", encoded)
-        self.assertNotIn("private prompt", encoded)
-        self.assertNotIn("verification-ok", encoded)
-
 
 class _StateWritingService:
     def __init__(self, *, root: Path, runtime_root: Path, run_id: str):

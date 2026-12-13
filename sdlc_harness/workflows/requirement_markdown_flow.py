@@ -31,11 +31,10 @@ from ..agents.requirements.trace_v1 import (
     frame_issues,
     parse_markdown_frame,
 )
-from ..core.config import Settings, phase1_llm_call_options
+from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..events import event_scope, update_current_state
 from ..llm.types import LlmCompletion
-from ..llm.opencode import OpenCodeWorker
 from ..llm.phase_worker import phase_worker
 from ..llm.step_review import ReviewableLlmClient
 from ..sources.fixtures import UseCaseSource
@@ -427,7 +426,7 @@ def review_prompt(
 
 
 def review_task(prompt: str, output_ref: str) -> str:
-    """The text sent to OpenCode for a review round: the prompt plus its file-delivery contract."""
+    """The text sent to Codex for a review round: the prompt plus its file-delivery contract."""
 
     return (
         f"{prompt}\n\nIf nothing needs fixing, reply with exactly OK. Otherwise write the findings to "
@@ -440,8 +439,6 @@ def run_markdown_requirement(
     settings: Settings,
     store: RuntimeStore,
     run_id: str,
-    model: str,
-    reviewer_model: str,
     source: UseCaseSource,
     catalog: RequirementSourceCatalog,
     step_review: dict[str, object],
@@ -450,7 +447,7 @@ def run_markdown_requirement(
     with event_scope(runtime_root=store.runtime_root, command="requirement-markdown", run_id=run_id):
         update_current_state(phase="requirement_drafting", status="requirement_drafting")
         return _MarkdownFlow(
-            settings=settings, store=store, run_id=run_id, model=model, reviewer_model=reviewer_model, source=source,
+            settings=settings, store=store, run_id=run_id, source=source,
             catalog=catalog, step_review=step_review, phase_worker_config=phase_worker_config,
         ).run()
 
@@ -462,24 +459,21 @@ class _MarkdownFlow:
         settings: Settings,
         store: RuntimeStore,
         run_id: str,
-        model: str,
-        reviewer_model: str,
         source: UseCaseSource,
         catalog: RequirementSourceCatalog,
         step_review: dict[str, object],
         phase_worker_config: dict[str, str] | None,
     ):
         self.store, self.run_id = store, run_id
-        self.worker = phase_worker(settings, run_id=run_id, pin=phase_worker_config, opencode=OpenCodeWorker, model=model)
+        self.worker = phase_worker(settings, run_id=run_id, pin=phase_worker_config)
         # The Reviewer judges the Refiner's work, so it runs on the stronger evaluation model.
-        self.review_worker = phase_worker(settings, run_id=run_id, pin=phase_worker_config, opencode=OpenCodeWorker,
-                                          model=reviewer_model, reviewer=True)
+        self.review_worker = phase_worker(settings, run_id=run_id, pin=phase_worker_config, reviewer=True)
         self.review_mode = step_review if step_review.get("enabled") else {"review_input": False, "review_output": False}
         self.refiner_timeout = int(
-            phase1_llm_call_options(settings, "refiner_synthesis").get("timeout_seconds") or settings.llm_timeout_seconds
+            settings.refiner_synthesis_timeout_seconds or settings.llm_timeout_seconds
         )
         self.reviewer_timeout = int(
-            phase1_llm_call_options(settings, "coverage").get("timeout_seconds") or settings.llm_timeout_seconds
+            settings.coverage_timeout_seconds or settings.llm_timeout_seconds
         )
         self.source_text = catalog.source_text_by_id[source.source_id]
         self.record_path = store.artifact_path(run_id, FLOW_RECORD)
@@ -843,12 +837,12 @@ class _MarkdownFlow:
         prompt: str,
         call: Callable[[str], tuple[LlmCompletion, dict[str, object], tuple[str, ...]]],
     ) -> dict[str, object]:
-        """Run one OpenCode turn under step review. The receipt binds the files the owner reviewed."""
+        """Run one Codex turn under step review. The receipt binds the files the owner reviewed."""
 
         def provide(*, system: str, prompt: str, **_options: object) -> LlmCompletion:
             completion, receipt, bound = call(prompt)
             if completion.finish_reason != "stop":
-                raise HarnessError("llm_transport_failed", f"OpenCode did not finish the {label} turn.", run_id=self.run_id)
+                raise HarnessError("llm_transport_failed", f"Codex did not finish the {label} turn.", run_id=self.run_id)
             receipt["files"] = {ref: _sha(self.worker.read(ref)) for ref in bound}
             return replace(completion, content=json.dumps(receipt, sort_keys=True))
 

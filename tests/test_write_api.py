@@ -51,7 +51,7 @@ class WriteApiTests(unittest.TestCase):
             os.environ,
             {
                 "SDLC_API_TOKEN": self.token,
-                "SDLC_LLM_API_KEY": "slice-3-llm-secret",
+                "ATLASSIAN_API_TOKEN": "slice-3-sync-secret",
                 "SDLC_SYNC_MODE": "real",
             },
         )
@@ -187,22 +187,10 @@ class WriteApiTests(unittest.TestCase):
 
     def test_all_supported_run_actions_map_to_commands_and_overrides(self) -> None:
         cases = [
-            ("answer_clarification", {"question_id": "Q-1", "answer": "Use 5", "answered_by": "owner"}, "answer-clarification"),
             ("answer_markdown_questions", {"answers": {"Q-1": "  A  ", "Q-2": ""}}, "answer-markdown-questions"),
-            ("approve_checkpoint", {"checkpoint_id": "cp-1", "design_repair_limit": 3}, "approve-checkpoint"),
-            ("continue_run", {"implementation_repair_limit": 4}, "continue-run"),
+            ("approve_checkpoint", {"checkpoint_id": "cp-1"}, "approve-checkpoint"),
+            ("continue_run", {}, "continue-run"),
             ("sync_run", {}, "sync-run"),
-            ("revalidate_design", {"design_repair_limit": 3, "design_llm_call_budget": 8}, "revalidate-design"),
-            ("restart_design", {"design_repair_limit": 3}, "restart-design"),
-            ("revalidate_requirement", {}, "revalidate-requirement"),
-            ("clarify_more", {}, "clarify-more"),
-            (
-                "challenge_assumption",
-                {"assumption_id": "ASM-2", "instruction": "Ask me instead."},
-                "challenge-assumption",
-            ),
-            ("revalidate_implementation_plan", {"implementation_plan_repair_limit": 2}, "revalidate-implementation-plan"),
-            ("revalidate_implementation", {"implementation_repair_limit": 3}, "revalidate-implementation"),
             ("adopt_run_workspace", {}, "adopt-run-workspace"),
             ("cleanup_run_workspace", {}, "cleanup-run-workspace"),
         ]
@@ -232,13 +220,7 @@ class WriteApiTests(unittest.TestCase):
             command for command in self.recording_service.commands if command.name == "approve-checkpoint"
         )
         self.assertEqual(approve_command.arguments["checkpoint_id"], "cp-1")
-        self.assertEqual(approve_command.settings_overrides["SDLC_DESIGN_REPAIR_LIMIT"], "3")
-        generic_challenge_command = next(
-            command for command in self.recording_service.commands if command.name == "challenge-assumption"
-        )
-        self.assertEqual(generic_challenge_command.arguments["assumption_id"], "ASM-2")
-        self.assertEqual(generic_challenge_command.arguments["challenged_by"], "telegram:owner")
-
+        self.assertEqual(dict(approve_command.settings_overrides), {"SDLC_SYNC_MODE": "mock"})
     def test_idempotency_replay_and_conflict_are_exposed_over_http(self) -> None:
         body = {"action": "sync_run", "requested_by": "owner", "arguments": {}}
         first_status, _, first = self.request(

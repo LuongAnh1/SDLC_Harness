@@ -7,7 +7,6 @@ import json
 import re
 from uuid import uuid4
 
-from ..agents.designer.plantuml import extract_class_sequence_diagrams
 from ..sources.jira import HARNESS_CHECKPOINT_MARKER
 from ..storage.runtime import RuntimeStore
 from .design_review import HUMAN_DESIGN_REVIEW_VERSION, build_human_design_review
@@ -57,6 +56,45 @@ _CHECKPOINT_TITLES = {
     "implementation_plan": "Implementation Plan Checkpoint",
     "code_review": "Code Review Checkpoint",
 }
+
+def extract_class_sequence_diagrams(design_model: str) -> tuple[str, list[str]]:
+    """Tách block PlantUML đầu tiên làm class diagram và các block sau làm sequence."""
+
+    blocks = re.findall(r"@startuml\b.*?@enduml", design_model, flags=re.IGNORECASE | re.DOTALL)
+    if not blocks:
+        return "", []
+
+    class_block = ""
+    sequence_blocks: list[str] = []
+    in_sequence_section = False
+    for block in blocks:
+        before = design_model[: design_model.find(block)]
+        tail = before[-300:].lower()
+        looks_sequence = "sequence diagram" in tail or re.search(
+            r"\b(actor|participant|boundary|control|database)\b",
+            block,
+            flags=re.IGNORECASE,
+        )
+        looks_class = "class diagram" in tail or re.search(
+            r"^\s*(class|interface|abstract|enum)\s+",
+            block,
+            flags=re.IGNORECASE | re.MULTILINE,
+        )
+        if looks_sequence or in_sequence_section:
+            sequence_blocks.append(block)
+            in_sequence_section = True
+        elif looks_class and not class_block:
+            class_block = block
+        elif not class_block:
+            class_block = block
+        else:
+            sequence_blocks.append(block)
+
+    if not class_block and blocks:
+        class_block = blocks[0]
+        sequence_blocks = blocks[1:]
+    return class_block, sequence_blocks
+
 
 def _jira_comment_body(
     *,

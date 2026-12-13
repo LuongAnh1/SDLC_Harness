@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .commands import ApplicationCommand
 from ..core.config import Settings, load_settings, repo_root as default_repo_root
+from ..llm.phase_worker import require_phase_worker_pin
 from ..core.errors import HarnessError
 from ..events import current_event_context, event_scope
 from ..profiles import (
@@ -22,15 +23,14 @@ from ..sources.jira import jira_source_ref_for
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..workspaces.manager import RunWorkspaceManager
 from ..workflows.acceptance_lane import lane_visibility, pending_checkpoint_view, run_lane
-from ..workflows.approval import CheckpointApprovalWorkflow
-from ..workflows.graph import PHASE_FOUR, PHASE_HOC, PHASE_ONE, PHASE_THREE, PHASE_TWO, node_for
-from ..workflows.hoc_requirement import starts_hoc_requirement
+from ..workflows.graph import (
+    APPROVAL_REFUSALS, HOC_DESIGN, HOC_PLAN, HOC_REQUIREMENT, PHASE_HOC,
+    node_for_run,
+)
+from ..workflows.hoc_design import HocDesignWorkflow
+from ..workflows.hoc_plan import HocPlanWorkflow
+from ..workflows.hoc_requirement import HocRequirementWorkflow
 from ..workflows.hoc_execution import HocExecutionWorkflow
-from ..workflows.phase1 import PhaseOneWorkflow
-from ..workflows.phase2 import PhaseTwoWorkflow
-from ..workflows.phase3 import PhaseThreeWorkflow
-from ..workflows.phase4 import PhaseFourWorkflow
-from ..workflows.target_repo import TargetRepoPreparationWorkflow
 from ..workflows.workspace_adoption import WorkspaceAdoptionWorkflow
 from ..workflows.workspace_cleanup import WorkspaceCleanupWorkflow
 
@@ -89,39 +89,23 @@ class ApplicationService:
                         run_id=active_run_id,
                     )
                     self._required_text(command, "requested_by")
-                    response = PhaseOneWorkflow(settings).get_status(run_id=active_run_id)
+                    response = HocRequirementWorkflow(settings).get_status(run_id=active_run_id)
                     return self._project_run_response(state=active_state, response=response)
-                if not starts_hoc_requirement(settings):
-                    raise HarnessError(
-                        "h_api_run_retired",
-                        "H-API run creation is retired. Set SDLC_PHASE_WORKER=codex to start an H-OC run.",
-                    )
                 return self._execute_unlocked(command, settings=settings)
         if name in {
             "sync-run",
             "continue-run",
-            "revalidate-implementation",
-            "revalidate-implementation-plan",
-            "revalidate-design",
-            "restart-design",
             "restart-plan",
             "restart-execution",
             "resume-execution",
             "rerun-qa",
             "rerun-ux",
             "rerun-qa-review",
-            "revalidate-requirement",
-            "clarify-more",
-            "challenge-assumption",
             "approve-checkpoint",
-            "answer-clarification",
             "answer-markdown-questions",
             "adopt-run-workspace",
             "cleanup-run-workspace",
-            "rewind-run",
             "adjust-budget",
-            "run-until-checkpoint",
-            "set-step-review",
         }:
             run_id = self._required_text(command, "run_id")
             with store.run_lock(run_id):
@@ -133,7 +117,7 @@ class ApplicationService:
                     run_id=run_id,
                     command_name=name,
                 )
-                response = self._execute_unlocked(command, settings=run_settings)
+                response = self._execute_unlocked(command, settings=run_settings, state=state)
                 return self._project_run_response(state=state, response=response)
         if name == "acceptance-lane":
             # The lane owns its own lock and must be able to run alongside the main workflow.
@@ -187,10 +171,7 @@ class ApplicationService:
 
         snapshot = read_profile_snapshot(state, run_id=run_id)
         if snapshot is None:
-            if command_name == "cleanup-run-workspace" or (
-                command_name == "sync-run"
-                and str(state.get("status") or "").startswith("code_review")
-            ):
+            if command_name == "cleanup-run-workspace":
                 return ApplicationService._settings_for_legacy_workspace(
                     settings=settings,
                     run_id=run_id,
@@ -238,29 +219,37 @@ class ApplicationService:
             target_base_branch=record.base_ref[len(base_prefix) :],
         )
 
+    @staticmethod
+    def _run_workflows():
+        return {
+            HOC_REQUIREMENT: HocRequirementWorkflow, HOC_DESIGN: HocDesignWorkflow,
+            HOC_PLAN: HocPlanWorkflow, PHASE_HOC: HocExecutionWorkflow,
+        }
+
     def _execute_unlocked(
         self,
         command: ApplicationCommand,
         *,
         settings: Settings,
+        state: dict[str, object] | None = None,
     ) -> dict[str, object]:
         """Dispatch after the shared mutation lock, when one is required."""
 
         name = command.name
 
         if name == "start-or-get-run":
-            return PhaseOneWorkflow(settings).start_or_get_run(
+            return HocRequirementWorkflow(settings).start_or_get_run(
                 dataset=self._required_text(command, "dataset"),
                 use_case=self._required_text(command, "use_case"),
                 requested_by=self._required_text(command, "requested_by"),
             )
         if name == "start-from-jira":
-            return PhaseOneWorkflow(settings).start_from_jira(
+            return HocRequirementWorkflow(settings).start_from_jira(
                 issue_key=self._required_text(command, "issue_key"),
                 requested_by=self._required_text(command, "requested_by"),
             )
         if name == "get-status":
-            return PhaseOneWorkflow(settings).get_status(
+            return HocRequirementWorkflow(settings).get_status(
                 run_id=self._required_text(command, "run_id")
             )
         if name == "acceptance-lane":
@@ -271,16 +260,16 @@ class ApplicationService:
                             restart_baseline=command.arguments.get("restart_baseline", False))
         if name == "sync-run":
             run_id = self._required_text(command, "run_id")
-            phase_one = PhaseOneWorkflow(settings)
-            state = phase_one.store.read_state(run_id)
-            if str(state.get("status") or "").startswith("code_review"):
-                return PhaseFourWorkflow(settings).sync_code_review(run_id=run_id)
-            return phase_one.sync_run(run_id=run_id)
+            intake = HocRequirementWorkflow(settings)
+            if state is None:
+                state = intake.store.read_state(run_id)
+            return intake.sync_run(run_id=run_id)
         if name == "continue-run":
             run_id = self._required_text(command, "run_id")
-            phase_one = PhaseOneWorkflow(settings)
-            state = phase_one.store.read_state(run_id)
-            node = node_for(str(state.get("status") or ""))
+            store = RuntimeStore(repo_root=settings.repo_root, runtime_root=settings.runtime_root)
+            if state is None:
+                state = store.read_state(run_id)
+            node = node_for_run(state)
             review: dict[str, object] = {}
             for argument_name, review_key in (
                 ("step_review_call_id", "call_id"),
@@ -290,39 +279,16 @@ class ApplicationService:
                 value = self._optional_text(command, argument_name)
                 if value is not None:
                     review[review_key] = value
-            # Built per call so the classes are looked up at dispatch time.
-            workflows = {
-                PHASE_ONE: PhaseOneWorkflow,
-                PHASE_TWO: PhaseTwoWorkflow,
-                PHASE_THREE: PhaseThreeWorkflow,
-                PHASE_FOUR: PhaseFourWorkflow,
-                PHASE_HOC: HocExecutionWorkflow,
-            }
-            developer_review: dict[str, object] = {}
-            review_all = bool(command.arguments.get("step_review"))
-            if review_all or bool(command.arguments.get("step_review_input")):
-                developer_review["review_input"] = True
-            if review_all or bool(command.arguments.get("step_review_output")):
-                developer_review["review_output"] = True
-            developer_review.update(review)
-            if developer_review:
-                developer_review["enabled"] = True
+            workflows = self._run_workflows()
             if node is not None and node.step_review is not None:
                 pause = node.step_review
                 enabled = {"enabled": True, **review} if pause.always_enabled or review else None
                 step_reviews: dict[str, object] = {pause.argument: enabled}
-                if pause.workflow == PHASE_FOUR:
-                    # Resuming one Phase 4 review can run other Phase 4 agents (a Validator approval can start a
-                    # Developer repair); they keep the per-call review the operator asked for.
-                    step_reviews = {
-                        "developer_step_review": developer_review or None,
-                        "code_validation_step_review": developer_review or None,
-                        "runtime_closure_step_review": developer_review or None,
-                        **step_reviews,
-                    }
                 return getattr(workflows[pause.workflow](settings, **step_reviews), pause.method)(run_id=run_id)
-            if node is not None and node.workflow != PHASE_FOUR and node.continue_routes:
+            if node is not None and node.continue_routes:
                 if node.kind == "running" and (node.workflow != PHASE_HOC or state.get("hoc_call_active")):
+                    if node.workflow in {HOC_REQUIREMENT, HOC_DESIGN, HOC_PLAN}:
+                        require_phase_worker_pin(state.get("phase_worker_config"), run_id=run_id)
                     # We hold the run lock, so the command that set this in-progress status is gone.
                     state.setdefault("recoveries", []).append(
                         {
@@ -332,37 +298,12 @@ class ApplicationService:
                             "recovered_at": utc_now_iso(),
                         }
                     )
-                    phase_one.store.write_state(state)
-                workflow = phase_one if node.workflow == PHASE_ONE else workflows[node.workflow](settings)
+                    store.write_state(state)
+                workflow = workflows[node.workflow](settings)
                 return getattr(workflow, node.continue_routes[0].handler)(run_id=run_id)
-            if state.get("current_phase") == "hoc_execution":
-                return HocExecutionWorkflow(settings).continue_execution(run_id=run_id)
-            return PhaseFourWorkflow(
-                settings,
-                developer_step_review=developer_review or None,
-                code_validation_step_review=developer_review or None,
-                runtime_closure_step_review=developer_review or None,
-            ).continue_until_implementation_checkpoint(
-                run_id=run_id
-            )
-        if name == "revalidate-implementation":
-            return PhaseFourWorkflow(settings).revalidate_implementation(
-                run_id=self._required_text(command, "run_id")
-            )
-        if name == "revalidate-implementation-plan":
-            return PhaseThreeWorkflow(settings).revalidate_implementation_plan(
-                run_id=self._required_text(command, "run_id")
-            )
-        if name == "revalidate-design":
-            return PhaseTwoWorkflow(settings).revalidate_design(
-                run_id=self._required_text(command, "run_id")
-            )
-        if name == "restart-design":
-            return PhaseTwoWorkflow(settings).restart_design(
-                run_id=self._required_text(command, "run_id")
-            )
+            raise HarnessError("run_not_continuable", f"Run is not ready for the next Phase 4 step: {run_id}", run_id=run_id)
         if name == "restart-plan":
-            return PhaseThreeWorkflow(settings).restart_plan(
+            return HocPlanWorkflow(settings).restart_plan(
                 run_id=self._required_text(command, "run_id"),
                 reason=self._required_text(command, "reason"),
             )
@@ -392,83 +333,40 @@ class ApplicationService:
                 run_id=self._required_text(command, "run_id"),
                 reason=self._required_text(command, "reason"),
             )
-        if name == "run-until-checkpoint":
-            raw_steps = self._optional_text(command, "max_steps")
-            if raw_steps is not None and not raw_steps.strip().isdigit():
-                raise HarnessError("automation_max_steps_invalid", "max_steps must be a whole number of steps.")
-            return PhaseFourWorkflow(settings).run_until_checkpoint(
-                run_id=self._required_text(command, "run_id"),
-                max_steps=int(raw_steps) if raw_steps is not None else None,
-            )
-        if name == "set-step-review":
-            raw_enabled = self._required_text(command, "enabled").strip().lower()
-            if raw_enabled not in {"true", "false"}:
-                raise HarnessError("step_review_enabled_invalid", "enabled must be true or false.")
-            return PhaseFourWorkflow(settings).set_step_review(
-                run_id=self._required_text(command, "run_id"),
-                enabled=raw_enabled == "true",
-                reason=self._required_text(command, "reason"),
-            )
         if name == "adjust-budget":
             raw_limit = self._required_text(command, "limit")
             if not raw_limit.strip().isdigit():
                 raise HarnessError("budget_limit_invalid", "limit must be a whole number of repair rounds.")
             budget_id = self._required_text(command, "budget_id")
-            # H-OC execution budgets (hoc_*) live in the H-OC journal, not in graph.REPAIR_BUDGETS.
-            workflow = HocExecutionWorkflow(settings) if budget_id.startswith("hoc_") else PhaseFourWorkflow(settings)
-            return workflow.adjust_budget(
+            return HocExecutionWorkflow(settings).adjust_budget(
                 run_id=self._required_text(command, "run_id"),
                 budget_id=budget_id,
                 limit=int(raw_limit),
                 reason=self._required_text(command, "reason"),
             )
-        if name == "rewind-run":
-            return PhaseFourWorkflow(settings).rewind_run(
-                run_id=self._required_text(command, "run_id"),
-                node=self._required_text(command, "node"),
-                reason=self._required_text(command, "reason"),
-            )
-        if name == "revalidate-requirement":
-            return PhaseOneWorkflow(settings).revalidate_requirement(
-                run_id=self._required_text(command, "run_id")
-            )
-        if name == "clarify-more":
-            return PhaseOneWorkflow(settings).clarify_more(
-                run_id=self._required_text(command, "run_id")
-            )
-        if name == "challenge-assumption":
-            return PhaseOneWorkflow(settings).challenge_assumption(
-                run_id=self._required_text(command, "run_id"),
-                assumption_id=self._required_text(command, "assumption_id"),
-                instruction=self._required_text(command, "instruction"),
-                challenged_by=self._required_text(command, "challenged_by"),
-            )
         if name == "approve-checkpoint":
-            return CheckpointApprovalWorkflow(settings).approve_checkpoint(
-                run_id=self._required_text(command, "run_id"),
-                checkpoint_id=self._optional_text(command, "checkpoint_id"),
-            )
-        if name == "answer-clarification":
-            return PhaseOneWorkflow(settings).answer_clarification(
-                run_id=self._required_text(command, "run_id"),
-                question_id=self._required_text(command, "question_id"),
-                answer=self._required_text(command, "answer"),
-                answered_by=self._required_text(command, "answered_by"),
-            )
+            run_id = self._required_text(command, "run_id")
+            if state is None:
+                state = RuntimeStore(repo_root=settings.repo_root, runtime_root=settings.runtime_root).read_state(run_id)
+            status = str(state.get("status") or "")
+            if status in APPROVAL_REFUSALS:
+                code, message = APPROVAL_REFUSALS[status]
+                raise HarnessError(code, message, run_id=run_id)
+            node = node_for_run(state)
+            if node is None or node.approve is None:
+                raise HarnessError("checkpoint_not_current", f"Run does not have an approvable checkpoint: {run_id}", run_id=run_id)
+            workflow = self._run_workflows()[node.approve.workflow](settings)
+            return getattr(workflow, node.approve.method)(run_id=run_id, checkpoint_id=self._optional_text(command, "checkpoint_id"))
         if name == "answer-markdown-questions":
             answers = command.arguments.get("answers")
             if not isinstance(answers, dict) or not all(
                 isinstance(question, str) and question and isinstance(answer, str) for question, answer in answers.items()
             ):
                 raise HarnessError("requirement_answers_invalid", "Expected a mapping from question IDs to answers.")
-            return PhaseOneWorkflow(settings).answer_markdown_questions(
+            return HocRequirementWorkflow(settings).answer_markdown_questions(
                 run_id=self._required_text(command, "run_id"),
                 answers=answers,
                 answered_by=self._required_text(command, "answered_by"),
-            )
-        if name == "prepare-target-repo":
-            return TargetRepoPreparationWorkflow(settings).prepare(
-                init_codegraph=bool(command.arguments.get("init_codegraph", False))
             )
         if name == "adopt-run-workspace":
             return WorkspaceAdoptionWorkflow(settings).adopt(

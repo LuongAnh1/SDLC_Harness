@@ -15,13 +15,13 @@ if hasattr(sys.stdout, "reconfigure"):
 
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.llm.step_review import LlmStepReviewRequired
-from sdlc_harness.workflows.phase1 import PhaseOneWorkflow
+from sdlc_harness.profiles import require_run_command_allowed
+from sdlc_harness.workflows.hoc_requirement import HocRequirementWorkflow
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Run controlled Phase 1 and inspect each DeepSeek input/output."
+        description="Run controlled Phase 1 and review each phase worker input/output."
     )
     parser.add_argument("--runtime-root", required=True)
     parser.add_argument("--run-id")
@@ -43,21 +43,13 @@ def main() -> int:
     parser.add_argument("--review-call-id")
     parser.add_argument("--review-decision", choices=("approve", "reject"))
     parser.add_argument("--review-note", default="")
-    parser.add_argument("--answer-question-id", help="With --run-id: answer this clarification question.")
-    parser.add_argument("--answer", default="", help="Answer text or option key for --answer-question-id.")
     parser.add_argument("--answered-by", default="owner")
     parser.add_argument(
         "--markdown-answers",
-        help='With --run-id: one JSON object {"Q-1": "a", ...} answering the OpenCode Markdown questions; '
+        help='With --run-id: one JSON object {"Q-1": "a", ...} answering the Markdown questions; '
         "a question left out takes its recommended option.",
     )
     args = parser.parse_args()
-    if args.answer_question_id and (not args.run_id or not str(args.answer).strip()):
-        raise HarnessError(
-            "phase1_step_review_args_invalid",
-            "--answer-question-id needs --run-id and a non-empty --answer.",
-        )
-
     if bool(args.run_id) == bool(args.dataset or args.use_case):
         raise HarnessError(
             "phase1_step_review_args_invalid",
@@ -84,41 +76,15 @@ def main() -> int:
             "A rejected exchange requires --review-note.",
         )
 
-    base = load_settings(root=ROOT)
-    if not base.llm_api_key:
-        raise HarnessError(
-            "phase1_step_review_missing_key",
-            "Configured SDLC_LLM_API_KEY is required.",
-        )
-    profile_overrides: dict[str, str] = {}
-    for profile_name, profile in base.phase1_llm_profiles.items():
-        prefix = f"SDLC_PHASE1_{profile_name.upper()}"
-        profile_overrides.update(
-            {
-                f"{prefix}_MODEL": profile.model,
-                f"{prefix}_THINKING_EFFORT": profile.thinking_effort,
-                f"{prefix}_MAX_TOKENS": str(profile.max_tokens),
-                f"{prefix}_TIMEOUT_SECONDS": str(profile.timeout_seconds),
-            }
-        )
     settings = load_settings(
         root=ROOT,
         runtime_root=Path(args.runtime_root).resolve(),
         overrides={
-            "SDLC_LLM_MODE": "deepseek",
-            "SDLC_LLM_API_KEY": base.llm_api_key,
-            "SDLC_LLM_BASE_URL": base.llm_base_url,
-            "SDLC_LLM_MODEL": base.llm_model,
-            "SDLC_LLM_THINKING_MODE": base.llm_thinking_mode,
-            "SDLC_LLM_TIMEOUT_SECONDS": str(base.llm_timeout_seconds),
-            "SDLC_LLM_STRUCTURED_MAX_TOKENS": str(base.llm_structured_max_tokens),
-            "SDLC_LLM_CONTEXT_WINDOW_TOKENS": str(base.llm_context_window_tokens),
             "SDLC_SYNC_MODE": "mock",
             "SDLC_PROJECT_PROFILE": "typescript_fullstack_v1",
-            **profile_overrides,
         },
     )
-    workflow = PhaseOneWorkflow(
+    workflow = HocRequirementWorkflow(
         settings,
         requirement_step_review={
             "enabled": True,
@@ -129,6 +95,9 @@ def main() -> int:
             "note": str(args.review_note or ""),
         },
     )
+    if args.run_id:
+        command = "answer-markdown-questions" if args.markdown_answers else "continue-run"
+        require_run_command_allowed(workflow.store.read_state(args.run_id), command_name=command, run_id=args.run_id)
     if args.markdown_answers:
         if not args.run_id:
             raise HarnessError("phase1_step_review_args_invalid", "--markdown-answers needs --run-id.")
@@ -140,18 +109,6 @@ def main() -> int:
             answers={str(key): str(value) for key, value in answers.items()},
             answered_by=str(args.answered_by),
         )
-    elif args.answer_question_id:
-        try:
-            result = workflow.answer_clarification(
-                run_id=str(args.run_id),
-                question_id=str(args.answer_question_id),
-                answer=str(args.answer),
-                answered_by=str(args.answered_by),
-            )
-        except LlmStepReviewRequired as exc:
-            # Nothing is written before the update call is approved: rerun with the same answer to resume.
-            print(json.dumps({"status": "clarification_update_paused", "pending_step_review": exc.progress}, indent=2))
-            return 0
     else:
         result = (
             workflow.continue_requirement_run(run_id=str(args.run_id))

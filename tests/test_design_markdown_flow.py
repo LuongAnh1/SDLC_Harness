@@ -1,4 +1,4 @@
-"""H-OC Phase 2 Markdown design flow with a fake OpenCode worker: draft, frame fix, parallel review, revision 1,
+"""H-OC Phase 2 Markdown design flow with a fake phase worker: draft, frame fix, parallel review, revision 1,
 scoped re-review in the same sessions, final unreviewed revision 2, JSON conversion, step review and resume."""
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import event_scope
 from sdlc_harness.llm.types import LlmCompletion
-from sdlc_harness.llm.phase_worker import pin_phase_worker
+from sdlc_harness.llm.phase_worker import phase_worker, pin_phase_worker
 from sdlc_harness.llm.step_review import LlmStepReviewRequired
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.workflows import design_markdown_flow as flow
@@ -52,7 +52,7 @@ CONVERTED = {
 
 
 class FakeWorker:
-    """Stands in for OpenCodeWorker: files live in a temp worktree; each turn writes what the scripted agent would."""
+    """Stands in for the phase worker: files live in a temp worktree; each turn writes what the scripted agent would."""
 
     root: Path
     calls: list[tuple[str, str]] = []
@@ -63,8 +63,8 @@ class FakeWorker:
     second_level = "blocking"
     fix_status = "fixed"
 
-    def __init__(self, settings, *, run_id: str, model: str):
-        self.model = model
+    def __init__(self, settings, *, run_id: str, pin=None, reviewer=False):
+        self.model = "reviewer" if reviewer else "writer"
         self.counter = 0
 
     def self_check(self, task: str, code: int) -> str:
@@ -203,7 +203,7 @@ class DesignFlowTests(unittest.TestCase):
         FakeWorker.outside = []
         self.store = RuntimeStore(repo_root=base, runtime_root=base / "runtime")
         self.store.run_dir(RUN_ID).mkdir(parents=True)
-        self.patch = patch.object(flow, "OpenCodeWorker", FakeWorker)
+        self.patch = patch.object(flow, "phase_worker", FakeWorker)
         self.patch.start()
 
     def tearDown(self) -> None:
@@ -212,8 +212,8 @@ class DesignFlowTests(unittest.TestCase):
 
     def run_flow(self, review: dict[str, object]):
         return flow.run_markdown_design(
-            settings=None, store=self.store, run_id=RUN_ID, model="deepseek/deepseek-flash#high",
-            reviewer_model="deepseek/deepseek-v4-pro#high", requirement_markdown="# Requirements\n", requirement_trace=TRACE,
+            settings=None, store=self.store, run_id=RUN_ID,
+            requirement_markdown="# Requirements\n", requirement_trace=TRACE,
             component_roots={}, step_review=review,
         )
 
@@ -323,7 +323,7 @@ class DesignFlowTests(unittest.TestCase):
             path = FakeWorker.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
-        fake = FakeWorker(settings, run_id=RUN_ID, model="fixture")
+        fake = FakeWorker(settings, run_id=RUN_ID)
         working_together = threading.Barrier(2, timeout=10)
 
         def script(root, task, role, model):
@@ -337,7 +337,7 @@ class DesignFlowTests(unittest.TestCase):
                 changed.append("docs/sdlc-local/design.md")
             return completion.content, changed
 
-        with phase_worktree(FakeWorker.root), phase_runner(script) as calls, event_scope(
+        with patch.object(flow, "phase_worker", phase_worker), phase_worktree(FakeWorker.root), phase_runner(script) as calls, event_scope(
             runtime_root=self.store.runtime_root, command="approve-checkpoint", run_id=RUN_ID,
         ) as events:
             response = HocDesignWorkflow(settings)._start_hoc_design(state=state, run_id=RUN_ID)

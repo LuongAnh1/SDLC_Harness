@@ -90,8 +90,7 @@ class ConfigurationService:
             normalized[name] = normalize_config_value(field, value)
         before = resolution.runtime_values
         changed = sorted(name for name, value in normalized.items() if before.get(name) != value)
-        if normalized:
-            RuntimeConfigStore(resolution.runtime_config_path).update(normalized)
+        RuntimeConfigStore(resolution.runtime_config_path).update(normalized)
         return self._mutation_snapshot(changed)
 
     def reset(self, *, keys: list[str] | None = None, section: str | None = None) -> dict[str, object]:
@@ -118,8 +117,7 @@ class ConfigurationService:
                 if field.get("editable") and resolution.sources.get(name) != "os":
                     selected.add(name)
         changed = sorted(name for name in selected if name in resolution.runtime_values)
-        if selected:
-            RuntimeConfigStore(resolution.runtime_config_path).reset(selected)
+        RuntimeConfigStore(resolution.runtime_config_path).reset(selected)
         return self._mutation_snapshot(changed)
 
     def _mutation_snapshot(self, changed: list[str]) -> dict[str, object]:

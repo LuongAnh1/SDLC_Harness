@@ -16,8 +16,6 @@ from sdlc_harness.interfaces.cli import _settings_from_args, build_parser
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.sync.atlassian import real_sync_code_review_checkpoint
 from sdlc_harness.sync.atlassian_transport import _find_remote_confluence_checkpoint
-from sdlc_harness.workflows.phase4 import PhaseFourWorkflow
-from sdlc_harness.workspaces import RunWorkspaceManager
 
 
 class CodeReviewSyncTest(unittest.TestCase):
@@ -297,58 +295,12 @@ class CodeReviewSyncTest(unittest.TestCase):
 
         self.assertIsNone(matched)
 
-    def test_workflow_keeps_evidence_on_partial_failure_then_retries_to_ready(self) -> None:
-        settings, store, run_id, artifacts = self._fixture(sync_mode="mock")
-        store.write_state(
-            {
-                "ok": True,
-                "run_id": run_id,
-                "source_ref": "jira_issue:SDLC-1",
-                "status": "code_review_published",
-                "current_phase": "code_review_publishing",
-                "latest_artifacts": artifacts,
-                "quality_reports": {},
-                "pending_checkpoint": None,
-                "allowed_next_actions": ["continue_run", "get_status", "cancel_run"],
-            }
-        )
-        RunWorkspaceManager(settings).create_for_run(run_id)
-        workflow = PhaseFourWorkflow(settings)
-        failed_sync = {
-            "phase": "code_review",
-            "status": "partial_failed",
-            "mode": "real",
-            "report": "sync/tool_sync_report_v4.json",
-            "targets": [],
-        }
-        passed_sync = {
-            "phase": "code_review",
-            "status": "synced",
-            "mode": "real",
-            "report": "sync/tool_sync_report_v4.json",
-            "targets": [],
-        }
-
-        with patch("sdlc_harness.workflows.phase4_publication.sync_code_review_checkpoint", return_value=failed_sync):
-            failed = workflow.continue_run(run_id=run_id)
-        with patch("sdlc_harness.workflows.phase4_publication.sync_code_review_checkpoint", return_value=passed_sync):
-            ready = workflow.sync_code_review(run_id=run_id)
-
-        self.assertEqual(failed["status"], "code_review_sync_failed")
-        self.assertIn("github_code_review", failed["latest_artifacts"])
-        self.assertEqual(ready["status"], "code_review_ready")
-        self.assertEqual(ready["pending_checkpoint"]["type"], "code_review")
-        self.assertEqual(
-            ready["allowed_next_actions"],
-            ["approve_checkpoint", "get_status", "sync_run", "cancel_run"],
-        )
 
     def _fixture(self, *, sync_mode: str, confluence: bool = True):
         settings = load_settings(
             root=self.repo_root,
             runtime_root=self.runtime_root,
             overrides={
-                "SDLC_LLM_MODE": "fake",
                 "SDLC_SYNC_MODE": sync_mode,
                 "ATLASSIAN_BASE_URL": "https://example.atlassian.net",
                 "ATLASSIAN_EMAIL": "test@example.com",

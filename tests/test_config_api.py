@@ -28,7 +28,7 @@ class ConfigApiTests(unittest.TestCase):
         self.runtime_root = self.root / ".runtime"
         self.token = "slice-6-api-token"
         (self.root / ".env").write_text(
-            "SDLC_API_TOKEN=slice-6-api-token\nSDLC_LLM_API_KEY=hidden-llm-secret\n",
+            "SDLC_API_TOKEN=slice-6-api-token\nATLASSIAN_API_TOKEN=hidden-llm-secret\n",
             encoding="utf-8",
         )
         self.server = create_server(
@@ -83,10 +83,6 @@ class ConfigApiTests(unittest.TestCase):
                 "llm",
                 "validation",
                 "phase1_llm",
-                "phase2_llm",
-                "phase3_llm",
-                "phase4_llm",
-                "phase2_tools",
                 "target",
                 "sync",
             ],
@@ -102,7 +98,7 @@ class ConfigApiTests(unittest.TestCase):
         validation_section = next(section for section in payload["sections"] if section["id"] == "validation")
         validation_names = {field["name"] for field in validation_section["fields"]}
         self.assertNotIn("SDLC_IMPLEMENTATION_VALIDATION_TRIALS", validation_names)
-        self.assertIn("SDLC_IMPLEMENTATION_VALIDATION_STEP_REVIEW_ENABLED", validation_names)
+        self.assertNotIn("SDLC_IMPLEMENTATION_VALIDATION_STEP_REVIEW_ENABLED", validation_names)
         self.assertNotIn(
             "SDLC_DESIGNER_LOOP_ENABLED",
             {field["name"] for field in validation_section["fields"]},
@@ -145,7 +141,7 @@ class ConfigApiTests(unittest.TestCase):
             token=self.token,
             body={
                 "values": {
-                    "SDLC_DESIGN_REPAIR_LIMIT": 6,
+                    "SDLC_HOC_QA_PARALLEL": 6,
                     "SDLC_PROJECT_PROFILE": "typescript_fullstack_v1",
                     "SDLC_SYNC_MODE": "both",
                 }
@@ -154,10 +150,10 @@ class ConfigApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(
             payload["mutation"]["changed_keys"],
-            ["SDLC_DESIGN_REPAIR_LIMIT", "SDLC_PROJECT_PROFILE", "SDLC_SYNC_MODE"],
+            ["SDLC_HOC_QA_PARALLEL", "SDLC_PROJECT_PROFILE", "SDLC_SYNC_MODE"],
         )
         settings = load_settings(root=self.root, runtime_root=self.runtime_root)
-        self.assertEqual(settings.design_repair_limit, 6)
+        self.assertEqual(settings.hoc_qa_parallel, 6)
         self.assertEqual(settings.project_profile_id, "typescript_fullstack_v1")
         self.assertEqual(settings.sync_mode, "both")
         self.assertEqual(self.server.operation_manager.store.list_operations(), before)
@@ -188,8 +184,8 @@ class ConfigApiTests(unittest.TestCase):
             token=self.token,
             body={
                 "values": {
-                    "SDLC_LLM_MODEL": "model-x",
-                    "SDLC_DESIGN_REPAIR_LIMIT": 7,
+                    "SDLC_PHASE_CODEX_MODEL": "model-x",
+                    "SDLC_HOC_QA_PARALLEL": 7,
                     "SDLC_PROJECT_PROFILE": "typescript_fullstack_v1",
                 }
             },
@@ -198,12 +194,12 @@ class ConfigApiTests(unittest.TestCase):
             "/api/v1/config/reset",
             method="POST",
             token=self.token,
-            body={"keys": ["SDLC_DESIGN_REPAIR_LIMIT", "SDLC_PROJECT_PROFILE"]},
+            body={"keys": ["SDLC_HOC_QA_PARALLEL", "SDLC_PROJECT_PROFILE"]},
         )
         self.assertEqual(status, 200)
         self.assertEqual(
             one["mutation"]["changed_keys"],
-            ["SDLC_DESIGN_REPAIR_LIMIT", "SDLC_PROJECT_PROFILE"],
+            ["SDLC_HOC_QA_PARALLEL", "SDLC_PROJECT_PROFILE"],
         )
         self.assertEqual(
             load_settings(root=self.root, runtime_root=self.runtime_root).project_profile_id,
@@ -216,13 +212,13 @@ class ConfigApiTests(unittest.TestCase):
             body={"section": "llm", "keys": []},
         )
         self.assertEqual(status, 200)
-        self.assertEqual(section["mutation"]["changed_keys"], ["SDLC_LLM_MODEL"])
+        self.assertEqual(section["mutation"]["changed_keys"], ["SDLC_PHASE_CODEX_MODEL"])
 
     def test_invalid_read_only_locked_and_busy_mutations_have_stable_statuses(self) -> None:
         cases = [
             ({"UNKNOWN": "x"}, 400, "config_invalid"),
             ({"SDLC_API_HOST": "0.0.0.0"}, 400, "config_read_only"),
-            ({"SDLC_DESIGN_REPAIR_LIMIT": -1}, 400, "config_invalid"),
+            ({"SDLC_HOC_QA_PARALLEL": -1}, 400, "config_invalid"),
             ({"SDLC_PROJECT_PROFILE": "unknown_profile"}, 400, "config_invalid"),
         ]
         for values, expected_status, expected_code in cases:
@@ -234,12 +230,12 @@ class ConfigApiTests(unittest.TestCase):
             )
             self.assertEqual((status, payload["error_code"]), (expected_status, expected_code))
 
-        with patch.dict(os.environ, {"SDLC_DESIGN_REPAIR_LIMIT": "8"}):
+        with patch.dict(os.environ, {"SDLC_HOC_QA_PARALLEL": "8"}):
             status, payload = self.request(
                 "/api/v1/config",
                 method="PUT",
                 token=self.token,
-                body={"values": {"SDLC_DESIGN_REPAIR_LIMIT": 2}},
+                body={"values": {"SDLC_HOC_QA_PARALLEL": 2}},
             )
         self.assertEqual((status, payload["error_code"]), (409, "config_locked"))
 

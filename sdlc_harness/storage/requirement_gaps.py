@@ -6,24 +6,14 @@ from copy import deepcopy
 import hashlib
 import json
 
-from ...core.errors import HarnessError
-from .model_v2 import QuestionStatus, RequirementModelV2
-from ...core.coerce import dict_items as _dict_items
+from ..core.errors import HarnessError
+from .runtime import RuntimeStore
+from ..core.coerce import dict_items as _dict_items
 
 
 GAP_REPORT_VERSION = "requirement_gap_report_v1"
 GAP_TYPES = frozenset(
     {"missing_evidence", "source_unavailable", "source_conflict", "business_decision"}
-)
-MISSING_EVIDENCE_CODES = frozenset(
-    {
-        "requirement_evidence_observation_invalid",
-        "evidence_not_in_source",
-        "explicit_without_evidence",
-        "explicit_with_invalid_evidence",
-        "question_without_evidence",
-        "source_conflict_evidence_insufficient",
-    }
 )
 SOURCE_UNAVAILABLE_CODES = frozenset(
     {
@@ -42,47 +32,10 @@ _TYPE_ORDER = {
 }
 
 
-def build_requirement_gap_report(
-    *,
-    run_id: str,
-    attempts: list[dict[str, object]] | None = None,
-    model: RequirementModelV2 | None = None,
-    error: HarnessError | None = None,
-    source_manifest_input_hash: str | None = None,
-    previous_report: dict[str, object] | None = None,
+def finish_gap_report(
+    *, run_id: str, candidates: list[dict[str, object]], error: HarnessError | None = None,
+    revision: int | None = None, source_manifest_input_hash: str | None = None,
 ) -> dict[str, object]:
-    """Tạo report canonical; mọi ID, owner và route đều do Python sở hữu."""
-
-    candidates: list[dict[str, object]] = []
-    if isinstance(previous_report, dict):
-        for item in _dict_items(previous_report.get("gaps")):
-            if item.get("type") == "missing_evidence":
-                candidates.append(_without_id(item))
-
-    for attempt in attempts or []:
-        validation = attempt.get("validation_report")
-        issues = validation.get("issues") if isinstance(validation, dict) else []
-        for issue in _dict_items(issues):
-            code = str(issue.get("code") or "")
-            if code not in MISSING_EVIDENCE_CODES:
-                continue
-            candidates.append(
-                {
-                    "type": "missing_evidence",
-                    "status": "resolved" if model is not None else "unresolved",
-                    "owner": "requirement_agent",
-                    "route": "continue_source_loop",
-                    "retryable": True,
-                    "question_ref": None,
-                    "affects": [],
-                    "evidence_refs": [],
-                    "source_ids": [],
-                    "error_code": code,
-                    "location": str(issue.get("path") or ""),
-                    "message": str(issue.get("message") or "Requirement evidence is missing."),
-                }
-            )
-
     if error is not None and error.error_code in SOURCE_UNAVAILABLE_CODES:
         candidates.append(
             {
@@ -105,47 +58,7 @@ def build_requirement_gap_report(
             }
         )
 
-    if model is not None:
-        data = model.to_dict()
-        evidence_sources = {
-            str(item.get("id") or ""): str(item.get("source_id") or "")
-            for item in _dict_items(data.get("evidence"))
-        }
-        for question in _dict_items(data.get("open_questions")):
-            question_id = str(question.get("id") or "")
-            question_status = str(question.get("status") or "")
-            gap_type = (
-                "source_conflict"
-                if str(question.get("category") or "") == "source_conflict"
-                else "business_decision"
-            )
-            evidence_refs = _string_items(question.get("evidence_refs"))
-            unresolved = question_status == QuestionStatus.OPEN.value
-            blocking = question.get("effective_blocking") is True
-            candidates.append(
-                {
-                    "type": gap_type,
-                    "status": "unresolved" if unresolved else "resolved",
-                    "owner": "human",
-                    "route": "clarification" if unresolved and blocking else "record_only",
-                    "retryable": False,
-                    "question_ref": question_id,
-                    "affects": _string_items(question.get("affects")),
-                    "evidence_refs": evidence_refs,
-                    "source_ids": sorted(
-                        {
-                            evidence_sources[ref]
-                            for ref in evidence_refs
-                            if evidence_sources.get(ref)
-                        }
-                    ),
-                    "error_code": None,
-                    "location": f"open_questions.{question_id}",
-                    "message": str(question.get("question") or ""),
-                }
-            )
-
-    gaps = _normalize_gaps(candidates, final_model_present=model is not None)
+    gaps = _normalize_gaps(candidates, final_model_present=revision is not None)
     unresolved_routes = {
         str(item.get("route") or "")
         for item in gaps
@@ -160,7 +73,7 @@ def build_requirement_gap_report(
     payload: dict[str, object] = {
         "schema_version": GAP_REPORT_VERSION,
         "run_id": run_id,
-        "requirement_revision": model.revision if model is not None else None,
+        "requirement_revision": revision,
         "source_manifest_input_hash": source_manifest_input_hash or None,
         "status": status,
         "gaps": gaps,
@@ -257,14 +170,39 @@ def _gap_identity(item: dict[str, object]) -> str:
     )
 
 
-def _without_id(item: dict[str, object]) -> dict[str, object]:
-    return {key: deepcopy(value) for key, value in item.items() if key != "id"}
-
-
-def _string_items(value: object) -> list[str]:
-    return [item for item in value if isinstance(item, str) and item] if isinstance(value, list) else []
-
-
 def _digest(value: object) -> str:
     encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+GAP_REPORT_FILENAME = "requirement_gap_report_v1.json"
+
+
+def write_requirement_gap_report(
+    *,
+    store: RuntimeStore,
+    run_id: str,
+    report: dict[str, object],
+) -> str:
+    validate_requirement_gap_report(report, run_id=run_id)
+    path = store.write_json_artifact(run_id, GAP_REPORT_FILENAME, report)
+    return store.relative(path)
+
+
+def read_requirement_gap_report(
+    *,
+    store: RuntimeStore,
+    run_id: str,
+    artifact_ref: str,
+) -> dict[str, object]:
+    path = (store.repo_root / artifact_ref).resolve()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HarnessError(
+            "requirement_gap_report_invalid",
+            f"Cannot read Requirement gap report: {artifact_ref}",
+            run_id=run_id,
+        ) from exc
+    validate_requirement_gap_report(payload, run_id=run_id)
+    return payload

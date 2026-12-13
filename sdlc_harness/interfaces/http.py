@@ -24,7 +24,7 @@ from ..application import (
     ApplicationService,
     ConfigurationService,
 )
-from ..application.action_specs import ACTION_SPECS, OVERRIDE_SETTINGS
+from ..application.action_specs import ACTION_SPECS
 from ..application.read_service import DEFAULT_RUN_LIMIT, api_capabilities
 from ..events import DEFAULT_EVENT_LIMIT, MAX_EVENT_LIMIT
 from ..core.config import Settings, load_settings, repo_root
@@ -418,8 +418,7 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
             raise HarnessError("invalid_request", f"Unsupported run action: {action}", run_id=run_id)
         required = set(spec["required"])
         optional = set(spec["optional"])
-        overrides = set(spec["overrides"])
-        _require_fields(arguments, allowed=required | optional | overrides, required=required)
+        _require_fields(arguments, allowed=required | optional, required=required)
         command_arguments: dict[str, object] = {"run_id": run_id}
         actor_argument = spec.get("actor_argument")
         if isinstance(actor_argument, str) and actor_argument:
@@ -439,13 +438,6 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
             command_arguments[key] = value
             normalized_arguments[key] = value
         settings_overrides = {"SDLC_SYNC_MODE": sync_mode}
-        for key in sorted(overrides):
-            if key not in arguments:
-                continue
-            setting_key, minimum = OVERRIDE_SETTINGS[key]
-            value = _integer_argument(arguments, key, minimum=minimum)
-            settings_overrides[setting_key] = str(value)
-            normalized_arguments[key] = value
         command = ApplicationCommand(
             name=str(spec["command"]),
             arguments=command_arguments,
@@ -754,9 +746,6 @@ def _http_status_for_error(error_code: str) -> int:
         "legacy_developer_executor_retired",
         "h_api_run_retired",
         "project_profile_required",
-        "requirement_policy_challenge_not_ready",
-        "requirement_assumption_stale",
-        "requirement_assumption_challenge_not_ready",
     }:
         return 409
     if error_code in {"operation_queue_full", "operation_manager_stopping"}:
@@ -821,13 +810,6 @@ def _sync_mode(value: object) -> str:
     if not isinstance(value, str) or value not in {"mock", "real", "both"}:
         raise HarnessError("invalid_request", "sync_mode must be `mock`, `real`, or `both`.")
     return value
-
-
-def _integer_argument(value: dict[str, object], key: str, *, minimum: int) -> int:
-    item = value.get(key)
-    if not isinstance(item, int) or isinstance(item, bool) or item < minimum:
-        raise HarnessError("invalid_request", f"{key} must be an integer >= {minimum}.")
-    return item
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from ..core.config import Settings
+from ..llm.phase_worker import require_phase_worker_pin
 from ..core.errors import HarnessError
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..core.run_state import (
@@ -21,20 +22,19 @@ from ..llm.step_review import LlmStepReviewRequired
 from .acceptance_lane import lane_state, lane_visibility, pending_checkpoint_view, pin_lane, spawn_lane
 from .design_markdown_flow import DESIGN_FLOW_VERSION, TRACE_ARTIFACT as HOC_DESIGN_TRACE, run_markdown_design
 
-# H-OC (OpenCode) runs: these statuses mean the Markdown design flow may resume from its record.
+# H-OC runs: these statuses mean the Markdown design flow may resume from its record.
 _HOC_DESIGN_RESUMABLE = frozenset({"design_paused", "design_investigating"})
 # Transport and environment failures pause (continue_run retries the same turn); everything else blocks fail-closed.
 _HOC_DESIGN_PAUSE_CODES = frozenset({"llm_transport_failed", "run_workspace_locked"})
 
 ALLOWED_DESIGN_PAUSED_ACTIONS = [
     "continue_run",
-    "restart_design",
     "get_status",
     "cancel_run",
 ]
 
 
-class HocDesignWorkflow:
+class DesignWorkflowState:
     def __init__(
         self,
         settings: Settings,
@@ -50,7 +50,64 @@ class HocDesignWorkflow:
             **dict(designer_step_review or {}),
         }
 
-    def continue_design(self, *, state: dict[str, object], run_id: str) -> dict[str, object]:
+    def _status_response(self, state: dict[str, object], *, created_new_run: bool) -> dict[str, object]:
+        return {
+            "ok": True,
+            "created_new_run": created_new_run,
+            "source_ref": state.get("source_ref"),
+            "run_id": state.get("run_id"),
+            "current_phase": state.get("current_phase"),
+            "status": state.get("status"),
+            "latest_artifacts": state.get("latest_artifacts", {}),
+            "pending_checkpoint": pending_checkpoint_view(self.store, state, state.get("pending_checkpoint")),
+            "allowed_next_actions": state.get("allowed_next_actions", []),
+            "last_sync": state.get("last_sync"),
+            "last_error": state.get("last_error"),
+            "quality_reports": state.get("quality_reports", {}),
+            "traceability_diagnostics": state.get("traceability_diagnostics", []),
+            "workspace": state.get("workspace"),
+            "summary_for_user": state.get("summary_for_user"),
+            "llm": state.get("llm"),
+            "requirement_contract_version": state.get("requirement_contract_version", "v2"),
+            REPO_DISCOVERY_CONTRACT_STATE_KEY: state.get(REPO_DISCOVERY_CONTRACT_STATE_KEY),
+            DESIGNER_CONTRACT_STATE_KEY: state.get(DESIGNER_CONTRACT_STATE_KEY),
+            UIUX_MODE_STATE_KEY: state.get(UIUX_MODE_STATE_KEY, "off"),
+            UIUX_CONTRACT_STATE_KEY: state.get(UIUX_CONTRACT_STATE_KEY, ""),
+            DESIGN_BUNDLE_STATE_KEY: state.get(DESIGN_BUNDLE_STATE_KEY),
+            VERTICAL_TRACE_STATE_KEY: state.get(VERTICAL_TRACE_STATE_KEY),
+            VERTICAL_TRACE_MODE_STATE_KEY: state.get(VERTICAL_TRACE_MODE_STATE_KEY),
+            "designer_execution": state.get("designer_execution"),
+            **lane_visibility(self.store, state),
+        }
+
+
+    def _require_requirement_checkpoint(
+        self,
+        state: dict[str, object],
+        *,
+        run_id: str,
+        checkpoint_id: str | None,
+    ) -> None:
+        if str(state.get("status")) != "waiting_requirement_approval":
+            raise HarnessError("checkpoint_not_current", f"Run is not waiting for requirement approval: {run_id}", run_id=run_id)
+        checkpoint = _dict_value(state.get("pending_checkpoint"))
+        if not checkpoint:
+            raise HarnessError("no_pending_checkpoint", f"Run does not have a pending checkpoint: {run_id}", run_id=run_id)
+        if checkpoint.get("type") != "requirement_approval":
+            raise HarnessError("checkpoint_not_current", f"Pending checkpoint is not a requirement checkpoint: {run_id}", run_id=run_id)
+        current_checkpoint_id = str(checkpoint.get("checkpoint_id") or "")
+        if checkpoint_id and checkpoint_id != current_checkpoint_id:
+            raise HarnessError("checkpoint_not_current", f"Checkpoint is not current: {checkpoint_id}", run_id=run_id)
+
+class HocDesignWorkflow(DesignWorkflowState):
+
+    def approve_checkpoint(self, *, run_id: str, checkpoint_id: str | None = None) -> dict[str, object]:
+        state = self.store.read_state(run_id)
+        self._require_requirement_checkpoint(state, run_id=run_id, checkpoint_id=checkpoint_id)
+        return self._start_hoc_design(state=state, run_id=run_id)
+
+    def continue_design(self, *, run_id: str) -> dict[str, object]:
+        state = self.store.read_state(run_id)
         if str(state.get("status") or "") not in _HOC_DESIGN_RESUMABLE:
             raise HarnessError(
                 "designer_session_not_resumable",
@@ -60,12 +117,13 @@ class HocDesignWorkflow:
         return self._run_hoc_design(run_id=run_id)
 
     def _start_hoc_design(self, *, state: dict[str, object], run_id: str) -> dict[str, object]:
-        """The owner approved the Markdown requirement of an OpenCode run: freeze it and start the Markdown design."""
+        """The owner approved the Markdown requirement of a Markdown run: freeze it and start the Markdown design."""
 
         artifacts = _dict_value(state.get("latest_artifacts"))
         for key in ("requirement_trace", "requirement_markdown_draft"):
             if not artifacts.get(key):
                 raise HarnessError("requirement_input_missing", f"The approved requirement has no {key}.", run_id=run_id)
+        require_phase_worker_pin(state.get("phase_worker_config"), run_id=run_id)
         now = utc_now_iso()
         state.update(
             {
@@ -77,10 +135,6 @@ class HocDesignWorkflow:
                 },
                 "pending_checkpoint": None,
                 "design_opencode_flow": DESIGN_FLOW_VERSION,
-                "design_opencode_model": state.get("requirement_opencode_model") or self.settings.phase1_opencode_model,
-                "design_opencode_reviewer_model": (
-                    state.get("requirement_opencode_reviewer_model") or self.settings.phase1_opencode_reviewer_model
-                ),
                 "status": "design_investigating",
                 "current_phase": "design_investigating",
                 "allowed_next_actions": list(ALLOWED_DESIGN_PAUSED_ACTIONS),
@@ -106,6 +160,7 @@ class HocDesignWorkflow:
         """Run or resume the Markdown design flow; pause on step review or transport failure, block on anything else."""
 
         state = self.store.read_state(run_id)
+        require_phase_worker_pin(state.get("phase_worker_config"), run_id=run_id)
         approved = _dict_value(state.get("approved_artifacts"))
         harness_root = self.store.repo_root
         trace = json.loads((harness_root / str(approved["requirement_trace"])).read_text(encoding="utf-8"))
@@ -119,8 +174,6 @@ class HocDesignWorkflow:
                 settings=self.settings,
                 store=self.store,
                 run_id=run_id,
-                model=str(state["design_opencode_model"]),
-                reviewer_model=str(state["design_opencode_reviewer_model"]),
                 requirement_markdown=markdown,
                 requirement_trace=trace,
                 component_roots={str(key): list(value) for key, value in roots.items()},
@@ -205,33 +258,3 @@ class HocDesignWorkflow:
         )
         self.store.write_state(state)
         return self._status_response(state, created_new_run=False)
-
-    def _status_response(self, state: dict[str, object], *, created_new_run: bool) -> dict[str, object]:
-        return {
-            "ok": True,
-            "created_new_run": created_new_run,
-            "source_ref": state.get("source_ref"),
-            "run_id": state.get("run_id"),
-            "current_phase": state.get("current_phase"),
-            "status": state.get("status"),
-            "latest_artifacts": state.get("latest_artifacts", {}),
-            "pending_checkpoint": pending_checkpoint_view(self.store, state, state.get("pending_checkpoint")),
-            "allowed_next_actions": state.get("allowed_next_actions", []),
-            "last_sync": state.get("last_sync"),
-            "last_error": state.get("last_error"),
-            "quality_reports": state.get("quality_reports", {}),
-            "traceability_diagnostics": state.get("traceability_diagnostics", []),
-            "workspace": state.get("workspace"),
-            "summary_for_user": state.get("summary_for_user"),
-            "llm": state.get("llm"),
-            "requirement_contract_version": state.get("requirement_contract_version", "v2"),
-            REPO_DISCOVERY_CONTRACT_STATE_KEY: state.get(REPO_DISCOVERY_CONTRACT_STATE_KEY),
-            DESIGNER_CONTRACT_STATE_KEY: state.get(DESIGNER_CONTRACT_STATE_KEY),
-            UIUX_MODE_STATE_KEY: state.get(UIUX_MODE_STATE_KEY, "off"),
-            UIUX_CONTRACT_STATE_KEY: state.get(UIUX_CONTRACT_STATE_KEY, ""),
-            DESIGN_BUNDLE_STATE_KEY: state.get(DESIGN_BUNDLE_STATE_KEY),
-            VERTICAL_TRACE_STATE_KEY: state.get(VERTICAL_TRACE_STATE_KEY),
-            VERTICAL_TRACE_MODE_STATE_KEY: state.get(VERTICAL_TRACE_MODE_STATE_KEY),
-            "designer_execution": state.get("designer_execution"),
-            **lane_visibility(self.store, state),
-        }

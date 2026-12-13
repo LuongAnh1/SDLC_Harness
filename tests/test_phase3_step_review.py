@@ -17,14 +17,13 @@ from sdlc_harness.llm.step_review import (
     _filesystem_path,
     _parsed_output,
 )
-from sdlc_harness.llm.client import LlmCompletion
-from sdlc_harness.core.errors import HarnessError
+from sdlc_harness.llm.types import LlmCompletion
 from sdlc_harness.storage.runtime import RuntimeStore
 
 
 class _FakeClient:
     def __init__(self, outputs: list[str]):
-        self.settings = SimpleNamespace(llm_mode="fake")
+        self.settings = SimpleNamespace()
         self.outputs = list(outputs)
         self.prompts: list[str] = []
 
