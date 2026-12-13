@@ -13,10 +13,13 @@ import pytest
 
 from sdlc_harness.application.commands import ApplicationCommand
 from sdlc_harness.application.service import ApplicationService
-from sdlc_harness.workflows import hoc_design, hoc_execution, hoc_execution_flow, hoc_plan, hoc_requirement
-from sdlc_harness.workflows.design_markdown_flow import DesignMarkdownResult
-from sdlc_harness.workflows.plan_graph_flow import PlanGraphResult
-from sdlc_harness.workflows.requirement_markdown_flow import (
+from sdlc_harness.workflows.design import workflow as hoc_design
+from sdlc_harness.workflows.execution import workflow as hoc_execution, flow as hoc_execution_flow
+from sdlc_harness.workflows.plan import workflow as hoc_plan
+from sdlc_harness.workflows.requirement import workflow as hoc_requirement
+from sdlc_harness.workflows.design.flow import DesignMarkdownResult
+from sdlc_harness.workflows.plan.flow import PlanGraphResult
+from sdlc_harness.workflows.requirement.flow import (
     ANSWERS_RECORD, MarkdownQuestionsPending, MarkdownRequirementResult,
 )
 from sdlc_harness.workspaces.agent_worktrees import AgentWorktrees

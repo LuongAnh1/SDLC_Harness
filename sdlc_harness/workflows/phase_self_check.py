@@ -1,4 +1,13 @@
-"""Stage a read-only check for a Codex Phase 1–3 turn."""
+"""Sinh lệnh tự kiểm để agent Phase 1–3 phát hiện lỗi ngay trong lượt viết.
+
+Workflow truyền hàm kiểm và dữ liệu của lượt. Với Codex, script được đặt trong
+worktree cạnh đầu ra mà agent cần kiểm.
+
+    `instruction` → ghi dữ liệu và script → agent chạy `run`
+        → đọc đầu ra đã giao → gọi hàm kiểm → in lỗi hoặc `OK`
+
+Lệnh chỉ đọc đầu vào đã định trong `docs/sdlc-local`. Mã thoát 1 báo lỗi hợp
+đồng, mã 2 báo lỗi đọc dữ liệu. Workflow quyết định khi nào được đi tiếp."""
 
 from collections.abc import Callable
 import json

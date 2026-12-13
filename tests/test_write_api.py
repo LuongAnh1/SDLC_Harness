@@ -191,7 +191,6 @@ class WriteApiTests(unittest.TestCase):
             ("approve_checkpoint", {"checkpoint_id": "cp-1"}, "approve-checkpoint"),
             ("continue_run", {}, "continue-run"),
             ("sync_run", {}, "sync-run"),
-            ("adopt_run_workspace", {}, "adopt-run-workspace"),
             ("cleanup_run_workspace", {}, "cleanup-run-workspace"),
         ]
         for index, (action, arguments, expected_command) in enumerate(cases, start=1):

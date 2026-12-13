@@ -3,9 +3,11 @@ import json
 
 import pytest
 
+from sdlc_harness.workflows import ASSETS
 from sdlc_harness.agents.execution.qa_packets import QA_LOCAL
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.workflows import hoc_qa, hoc_ux as ux
+from sdlc_harness.workflows.execution.qa import evidence as hoc_qa
+from sdlc_harness.workflows.execution.ux import dossier as ux
 
 
 @pytest.mark.parametrize(("url", "key"), [
@@ -354,7 +356,7 @@ def test_mcp_tools_require_every_pinned_package(tmp_path, package, wrong_version
 
 
 def test_fixture_gates_all_five_ux_attachments():
-    fixture = Path(hoc_qa.__file__).with_name("hoc_qa_fixture.ts.txt").read_text(encoding="utf-8")
+    fixture = (ASSETS / "hoc_qa_fixture.ts.txt").read_text(encoding="utf-8")
     call = 'if (process.env.SDLC_QA_UX === "1") await uxShots(journey.page, info, number);'
     assert fixture.index('await attach("url",') < fixture.index(call)
     for kind in ("axe", "screenshot-phone", "aria-phone", "axe-phone", "ux-error"):

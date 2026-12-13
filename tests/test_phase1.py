@@ -19,7 +19,7 @@ from sdlc_harness.sources.fixtures import UseCaseSource, load_use_case
 from sdlc_harness.sources.jira import load_jira_issue_source
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.sync.atlassian import real_sync_requirement_checkpoint
-from sdlc_harness.workflows.hoc_requirement import HocRequirementWorkflow
+from sdlc_harness.workflows.requirement.workflow import HocRequirementWorkflow
 from tests._legacy_checkpoint import saved_checkpoint
 from sdlc_harness.profiles import CURRENT_CONTRACT_PINS
 

@@ -27,15 +27,15 @@ from sdlc_harness.llm.types import LlmCompletion
 from sdlc_harness.llm.codex import CodexTurn
 from sdlc_harness.profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot
 from sdlc_harness.storage import RuntimeStore
-from sdlc_harness.workflows import acceptance_lane as lane
-from sdlc_harness.workflows import design_markdown_flow as design
-from sdlc_harness.workflows import hoc_design
-from sdlc_harness.workflows import hoc_plan
-from sdlc_harness.workflows import acceptance_runtime
-from sdlc_harness.workflows import acceptance_repair_check as repair_check
-from sdlc_harness.workflows import acceptance_stage as sa
-from sdlc_harness.workflows.acceptance_checks import parse_addendum, parse_checks, parse_review
-from sdlc_harness.workflows.acceptance_self_check import check_adapter, check_api_adapter, check_tests
+from sdlc_harness.workflows.acceptance import lane as lane
+from sdlc_harness.workflows.design import flow as design
+from sdlc_harness.workflows.design import workflow as hoc_design
+from sdlc_harness.workflows.plan import workflow as hoc_plan
+from sdlc_harness.workflows.acceptance import runtime as acceptance_runtime
+from sdlc_harness.workflows.acceptance import repair_check as repair_check
+from sdlc_harness.workflows.acceptance import stage as sa
+from sdlc_harness.workflows.acceptance.checks import parse_addendum, parse_checks, parse_review
+from sdlc_harness.workflows.acceptance.self_check import check_adapter, check_api_adapter, check_tests
 from tests.test_agent_worktrees import git as git_command
 from tests import test_agent_worktrees as worktree_fixtures
 
@@ -1008,7 +1008,7 @@ def test_unclassified_baseline_errors_go_directly_to_tester(rig, monkeypatch):
 
 
 def test_tester_report_only_defers_reproduced_missing_prerequisites():
-    from sdlc_harness.workflows.acceptance_tester_report import observations, validate_claims
+    from sdlc_harness.workflows.acceptance.tester_report import observations, validate_claims
     check = "AC-1.1"
     action = {"name": "prepare", "returned": {"httpStatus": 404}, "calls": [
         {"method": "POST", "path": "/resources", "actor": "owner", "status": 404, "body": "Route missing"}]}
@@ -1032,7 +1032,7 @@ def test_tester_report_only_defers_reproduced_missing_prerequisites():
 @pytest.mark.parametrize("same_evidence", [True, False])
 def test_tester_report_reaches_lane_without_semantic_review(rig, monkeypatch, same_evidence):
     import io
-    from sdlc_harness.workflows.acceptance_tester_report import observations
+    from sdlc_harness.workflows.acceptance.tester_report import observations
     record = {"ids": ["AC-1.1"], "status": "error", "detail": "Error: Missing acceptance prerequisite: item id",
               "actions": [{"name": "prepare", "returned": {"httpStatus": 404}, "calls": [
                   {"method": "POST", "path": "/items", "actor": "owner", "status": 404, "body": "missing"}]}]}
@@ -2059,7 +2059,7 @@ def test_adapter_self_check_answers_at_once_when_the_sandbox_cannot_stage(tmp_pa
 def test_every_event_the_acceptance_stage_emits_is_a_known_flow_event():
     # r5 2026-12-03: `AccAdapterAcceptedWithFindings` was appended but not registered; the projection stopped the run.
     import re as _re
-    from sdlc_harness.workflows import hoc_execution_flow
+    from sdlc_harness.workflows.execution import flow as hoc_execution_flow
 
     source = Path(sa.__file__).read_text(encoding="utf-8")
     emitted = set(_re.findall(r'_event\(\s*"([A-Za-z]+)"', source))

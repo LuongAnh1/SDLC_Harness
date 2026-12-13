@@ -15,10 +15,12 @@ import pytest
 from sdlc_harness.agents.execution import ux_packets as packets
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.workflows import acceptance_lane as lane
-from sdlc_harness.workflows.acceptance_checks import parse_checks
-from sdlc_harness.workflows.hoc_execution import HocExecutionWorkflow
-from sdlc_harness.workflows import hoc_execution_flow as flow, hoc_qa, hoc_ux
+from sdlc_harness.workflows.acceptance import lane as lane
+from sdlc_harness.workflows.acceptance.checks import parse_checks
+from sdlc_harness.workflows.execution.workflow import HocExecutionWorkflow
+from sdlc_harness.workflows.execution import flow as flow
+from sdlc_harness.workflows.execution.qa import evidence as hoc_qa
+from sdlc_harness.workflows.execution.ux import dossier as hoc_ux
 from tests import test_hoc_execution_flow as early, test_hoc_execution_flow_late as late, test_hoc_qa as sq
 from tests import test_hoc_ux_packets as answers
 

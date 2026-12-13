@@ -608,7 +608,7 @@ def test_product_fixes_read_a_summary_after_the_table_and_several_units_per_row(
 
 def test_known_ids_include_questions_the_design_decided():
     # r5 P35: reviewer-final cited Q-38, a Design-decided question stored as {"id": "D-33", "question_id": "Q-38"}.
-    from sdlc_harness.workflows.hoc_execution import _trace_ids
+    from sdlc_harness.workflows.execution.workflow import _trace_ids
 
     design = {"design_decisions_from_questions": [{"id": "D-33", "question_id": "Q-38"}], "units": [{"id": "U-1"}]}
     assert set(_trace_ids(design)) == {"D-33", "Q-38", "U-1"}

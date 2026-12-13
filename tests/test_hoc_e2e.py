@@ -17,10 +17,12 @@ import pytest
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.profiles import build_verification_stage_policy, get_project_profile
 from sdlc_harness.storage.runtime import RuntimeStore
-from sdlc_harness.workflows import hoc_e2e as e2e, hoc_qa_copies, hoc_ux_runtime as ux_runtime
-from sdlc_harness.workflows.hoc_qa_control import control_server
-from sdlc_harness.workflows.hoc_seed_tool import _case_server
-from sdlc_harness.workflows.hoc_seed_spec import child_env, run as run_seed_spec, seed_spec_environment
+from sdlc_harness.workflows.execution import e2e as e2e
+from sdlc_harness.workflows.execution.qa import copies as hoc_qa_copies
+from sdlc_harness.workflows.execution.ux import runtime as ux_runtime
+from sdlc_harness.workflows.execution.qa.control import control_server
+from sdlc_harness.workflows.execution.seed_tool import _case_server
+from sdlc_harness.workflows.execution.seed_spec import child_env, run as run_seed_spec, seed_spec_environment
 
 RUN = "run_20261128_120000_00000003"
 POLICY = build_verification_stage_policy(project=get_project_profile("typescript_fullstack_v1"))
@@ -146,7 +148,7 @@ def test_a_fresh_database_session_recreates_the_run_database_before_migrations(s
     """Owner 2026-11-30 (r4 epoch 4): QA sessions and evidence runs start from migrations and the seed alone; S4's
     sessions keep the database as it is."""
 
-    from sdlc_harness.workflows import hoc_qa_copies
+    from sdlc_harness.workflows.execution.qa import copies as hoc_qa_copies
 
     store, root, seen, _ = session
     recreated = []
@@ -316,7 +318,7 @@ def test_chrome_prefers_installed_google_chrome(tmp_path, monkeypatch, install):
 
 
 def test_recreate_database_drops_and_creates_the_run_database_from_the_maintenance_database(tmp_path, monkeypatch):
-    from sdlc_harness.workflows import hoc_qa_copies
+    from sdlc_harness.workflows.execution.qa import copies as hoc_qa_copies
 
     calls = []
     monkeypatch.setattr(hoc_qa_copies, "_run_bounded",

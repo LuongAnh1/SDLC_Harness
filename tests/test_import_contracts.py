@@ -47,8 +47,8 @@ class ImportContractTests(unittest.TestCase):
             "print(*sorted(name for name in sys.modules if name.startswith('sdlc_harness.')), sep=chr(10))"
         )
         for module in (
-            "requirement_markdown_flow", "design_markdown_flow", "plan_graph_flow",
-            "hoc_requirement", "hoc_design", "hoc_plan", "hoc_execution", "hoc_execution_flow", "acceptance_lane",
+            "requirement.flow", "design.flow", "plan.flow",
+            "requirement.workflow", "design.workflow", "plan.workflow", "execution.workflow", "execution.flow", "acceptance.lane",
         ):
             entry = f"sdlc_harness.workflows.{module}"
             with self.subTest(entry=entry):

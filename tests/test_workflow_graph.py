@@ -16,10 +16,10 @@ from sdlc_harness.llm.phase_worker import pin_phase_worker
 from sdlc_harness.profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.workflows import graph
-from sdlc_harness.workflows.hoc_design import HocDesignWorkflow
-from sdlc_harness.workflows.hoc_plan import HocPlanWorkflow
-from sdlc_harness.workflows.hoc_requirement import HocRequirementWorkflow
-from sdlc_harness.workflows.hoc_execution import HocExecutionWorkflow
+from sdlc_harness.workflows.design.workflow import HocDesignWorkflow
+from sdlc_harness.workflows.plan.workflow import HocPlanWorkflow
+from sdlc_harness.workflows.requirement.workflow import HocRequirementWorkflow
+from sdlc_harness.workflows.execution.workflow import HocExecutionWorkflow
 
 PACKAGE = Path(__file__).resolve().parents[1] / "sdlc_harness"
 WORKFLOW_CLASSES = {

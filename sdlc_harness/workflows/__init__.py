@@ -1,6 +1,19 @@
-﻿"""Điều phối vòng đời SDLC, checkpoint và chuyển trạng thái của run.
+﻿"""Điều phối một run từ lúc nhận use case đến khi owner duyệt kết quả thực thi.
 
-Các workflow Phase 1-4 kết nối source, agent, validator, workspace, artifact,
-verification và sync theo thứ tự nghiệp vụ. Đây là nơi sở hữu flow; transport
-và agent riêng lẻ không được tự chuyển phase hoặc bỏ qua checkpoint.
-"""
+`run_intake.py` nhận và ghim nguồn. `graph.py` ánh xạ trạng thái sang lệnh có thể gọi.
+Trong `requirement/`, `design/`, `plan/` và `execution/`, `workflow.py` xử lý lệnh
+owner và checkpoint, còn `flow.py` điều phối các lượt agent. `acceptance/` chạy luồng
+nghiệm thu song song khi được bật. Các script dùng chung nằm trong `assets/`.
+
+    `requirement_drafting` → [`waiting_requirement_clarification`] → `waiting_requirement_approval`
+        → `design_investigating` → `waiting_design_approval`
+        → `implementation_planning` → `waiting_implementation_plan_review`
+        → `hoc_executing` → [`waiting_hoc_base_review` → `hoc_executing`]
+        → `waiting_hoc_execution_review` → `hoc_execution_approved`
+
+Các bước trong ngoặc vuông phụ thuộc vào câu hỏi hoặc cấu hình run. Chỉ lệnh duyệt
+của owner mới thông qua checkpoint. Workflow ghi nguyên nhân khi phải dừng."""
+
+from pathlib import Path
+
+ASSETS = Path(__file__).resolve().parent / "assets"

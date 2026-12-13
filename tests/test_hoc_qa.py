@@ -14,11 +14,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from sdlc_harness.workflows import ASSETS
 from sdlc_harness.agents.execution import qa_packets as packets
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.llm.codex import forbidden_command
-from sdlc_harness.workflows import hoc_qa as qa, hoc_qa_runtime as runtime
-from sdlc_harness.workflows import hoc_execution_flow as flow
+from sdlc_harness.workflows.execution.qa import evidence as qa, runtime as runtime
+from sdlc_harness.workflows.execution import flow as flow
 from tests import test_hoc_execution_flow as early
 from tests import test_hoc_execution_flow_late as late
 
@@ -286,7 +287,7 @@ def test_reseed_control_runs_the_profile_seed_on_the_sessions_database_behind_a_
     from urllib.error import HTTPError
     from urllib.request import Request, urlopen
 
-    from sdlc_harness.workflows import hoc_qa_control as control
+    from sdlc_harness.workflows.execution.qa import control as control
 
     ran = []
 
@@ -306,8 +307,8 @@ def test_reseed_control_runs_the_profile_seed_on_the_sessions_database_behind_a_
     assert ran == [(["npm", "run", "db:seed"], admin)]
     with control.control_server(tmp_path, admin, env={}, argv=None) as keys:
         assert keys == {}  # a profile without a seed command offers no reseed()
-    fixture = Path(runtime.__file__).with_name("hoc_qa_fixture.ts.txt").read_text(encoding="utf-8")
-    checker = Path(runtime.__file__).with_name("hoc_qa_source.cjs").read_text(encoding="utf-8")
+    fixture = (ASSETS / "hoc_qa_fixture.ts.txt").read_text(encoding="utf-8")
+    checker = (ASSETS / "hoc_qa_source.cjs").read_text(encoding="utf-8")
     assert "export async function reseed()" in fixture and '"reseed"' in checker
     assert "await reseed()" in packets.qa_packet(["SC-1"], "facts.json", "npx playwright test")
 
@@ -358,7 +359,7 @@ def _sized_copies(memory, built, cost=400, gates=None):
     """A copies session where each copy started takes `cost` MB of the fake free RAM; `gates` collects the browser
     queue the batch hands it."""
 
-    from sdlc_harness.workflows.hoc_qa_copies import Copies
+    from sdlc_harness.workflows.execution.qa.copies import Copies
 
     @contextmanager
     def copies(root, names, browser_gate=None):
@@ -574,7 +575,7 @@ def test_a_paused_turn_stops_the_run_when_free_ram_never_comes_back(workspace, m
 
 
 def test_memory_guard_grants_one_claim_per_window_of_steady_samples():
-    from sdlc_harness.workflows import hoc_resources
+    from sdlc_harness.workflows.execution import resources as hoc_resources
 
     values = iter([5000] * 6 + [100, 5000, 5000])
     guard = hoc_resources.MemoryGuard(reserve_mb=1000, floor_mb=200, probe=lambda: next(values))
@@ -590,7 +591,7 @@ def test_memory_guard_grants_one_claim_per_window_of_steady_samples():
 
 
 def test_app_copy_ports_skip_used_ones_and_stay_per_run():
-    from sdlc_harness.workflows import hoc_qa_copies as copies
+    from sdlc_harness.workflows.execution.qa import copies as copies
 
     taken = set()
     first = copies.pick_ports("run_a", 4, free=lambda port: port not in taken)
@@ -629,7 +630,7 @@ def test_calibration_measures_the_free_ram_drop_of_one_browser_visit_and_cleans_
 
 def test_qa_group_session_gives_each_copy_its_own_read_only_role(tmp_path, monkeypatch):
     from contextlib import contextmanager
-    from sdlc_harness.workflows import hoc_qa_copies as copies_module
+    from sdlc_harness.workflows.execution.qa import copies as copies_module
 
     calls = []
 
@@ -654,7 +655,7 @@ def test_qa_group_session_gives_each_copy_its_own_read_only_role(tmp_path, monke
     monkeypatch.setattr(copies_module, "app_copies", app_copies)
     monkeypatch.setattr(runtime, "_node", lambda: "fake-node")
     monkeypatch.setattr(runtime, "_run_bounded", command)
-    from sdlc_harness.workflows.hoc_resources import BrowserQueue
+    from sdlc_harness.workflows.execution.resources import BrowserQueue
 
     with runtime.qa_group_session(tmp_path, ["qa-g1", "qa-g2"], store=None, run_id="run",
                                   verification_policy=None, browser_gate=BrowserQueue(probe=lambda: 9000)) as envs:
@@ -705,7 +706,7 @@ def test_turn_alerts_flag_r4_epoch_3s_slow_groups_and_time_limits():
 def test_browser_slots_follow_the_binomial_tail():
     """Owner 2026-11-30 (step5c model): B(n) = least k >= 1 with P(X > k) <= 5 %, X ~ Binomial(n, d)."""
 
-    from sdlc_harness.workflows import hoc_resources
+    from sdlc_harness.workflows.execution import resources as hoc_resources
 
     assert [hoc_resources.browser_slots(n, 0.08) for n in range(1, 6)] == [1, 1, 1, 1, 2]
     assert hoc_resources.browser_slots(4, 0.2) == 2 and hoc_resources.browser_slots(3, 0.2) == 2
@@ -719,7 +720,7 @@ def test_browser_queue_lets_runs_wait_in_line_for_ram_and_frees_a_dead_holders_s
     import threading
     import time
 
-    from sdlc_harness.workflows import hoc_resources
+    from sdlc_harness.workflows.execution import resources as hoc_resources
 
     memory = {"free": 2000}
     queue = hoc_resources.BrowserQueue(probe=lambda: memory["free"], interval=0.01)
@@ -758,8 +759,8 @@ def test_control_server_serves_browser_slots_behind_its_token(tmp_path):
     from urllib.error import HTTPError
     from urllib.request import Request, urlopen
 
-    from sdlc_harness.workflows import hoc_qa_control as control
-    from sdlc_harness.workflows import hoc_resources
+    from sdlc_harness.workflows.execution.qa import control as control
+    from sdlc_harness.workflows.execution import resources as hoc_resources
 
     queue = hoc_resources.BrowserQueue(probe=lambda: 9000, interval=0.01)
     with control.control_server(tmp_path, "postgresql://a@127.0.0.1:5444/db", env={}, argv=None,
@@ -950,7 +951,7 @@ def test_self_check_accepts_a_failing_journey_of_a_product_defect_sc(tmp_path, m
     """r4 SQ epoch 3: qa-g1 answered SC-1 product_defect (U-24 returned 400) and the tool still asked for a green run;
     the turn gate never runs journeys, so a product_defect SC's failing run is a note, not an issue."""
 
-    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+    from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     planned, _ = qa.build_scenarios(REQ, DESIGN, MARKDOWN)
     local = tmp_path / packets.QA_LOCAL
@@ -986,7 +987,7 @@ def test_self_check_accepts_a_failing_journey_of_a_product_defect_sc(tmp_path, m
 def test_self_check_reports_exactly_the_gate_issues(tmp_path, monkeypatch, case):
     """The agent's self-check runs the gates' own code: QA1 scope, QA2/QA3 static, QA3-QA7 on a journey run, QA8."""
 
-    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+    from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     planned, _ = qa.build_scenarios(REQ, DESIGN, MARKDOWN)
     local = tmp_path / packets.QA_LOCAL
@@ -1019,7 +1020,7 @@ def test_self_check_reports_exactly_the_gate_issues(tmp_path, monkeypatch, case)
 
 
 def test_qa_prompt_names_the_gate_rules_and_the_self_check_tool():
-    checker = Path(runtime.__file__).with_name("hoc_qa_source.cjs").read_text(encoding="utf-8")
+    checker = (ASSETS / "hoc_qa_source.cjs").read_text(encoding="utf-8")
     deny = re.search(r"const deny = new Set\(\[(.*?)\]\)", checker).group(1)
     assert tuple(re.findall(r'"([^"]+)"', deny)) == packets.QA_DENIED_NAMES
     packet = packets.qa_packet(["SC-1"], "facts.json", "npx playwright test", role="qa-g2")
@@ -1097,13 +1098,13 @@ def test_qa_session_stages_readonly_fixture_and_drops_role(tmp_path, monkeypatch
         config = (tmp_path / packets.QA_CONFIG).read_text(encoding="utf-8")
         assert 'trace: "on"' in config and "webServer: undefined" in config
         tool = (tmp_path / packets.QA_SELF_CHECK).read_text(encoding="utf-8")  # the gates, as a tool in the session
-        assert "from sdlc_harness.workflows.hoc_qa_selfcheck import main" in tool
+        assert "from sdlc_harness.workflows.execution.qa.self_check import main" in tool
         assert repr(os.path.abspath(sys.executable)) in tool  # re-runs itself with the Harness's Python
     assert calls == ["create", "drop"]
     assert not list((tmp_path / packets.QA_LOCAL).iterdir())
 
     # A killed run left the Harness's own files: identical text is reused, edited text still stops the session.
-    fixture = Path(runtime.__file__).with_name("hoc_qa_fixture.ts.txt").read_text(encoding="utf-8")
+    fixture = (ASSETS / "hoc_qa_fixture.ts.txt").read_text(encoding="utf-8")
     (tmp_path / packets.QA_LOCAL / "harness.ts").write_text(fixture, encoding="utf-8")
     with runtime.qa_session(tmp_path, store=None, run_id="run", verification_policy=None):
         pass
@@ -1216,7 +1217,7 @@ def test_a_qa_reviewer_retry_names_what_was_unreadable(workspace, monkeypatch):
     """r4 epoch 4 (owner 2026-11-30): reviewers g1 and g2 wrote product_defect; the format-only retry told them nothing,
     they wrote it again and the run stopped."""
 
-    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+    from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     reviews, labels = [], []
     monkeypatch.setattr(qa, "label_image", lambda path, label: labels.append((path.name, label)) or True)
@@ -1293,7 +1294,7 @@ def test_reviewer_self_check_reads_the_table_from_standard_input(tmp_path, monke
     """A QA reviewer's sandbox is read-only: it pipes its table to `self_check.py reviewer-qa-g<n> --review -`."""
 
     import io
-    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+    from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     local = tmp_path / packets.QA_LOCAL
     local.mkdir(parents=True)
@@ -1312,7 +1313,7 @@ def test_reviewer_self_check_reads_the_table_from_standard_input(tmp_path, monke
 def test_ux_self_check_reviewer_reads_staged_facts_and_stdin(tmp_path, monkeypatch, capsys, mode):
     import io
     from sdlc_harness.agents.execution.ux_packets import UX_CHECK
-    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+    from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     check = tmp_path / UX_CHECK
     check.parent.mkdir(parents=True)
@@ -1339,7 +1340,7 @@ def test_ux_self_check_reviewer_reads_staged_facts_and_stdin(tmp_path, monkeypat
 
 def test_ux_self_check_fixes_reads_draft_and_runs_scope_gate_on_changed_files(tmp_path, monkeypatch, capsys):
     from sdlc_harness.agents.execution.ux_packets import UX_CHECK
-    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+    from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     check = tmp_path / UX_CHECK
     check.parent.mkdir(parents=True)

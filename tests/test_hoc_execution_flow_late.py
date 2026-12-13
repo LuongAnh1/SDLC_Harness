@@ -16,9 +16,9 @@ import pytest
 
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.verification.runner import HARNESS_LANE_STAGES, VerificationResult, VerificationStageResult
-from sdlc_harness.workflows import hoc_execution_flow as flow
-from sdlc_harness.workflows import hoc_finding_edits
-from sdlc_harness.workflows.hoc_execution_report import execution_metrics
+from sdlc_harness.workflows.execution import flow as flow
+from sdlc_harness.workflows.execution import finding_edits as hoc_finding_edits
+from sdlc_harness.workflows.execution.report import execution_metrics
 from tests import test_hoc_execution_flow as early
 
 pytestmark = early.pytestmark

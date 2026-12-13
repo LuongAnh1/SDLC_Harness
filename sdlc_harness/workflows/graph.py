@@ -1,4 +1,13 @@
-"""Public H-OC workflow nodes and dashboard stages."""
+"""Mô tả các trạng thái công khai của run và lệnh hợp lệ tại mỗi trạng thái.
+
+CLI, dịch vụ và dashboard dùng chung các nút trong `NODES`. Mỗi nút cho biết
+phase, loại công việc, lệnh tiếp tục và checkpoint mà owner có thể duyệt.
+
+    State → `node_for_run` → `node_for` → nút hiện tại
+    `dashboard_workflow` → ánh xạ phase và trạng thái sang công đoạn hiển thị
+
+Run thiếu dấu nhận diện luồng hoặc trạng thái không có trong bảng có thể trả về
+`None`. Run bị chặn trong Phase 4 có đường tiếp tục riêng."""
 
 from __future__ import annotations
 

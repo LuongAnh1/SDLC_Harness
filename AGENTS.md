@@ -37,7 +37,20 @@ UC text
 
 ## Việc đang làm (cập nhật 13-12-2026)
 
-**Khai tử H-API và OpenCode: xong R1–R4.** Việc kế: anh duyệt commit R4, rồi chọn việc tiếp (xem "Việc treo").
+**Tổ chức lại mã nguồn (13-12, nhánh `refactor/agents-by-phase`, tách từ `57a70b5`, chưa push).** Chia `agents/` và
+`workflows/` theo phase, chú thích đầu file bằng tiếng Việt kèm sơ đồ luồng (kiểu waku-agent), Codex làm theo brief
+`docs/maintenance/codex-tools/task-agents-reorg.md` và `task-workflows-reorg.md` với skill ponytail.
+
+- `e2ef04f`: `agents/` → `requirement/`, `design/`, `plan/`, `execution/`. Bộ đầy đủ 1.320 qua, 5 bỏ qua, 1 hỏng chập
+  chờn (ca 401 `test_write_api.py`); `clean_check.sh` xanh.
+- Bước 1 `workflows/` (commit kế): `requirement|design|plan|execution/{workflow,flow}.py`, `execution/qa|ux/`,
+  `acceptance/`, `assets/`; xóa lệnh `adopt-run-workspace` (chỉ phục vụ run H-API cũ). Không đổi chuỗi lưu trong
+  state/artifact/journal; launcher trong `audit/` của run cũ giữ đường dẫn module cũ (không chạy lại), mọi launcher
+  đang dùng được sinh lại trước khi chạy, nên N6 chạy tiếp được.
+- Việc kế: bước 2 tách `execution/flow.py` (khoảng 4.400 dòng, một class `_Execution`) theo stage; làm riêng, có
+  bộ test đầy đủ.
+
+**Khai tử H-API và OpenCode: xong R1–R4.** R4 đã commit (`57a70b5` Harness, `54a693c` Niko), chưa push.
 
 - Nhánh `feature/h-api-retirement`, đã push tới `0a72f86`; chưa mở PR, chưa merge. Nhánh tách từ
   `feature/l5.1.8-plan-entity-units` (origin ở `0c9bcb4`) nên chứa thêm `a0026ea`, `6bf8843`, `c4c64ee`.
@@ -45,8 +58,7 @@ UC text
   `docs/maintenance/2026-12-01-h-api-retirement-execution-plan.md`; brief giao Codex ở `docs/maintenance/codex-tools/task-r*.md`.
 - R4 (13-12): viết lại `README.md`, file này và handoff của Niko; chuyển `docs/phase-1` … `docs/phase-4`,
   `docs/platform-api-dashboard/`, `docs/role-specific-agent-loop-upgrade/` vào `docs/archive/h-api/`, tool OpenCode
-  `docs/evaluation/tools/oc_*` vào `docs/archive/opencode/tools/`. `README.md`, `AGENTS.md` và `../Niko_Agent/AGENTS.md`
-  chưa commit.
+  `docs/evaluation/tools/oc_*` vào `docs/archive/opencode/tools/`.
 - Hiện trạng code:
   - `SDLC_PHASE_WORKER` và `SDLC_HOC_WORKER` chỉ nhận `codex` (mặc định). Đã xóa H-API (`phase1–4`, `phase4_*`,
     `approval.py`, agent H-API, `llm/client.py`, `llm/fake.py`), OpenCode (`llm/opencode.py`), Code Review và
@@ -200,11 +212,12 @@ python -m sdlc_harness.cli <action> --run-id $R --runtime-root "$SDLC_RUNTIME_RO
 
 ## Bố cục package
 
-- `workflows/`: `graph.py` (state machine, 4 stage H-OC). Lối vào: `run_intake.py` (tạo run, `get-status`,
-  `sync-run`), `hoc_requirement.py`, `hoc_design.py`, `hoc_plan.py`, `hoc_execution.py` (owner action, checkpoint).
-  Luồng: `requirement_markdown_flow.py`, `design_markdown_flow.py`, `plan_graph_flow.py`, `hoc_execution_flow.py`
-  (S0–S6), `hoc_qa*.py`, `hoc_ux*.py`, `hoc_e2e.py`, `hoc_seed_*`, `acceptance_*.py` (luồng nghiệm thu, SA),
-  `hoc_resources.py` (RAM), `workspace_*.py`.
+- `workflows/` (chia theo phase, bản đồ và sơ đồ trạng thái ở `workflows/__init__.py`): dùng chung `graph.py` (trạng
+  thái, lệnh hợp lệ), `run_intake.py` (tạo run, `get-status`, `sync-run`), `phase_self_check.py`, `workspace_cleanup.py`.
+  Mỗi phase `requirement/`, `design/`, `plan/`, `execution/` có `workflow.py` (lệnh owner, checkpoint) và `flow.py`
+  (vòng gọi agent; `execution/flow.py` là S0–S6, khoảng 4.400 dòng, sẽ tách ở bước 2). `execution/` còn `qa/` (SQ),
+  `ux/` (SU), `report.py`, `e2e.py`, `seed_*.py`, `resources.py` (RAM), `turn_selfcheck.py`, `finding_edits.py`;
+  `acceptance/` (luồng nghiệm thu, SA); `assets/` (script `.ts.txt`, `.cjs` chép vào H).
 - `agents/` (chia theo phase, bản đồ phase → vai → file ở `agents/__init__.py`): `requirement/` (`trace.py`,
   `source_tools.py`, `answers.py`, prompt), `design/` (`trace.py`, `self_check.py`, prompt), `plan/` (`task_graph.py`,
   `planner.py`, prompt), `execution/` (`packets.py`, `qa_packets.py`, `ux_packets.py`, `merge_queue.py`,

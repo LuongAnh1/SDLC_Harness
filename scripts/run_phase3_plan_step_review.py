@@ -17,7 +17,7 @@ if hasattr(sys.stdout, "reconfigure"):
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.profiles import require_run_command_allowed
-from sdlc_harness.workflows.hoc_plan import HocPlanWorkflow
+from sdlc_harness.workflows.plan.workflow import HocPlanWorkflow
 
 
 def main() -> int:

@@ -22,7 +22,7 @@ JOURNEY = re.compile(r"tests/qa/sc-([1-9][0-9]*)\.qa\.ts")
 QA_CONFIG = "docs/sdlc-local/qa/playwright.qa.config.ts"
 QA_LOCAL = "docs/sdlc-local/qa"
 # The SQ gates as a tool the agent runs before it answers (owner 2026-11-29: parallel sessions cannot learn the gate
-# rules from each other, so every machine check is a tool in the session; workflows/hoc_qa_selfcheck.py).
+# rules from each other, so every machine check is a tool in the session; workflows/execution/qa/self_check.py).
 QA_SELF_CHECK = "docs/sdlc-local/qa/self_check.py"
 
 
@@ -37,7 +37,7 @@ def answer_draft(role: str) -> str:
     """Where a QA role writes its draft answer for the self-check (ignored by Git, allowed by QA1)."""
 
     return f"{QA_LOCAL}/answer-{role}.md"
-# Must equal `deny` in workflows/hoc_qa_source.cjs (tests compare them).
+# Must equal `deny` in workflows/assets/hoc_qa_source.cjs (tests compare them).
 QA_DENIED_NAMES = ("require", "eval", "Function", "process", "module", "global", "globalThis", "Deno", "Bun")
 QA_RESULT = ("SC", "Spec", "Status", "Evidence")
 # design_deviation (owner 2026-11-30, U-24/F-1): the product differs from the Design but still meets the AC; it is

@@ -16,7 +16,7 @@ from sdlc_harness.agents.execution.merge_queue import GateResult
 from sdlc_harness.llm.types import LlmCompletion
 from sdlc_harness.llm.codex import CodexTurn
 from sdlc_harness.profiles import build_verification_stage_policy
-from sdlc_harness.workflows import hoc_execution_flow as flow
+from sdlc_harness.workflows.execution import flow as flow
 from tests import test_agent_worktrees as fixtures
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is required")

@@ -19,8 +19,8 @@ from sdlc_harness.agents.requirement.trace import (
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.llm.phase_worker import CodexPhaseWorker, final_answer, pin_phase_worker
-from sdlc_harness.workflows.hoc_requirement import HocRequirementWorkflow
-from sdlc_harness.workflows.requirement_markdown_flow import (
+from sdlc_harness.workflows.requirement.workflow import HocRequirementWorkflow
+from sdlc_harness.workflows.requirement.flow import (
     _DRAFT_STAGE,
     _MarkdownFlow,
     agent_decisions,

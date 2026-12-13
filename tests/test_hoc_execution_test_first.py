@@ -7,7 +7,7 @@ import pytest
 
 from sdlc_harness.agents.execution import packets
 from sdlc_harness.agents.execution.merge_queue import GateResult
-from sdlc_harness.workflows import hoc_execution_flow as flow
+from sdlc_harness.workflows.execution import flow as flow
 from tests import test_hoc_execution_flow as early
 from tests import test_hoc_execution_flow_late as late
 

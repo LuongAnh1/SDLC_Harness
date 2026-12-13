@@ -17,7 +17,7 @@ from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.interfaces.cli import _settings_from_args, build_parser, command_from_args
 from sdlc_harness.profiles import build_profile_snapshot
 from sdlc_harness.storage.runtime import RuntimeStore
-from sdlc_harness.workflows.requirement_markdown_flow import ANSWERS_RECORD
+from sdlc_harness.workflows.requirement.flow import ANSWERS_RECORD
 
 
 class ApplicationCommandTests(unittest.TestCase):
@@ -283,7 +283,6 @@ class ApplicationServiceTests(unittest.TestCase):
         cases = [
             ("approve-checkpoint", {"run_id": "run_1"}),
             ("continue-run", {"run_id": "run_1"}),
-            ("adopt-run-workspace", {"run_id": "run_1"}),
         ]
 
         with (
@@ -291,7 +290,6 @@ class ApplicationServiceTests(unittest.TestCase):
             patch("sdlc_harness.application.service.HocDesignWorkflow") as phase_two,
             patch("sdlc_harness.application.service.HocPlanWorkflow") as phase_three,
             patch("sdlc_harness.application.service.HocExecutionWorkflow") as phase_four,
-            patch("sdlc_harness.application.service.WorkspaceAdoptionWorkflow") as adoption,
         ):
             for name, arguments in cases:
                 with self.subTest(command=name):
@@ -299,7 +297,7 @@ class ApplicationServiceTests(unittest.TestCase):
                         self.service.execute(self.command(name, arguments))
                     self.assertEqual(context.exception.error_code, "legacy_execution_profile_retired")
 
-        for workflow_type in (phase_one, phase_two, phase_three, phase_four, adoption):
+        for workflow_type in (phase_one, phase_two, phase_three, phase_four):
             workflow_type.assert_not_called()
 
 
@@ -543,10 +541,9 @@ class ApplicationServiceTests(unittest.TestCase):
         self.write_state(hoc=False, status="implementation_validation_step_review_required")
         self.assert_h_api_refusal("continue-run", step_review=True)
 
-    def test_h_api_allows_cleanup_and_refuses_approval_and_adoption(self) -> None:
+    def test_h_api_allows_cleanup_and_refuses_approval(self) -> None:
         self.write_state(hoc=False)
         self.assert_h_api_refusal("approve-checkpoint", checkpoint_id="checkpoint_1")
-        self.assert_h_api_refusal("adopt-run-workspace")
         with patch("sdlc_harness.application.service.WorkspaceCleanupWorkflow") as cleanup:
             cleanup.return_value.cleanup.return_value = {"ok": True}
             self.service.execute(self.command("cleanup-run-workspace", {"run_id": "run_1"}))

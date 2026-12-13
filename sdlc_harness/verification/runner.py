@@ -381,7 +381,7 @@ class VerificationRunner:
                 for _, step_argv in command_steps:
                     portable = (spec.stage_id == "browser_e2e" and seed_test_env
                                 and any((target_root / "tests/e2e").rglob("*.seed.spec.ts")))
-                    from ..workflows.hoc_seed_spec import seed_spec_environment
+                    from ..workflows.execution.seed_spec import seed_spec_environment
                     with (seed_spec_environment(seed_test_env) if portable else nullcontext({})) as case:
                         completed_step = _run_bounded(
                             step_argv, cwd=str(stage_cwd), env={**env, **case}, timeout=spec.timeout_seconds,

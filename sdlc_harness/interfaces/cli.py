@@ -111,10 +111,6 @@ def build_parser() -> argparse.ArgumentParser:
     _add_sync_mode_argument(answer_markdown)
     answer_markdown.add_argument("--runtime-root", default=None)
 
-    adopt_workspace = subparsers.add_parser("adopt-run-workspace")
-    adopt_workspace.add_argument("--run-id", required=True)
-    adopt_workspace.add_argument("--runtime-root", default=None)
-
     cleanup_workspace = subparsers.add_parser("cleanup-run-workspace")
     cleanup_workspace.add_argument("--run-id", required=True)
     cleanup_workspace.add_argument("--runtime-root", default=None)
@@ -151,7 +147,6 @@ _COMMAND_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "adjust-budget": ("run_id", "budget_id", "limit", "reason"),
     "approve-checkpoint": ("run_id", "checkpoint_id"),
     "answer-markdown-questions": ("run_id", "answers", "answered_by"),
-    "adopt-run-workspace": ("run_id",),
     "cleanup-run-workspace": ("run_id",),
 }
 
