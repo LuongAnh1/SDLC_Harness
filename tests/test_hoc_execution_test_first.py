@@ -7,7 +7,8 @@ import pytest
 
 from sdlc_harness.agents.execution import packets
 from sdlc_harness.agents.execution.merge_queue import GateResult
-from sdlc_harness.workflows.execution import flow as flow
+from sdlc_harness.workflows.execution import flow
+from sdlc_harness.workflows.execution.engine import shared
 from tests import test_hoc_execution_flow as early
 from tests import test_hoc_execution_flow_late as late
 
@@ -346,7 +347,7 @@ def test_resume_preserves_the_test_first_boundary(workspace, resume):
 
     def worker(role, root, packet, read_only):
         if resume == "interrupted_t" and "Test-first step T." in packet:
-            assert packet.startswith(flow._INTERRUPT)
+            assert packet.startswith(shared._INTERRUPT)
             assert (root / path).read_text() == "partial\n"
         return None
 

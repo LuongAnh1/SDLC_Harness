@@ -26,7 +26,7 @@ from ....agents.execution.qa_packets import QA_LOCAL
 from ....core.errors import HarnessError
 from ....llm.codex import CodexMcp
 from ....verification.runner import _run_bounded
-from ..e2e import integration_e2e_session
+from ..engine.e2e import integration_e2e_session
 from ..qa.control import control_server, seed_argv
 from ..qa.copies import _stop, _wait_up, pick_ports
 from ..qa.runtime import isolated_env, readonly_role

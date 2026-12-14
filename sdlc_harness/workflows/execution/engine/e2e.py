@@ -23,12 +23,12 @@ import time
 from typing import Literal, Protocol, TypedDict
 from uuid import uuid4
 
-from ...agents.execution.qa_packets import QA_LOCAL
-from ...core.errors import HarnessError
-from ...profiles import VerificationStagePolicy
-from ...storage.runtime import RuntimeStore
-from ...verification.registry import resolve_verification_stage_specs
-from ...verification.runner import VerificationRunner, _kill_process_tree, _run_bounded, _run_scoped_env
+from ....agents.execution.qa_packets import QA_LOCAL
+from ....core.errors import HarnessError
+from ....profiles import VerificationStagePolicy
+from ....storage.runtime import RuntimeStore
+from ....verification.registry import resolve_verification_stage_specs
+from ....verification.runner import VerificationRunner, _kill_process_tree, _run_bounded, _run_scoped_env
 
 AGENT_CONFIG = "docs/sdlc-local/playwright.harness.config.ts"
 _HOLD_CONFIG = "docs/sdlc-local/playwright.hold.config.ts"
@@ -146,7 +146,7 @@ def fresh_run_database(root: Path, *, run_id: str, verification_policy: Verifica
     """Start the run's database and recreate it empty, so the next migrations and seed fill it alone (owner
     2026-11-30 for QA runs; 2026-12-01 for every pipeline: red journeys left published rows that broke an e2e spec)."""
 
-    from .qa.copies import recreate_database  # imports this module
+    from ..qa.copies import recreate_database  # imports this module
 
     ready = VerificationRunner().run_harness_stages(
         target_path=root, run_id=run_id, verification_policy=verification_policy, stage_ids=("database_ready",),
@@ -304,7 +304,7 @@ def run_selected_tests(
                 try:
                     env = {**os.environ, **scoped, **seed_env}
                     portable = path.name.endswith(".seed.spec.ts")
-                    from .seed_spec import child_env, seed_spec_environment
+                    from ..agent_tools.seed_spec import child_env, seed_spec_environment
                     with (seed_spec_environment(seed_env) if portable else nullcontext({})) as case:
                         result = _run_bounded(
                             argv, cwd=str(root), timeout=spec.timeout_seconds,

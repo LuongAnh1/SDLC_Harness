@@ -13,8 +13,8 @@ import hashlib
 import json
 import subprocess
 
-from .. import ASSETS
-from ...agents.execution import merge_queue as git, packets
+from ... import ASSETS
+from ....agents.execution import merge_queue as git, packets
 
 
 def targets(findings):

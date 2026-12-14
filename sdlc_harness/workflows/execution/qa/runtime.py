@@ -24,7 +24,7 @@ from ... import ASSETS
 from ....agents.execution.qa_packets import QA_CONFIG, QA_LOCAL, QA_SELF_CHECK
 from ....core.errors import HarnessError
 from ....verification.runner import _run_bounded
-from ..e2e import _npx, integration_e2e_session
+from ..engine.e2e import _npx, integration_e2e_session
 from .control import control_server, seed_argv
 
 OUTPUT = "test-results/hoc-qa"
@@ -284,7 +284,7 @@ def calibrate_browser(root, env, *, probe=None, interval=0.5, timeout=180):
 
     from threading import Event, Thread
 
-    from ..resources import free_ram_mb
+    from .resources import free_ram_mb
 
     probe = probe or free_ram_mb
     local = root / QA_LOCAL

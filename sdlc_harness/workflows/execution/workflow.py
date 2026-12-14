@@ -33,18 +33,17 @@ from ...workspaces.agent_worktrees import AgentWorktrees, make_merge_gate
 from ..acceptance.lane import lane_root
 from ..acceptance.runtime import cleanup_staged_sources
 from ..acceptance.stage import EVIDENCE_JSON as SA_JSON, EVIDENCE_MD as SA_MD
-from .e2e import integration_e2e_session, run_selected_tests
+from .engine.e2e import integration_e2e_session, run_selected_tests
 from .qa.control import seed_argv
-from .seed_tool import seed_test_session
+from .agent_tools.seed_tool import seed_test_session
 from .qa.runtime import calibrate_browser, qa_group_session, qa_session
 from .ux.dossier import web_package
 from .ux.runtime import acceptance_browser, ux_session
 from ...verification.parallel_services import parallel_services_spec
 from ..graph import node_for
-from .flow import (
-    HocExecutionContext, append_resumed, extend_integration_budget, last_review, rerun_last_review, resume_after_stop,
-    run_hoc_execution,
-)
+from .flow import run_hoc_execution
+from .engine.journal import append_resumed, extend_integration_budget, last_review, rerun_last_review, resume_after_stop
+from .engine.shared import HocExecutionContext
 from ...profiles import verification_policy_for_state
 
 _PHASE = "hoc_execution"

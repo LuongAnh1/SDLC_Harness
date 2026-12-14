@@ -18,7 +18,9 @@ from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.workflows.acceptance import lane as lane
 from sdlc_harness.workflows.acceptance.checks import parse_checks
 from sdlc_harness.workflows.execution.workflow import HocExecutionWorkflow
-from sdlc_harness.workflows.execution import flow as flow
+from sdlc_harness.workflows.execution import flow
+from sdlc_harness.workflows.execution.engine import journal
+from sdlc_harness.workflows.execution.qa.runtime import OUTPUT as QA_OUTPUT
 from sdlc_harness.workflows.execution.qa import evidence as hoc_qa
 from sdlc_harness.workflows.execution.ux import dossier as hoc_ux
 from tests import test_hoc_execution_flow as early, test_hoc_execution_flow_late as late, test_hoc_qa as sq
@@ -169,7 +171,7 @@ def make_su(workspace, monkeypatch):
             choices = sq.packets.parse_qa_answer(sq.answer(), ["SC-1"], {"U-1", "U-2"})["results"]
             raw, code = sq.report(root)
             evidence = hoc_qa.build_evidence(raw, exit_code=code, head=head, packets=planned, choices=choices,
-                                             root=root, output=root / flow.QA_OUTPUT, directory=execution.dir / "sq",
+                                             root=root, output=root / QA_OUTPUT, directory=execution.dir / "sq",
                                              relative=ctx.store.relative)
             assert not evidence["issues"]
             ctx.store._write_json(execution.dir / "qa_evidence_v1.json", evidence)
@@ -266,7 +268,7 @@ def _seed_acceptance(rig, monkeypatch, route):
             assert early.events(ctx)[-1]["type"] in {"PipelineFinished", "AccSuTriageCompleted"}
         raw, code = ctx.qa_runner(where, extra_env=extra_env)
         evidence = hoc_qa.build_evidence(raw, exit_code=code, head=head, packets=planned, choices=choices,
-                                         root=where, output=where / flow.QA_OUTPUT, directory=directory,
+                                         root=where, output=where / QA_OUTPUT, directory=directory,
                                          relative=store.relative, ux=True)
         trial = {"trial": 1, "status": evidence["status"], "evidence": [store.relative(directory / "screenshot.png")]}
         evidence["checks"] = {"AC-1.1": {"status": evidence["status"], "attempts": [trial], "phone_attempts": [trial]}}
@@ -521,7 +523,7 @@ def test_budget_stop_skips_s6_and_resumes_only_after_extension(make_su):
     assert len(commits(rig)) == 4 and not any(row.get("stage") == "S6" for row in early.events(rig.ctx))
     calls = len(rig.state.calls)
     with pytest.raises(HarnessError) as error:
-        flow.resume_after_stop(rig.ctx.store, rig.ctx.run_id, reason="try again")
+        journal.resume_after_stop(rig.ctx.store, rig.ctx.run_id, reason="try again")
     assert error.value.error_code == "execution_resume_budget"
     rig.ctx.store.write_state({"run_id": rig.ctx.run_id, "current_phase": "hoc_execution", "status": "blocked",
                                "latest_artifacts": {}, "approved_artifacts": {}})

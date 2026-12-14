@@ -1,5 +1,6 @@
 """Thu thập và trình bày bằng chứng cho công đoạn UX tùy chọn.
 
+`stage.py` điều phối các vòng review, sửa và kiểm lại giao diện.
 `dossier.py` nối bằng chứng theo trang với phạm vi sửa web. `runtime.py` mở môi trường
 cho agent quan sát giao diện. `report.py` trình bày kết quả trước và sau khi sửa.
 

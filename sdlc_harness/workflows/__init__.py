@@ -2,7 +2,8 @@
 
 `run_intake.py` nhận và ghim nguồn. `graph.py` ánh xạ trạng thái sang lệnh có thể gọi.
 Trong `requirement/`, `design/`, `plan/` và `execution/`, `workflow.py` xử lý lệnh
-owner và checkpoint, còn `flow.py` điều phối các lượt agent. `acceptance/` chạy luồng
+owner và checkpoint, còn `flow.py` điều phối thực thi. Riêng `execution/flow.py` chọn
+stage, mỗi stage nằm trong module riêng của `execution/`. `acceptance/` chạy luồng
 nghiệm thu song song khi được bật. Các script dùng chung nằm trong `assets/`.
 
     `requirement_drafting` → [`waiting_requirement_clarification`] → `waiting_requirement_approval`

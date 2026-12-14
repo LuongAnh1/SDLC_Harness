@@ -26,7 +26,7 @@ from ....agents.execution import ux_packets
 from ....verification.runner import _run_bounded
 from . import evidence as hoc_qa
 from ..ux import dossier as hoc_ux
-from ..e2e import _npx
+from ..engine.e2e import _npx
 from .runtime import _failure, check_sources
 from ....core.console import utf8_console
 

@@ -28,7 +28,7 @@ from ....core.errors import HarnessError
 from ....verification.parallel_services import ParallelServicesSpec, parallel_services_spec
 from ....verification.registry import resolve_verification_stage_specs
 from ....verification.runner import VerificationRunner, _kill_process_tree, _run_bounded, _run_scoped_env
-from ..e2e import sandbox_browsers
+from ..engine.e2e import sandbox_browsers
 
 _PREPARATION = ("database_ready", "migrate_and_seed")
 _READY_TIMEOUT = 180

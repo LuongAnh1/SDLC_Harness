@@ -16,17 +16,17 @@ import secrets
 from threading import Thread
 from uuid import uuid4
 
-from .. import ASSETS
-from ...agents.execution import merge_queue as git
-from .qa.control import control_server
-from .qa.runtime import database_role
+from ... import ASSETS
+from ....agents.execution import merge_queue as git
+from ..qa.control import control_server
+from ..qa.runtime import database_role
 
 
 @contextmanager
 def seed_test_session(root, *, store, run_id, verification_policy):
     # Capture H before the writer starts. Privileged seed/API commands must never run from its editable checkout.
     head = git._head_without_merge(root)
-    from ..acceptance.runtime import Baseline, _baseline_worktree
+    from ...acceptance.runtime import Baseline, _baseline_worktree
 
     with ExitStack() as scope:
         baseline = None

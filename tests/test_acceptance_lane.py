@@ -2059,12 +2059,12 @@ def test_adapter_self_check_answers_at_once_when_the_sandbox_cannot_stage(tmp_pa
 def test_every_event_the_acceptance_stage_emits_is_a_known_flow_event():
     # r5 2026-12-03: `AccAdapterAcceptedWithFindings` was appended but not registered; the projection stopped the run.
     import re as _re
-    from sdlc_harness.workflows.execution import flow as hoc_execution_flow
+    from sdlc_harness.workflows.execution.engine import journal
 
     source = Path(sa.__file__).read_text(encoding="utf-8")
     emitted = set(_re.findall(r'_event\(\s*"([A-Za-z]+)"', source))
     assert "AccAdapterAcceptedWithFindings" in emitted
-    assert emitted <= hoc_execution_flow._FLOW_EVENTS, emitted - hoc_execution_flow._FLOW_EVENTS
+    assert emitted <= journal._FLOW_EVENTS, emitted - journal._FLOW_EVENTS
 
 
 def test_an_empty_evidence_file_makes_only_its_check_an_error(tmp_path):

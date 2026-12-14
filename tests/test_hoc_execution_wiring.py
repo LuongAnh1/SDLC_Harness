@@ -21,7 +21,9 @@ from sdlc_harness.events import current_event_context
 from sdlc_harness.interfaces.cli import build_parser
 from sdlc_harness.profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot
 from sdlc_harness.workflows.execution import workflow as wiring
-from sdlc_harness.workflows.execution import flow as flow
+from sdlc_harness.workflows.acceptance.lane import lane_root
+from sdlc_harness.workflows.execution import flow
+from sdlc_harness.workflows.execution.engine import shared
 from sdlc_harness.workspaces.agent_worktrees import AgentWorktrees
 from sdlc_harness.workspaces.manager import WORKSPACE_ARTIFACT
 from tests import test_agent_worktrees as git_fixture
@@ -310,7 +312,7 @@ def test_worker_transport_failure_leaves_turn_resumable(run, role):
                 if role == "base":
                     early.WRITE(h, "src/base.ts", "partial\n")
                 raise HarnessError("llm_transport_failed", "temporary")
-            assert flow._INTERRUPT in task
+            assert shared._INTERRUPT in task
             if role == "base":
                 assert (h / "src/base.ts").read_text() == "partial\n"
         return original(actual, root, task, read_only)
@@ -528,7 +530,7 @@ def test_rerun_qa_starts_a_new_sa_epoch_and_bundles_the_lane(run, monkeypatch):
     state = store.read_state(RUN)
     state["acceptance_lane_config"] = {"target": 3}
     store.write_state(state)
-    root = flow.lane_root(store, RUN)
+    root = lane_root(store, RUN)
     root.mkdir(parents=True)
     GIT(root, "init", "-b", "main")
     GIT(root, "-c", "user.name=Harness", "-c", "user.email=harness@example.invalid", "commit", "--allow-empty", "-m", "Step 2")

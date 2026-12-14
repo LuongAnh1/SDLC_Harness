@@ -14,19 +14,19 @@ import json
 from pathlib import Path
 import sys
 
-from ...agents.execution import merge_queue as git, packets
-from ...core.console import utf8_console
+from ....agents.execution import merge_queue as git, packets
+from ....core.console import utf8_console
 from . import finding_edits as hoc_finding_edits
 
 
 def stage(worktrees, agent, **context) -> str:
     """Put the command and the assigned IDs in this turn's ignored worktree files."""
     data_ref = worktrees.stage_local_file(agent, name="turn_check.json", text=json.dumps(context, ensure_ascii=False))
-    source = str(Path(__file__).resolve().parents[3])
+    source = str(Path(__file__).resolve().parents[4])
     script = (
         "import sys\nfrom pathlib import Path\nsys.dont_write_bytecode = True\n"
         f"sys.path.insert(0, {source!r})\n"
-        "from sdlc_harness.workflows.execution.turn_selfcheck import main\n"
+        "from sdlc_harness.workflows.execution.agent_tools.turn_selfcheck import main\n"
         f"raise SystemExit(main(Path(__file__).resolve().parents[2], {data_ref!r}, sys.argv[1:]))\n"
     )
     script_ref = worktrees.stage_local_file(agent, name="turn_check.py", text=script)

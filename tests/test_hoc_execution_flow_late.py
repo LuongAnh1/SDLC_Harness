@@ -16,8 +16,10 @@ import pytest
 
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.verification.runner import HARNESS_LANE_STAGES, VerificationResult, VerificationStageResult
-from sdlc_harness.workflows.execution import flow as flow
-from sdlc_harness.workflows.execution import finding_edits as hoc_finding_edits
+from sdlc_harness.verification.registry import resolve_verification_stage_specs
+from sdlc_harness.workflows.execution import base, flow, wave
+from sdlc_harness.workflows.execution.engine import journal, locked_tests, shared
+from sdlc_harness.workflows.execution.agent_tools import finding_edits as hoc_finding_edits
 from sdlc_harness.workflows.execution.report import execution_metrics
 from tests import test_hoc_execution_flow as early
 
@@ -255,9 +257,9 @@ def test_routed_s4_repair_reviews_file_claimed_by_s3_worker(workspace, monkeypat
             WRITE(root, "tests/ui.spec.ts", "check draft reader\n")
             return PRODUCT + "| U-1 | open draft | View stays loading |\nDONE"
         if role == "base" and "## Fix" in task:
-            if resume and "scope_rejected" in task and not task.startswith(flow._INTERRUPT):
+            if resume and "scope_rejected" in task and not task.startswith(shared._INTERRUPT):
                 return f"BLOCKED: {path} Claimed by agent-2"
-            if task.startswith(flow._INTERRUPT):
+            if task.startswith(shared._INTERRUPT):
                 assert "View stays loading" in task and "submitted for scope review" in task
                 assert (root / path).read_text() == "fixed transport\n"
             if "Scope verdict for this repair" in task:
@@ -293,7 +295,7 @@ def test_routed_s4_repair_reviews_file_claimed_by_s3_worker(workspace, monkeypat
             legacy.setattr(flow._Execution, "_review_scope", old_review)
             stopped = advance(ctx, "stopped")
             assert stopped.reason.startswith(f"BLOCKED: {path}") and not seen
-        flow.resume_after_stop(ctx.store, ctx.run_id, reason="Review S4 repairs with the owner of the file recorded")
+        journal.resume_after_stop(ctx.store, ctx.run_id, reason="Review S4 repairs with the owner of the file recorded")
     if verdict == "twice":
         stopped = advance(ctx, "stopped")
         assert "Scope verdict for this repair" in stopped.reason and path in stopped.reason
@@ -330,7 +332,7 @@ def test_s5_resume_reviews_base_submission_for_another_workers_file(workspace, m
             return f"| File | Verdict | Reason |\n| --- | --- | --- |\n| {path} | accept | Needed by G-2 |"
         if role == "base" and "## Fix" in task:
             assert not (replay and reviews), "A scope replay must not call the author"
-            if task.startswith(flow._INTERRUPT):
+            if task.startswith(shared._INTERRUPT):
                 assert (root / path).read_text() == "base repair\n"
             elif "scope_rejected" in task:
                 return f"BLOCKED: {path} Claimed by agent-2"
@@ -352,7 +354,8 @@ def test_s5_resume_reviews_base_submission_for_another_workers_file(workspace, m
     review = flow._Execution._review_scope
     with monkeypatch.context() as legacy:
         if replay:
-            legacy.setattr(flow, "_S5_SCOPE_REVIEW_LIMIT", 1)
+            legacy.setattr(base, "_S5_SCOPE_REVIEW_LIMIT", 1)
+            legacy.setattr(wave, "_S5_SCOPE_REVIEW_LIMIT", 1)
             assert "Old verdict" in advance(ctx, "stopped").reason
         else:
             legacy.setattr(flow._Execution, "_review_scope",
@@ -366,7 +369,7 @@ def test_s5_resume_reviews_base_submission_for_another_workers_file(workspace, m
                                        "patch_sha256": sha256(patch).hexdigest(), "answer": outside})
         if replay == "changed":
             WRITE(run.h, path, "different submission\n")
-    flow.resume_after_stop(ctx.store, ctx.run_id, reason="Use scope review for S5 product repairs")
+    journal.resume_after_stop(ctx.store, ctx.run_id, reason="Use scope review for S5 product repairs")
     if replay == "changed":
         assert "no longer matches" in advance(ctx, "stopped").reason
         assert len(reviews) == 1
@@ -391,7 +394,7 @@ def test_s5_scope_limit_counts_four_verdicts_across_resume(workspace):
     run.events.append({**check, "version": 5})
     assert run._fix_packet(run.events[-1])["scope_reviews_remaining"] == 1
     run.events.append({**check, "version": 6})
-    with pytest.raises(flow._Stopped, match="4.*final-review:base.*Incomplete fix"):
+    with pytest.raises(shared._Stopped, match="4.*final-review:base.*Incomplete fix"):
         run._fix_packet(run.events[-1])
 
 
@@ -540,10 +543,10 @@ def test_integration_pipeline_repair_budget(workspace):
     assert "Integration repair budget exhausted" in stopped.reason
     assert sum(row["type"] == "PipelineRepairStarted" for row in early.events(ctx)) == 2
     with pytest.raises(HarnessError, match="must exceed the current 2"):
-        flow.extend_integration_budget(ctx.store, ctx.run_id, limit=2, reason="same")
+        journal.extend_integration_budget(ctx.store, ctx.run_id, limit=2, reason="same")
 
     # the owner raises the budget: the run resumes the same repair loop in place and finishes S4
-    event = flow.extend_integration_budget(ctx.store, ctx.run_id, limit=3, reason="UI specs need more rounds")
+    event = journal.extend_integration_budget(ctx.store, ctx.run_id, limit=3, reason="UI specs need more rounds")
     assert (event["previous"], event["limit"]) == (2, 3)
     head = early.GIT(ctx.worktrees.root(None), "rev-parse", "HEAD")
     advance(ctx, "integration_done")
@@ -553,7 +556,7 @@ def test_integration_pipeline_repair_budget(workspace):
     finishes = [row["status"] for row in history if row["type"] == "StageFinished" and row["stage"] == "S4"]
     assert finishes == ["stopped", "done"]
     with pytest.raises(HarnessError, match="did not stop on its integration repair budget"):
-        flow.extend_integration_budget(ctx.store, ctx.run_id, limit=4, reason="not stopped")
+        journal.extend_integration_budget(ctx.store, ctx.run_id, limit=4, reason="not stopped")
 
 
 def test_integration_turns_run_specs_inside_an_e2e_session(workspace):
@@ -646,7 +649,7 @@ def test_routed_finding_runs_base_then_groups_then_integration_across_restart(wo
     history = early.events(ctx)
     requests = [row["agent_id"] for row in history if row["type"] == "FixRequested" and row.get("route_id")]
     assert requests == ["base", "agent-1", "agent-2"]
-    flow.resume_after_stop(ctx.store, ctx.run_id, reason="Continue on the merged group fixes")
+    journal.resume_after_stop(ctx.store, ctx.run_id, reason="Continue on the merged group fixes")
     advance(ctx, "execution_review_pending")
     history = early.events(ctx)
     for event in ("FixRequested", "TurnStarted"):
@@ -675,13 +678,13 @@ def test_resume_routed_finding_with_an_integration_commit_from_the_old_order(wor
         return route(run, batch, kind, [dict(item, units=["U-5"]) for item in items])
 
     def pause_after_commit(run, actor, sha, gate):
-        raise flow._Stopped("Pause before recording the integration merge")
+        raise shared._Stopped("Pause before recording the integration merge")
 
     with monkeypatch.context() as old:
         old.setattr(flow._Execution, "_route_fixes", legacy_route)
         old.setattr(flow._Execution, "_finish_direct_commit", pause_after_commit)
         assert advance(ctx, "stopped").reason == "Pause before recording the integration merge"
-    flow.resume_after_stop(ctx.store, ctx.run_id, reason="Finish the existing integration commit")
+    journal.resume_after_stop(ctx.store, ctx.run_id, reason="Finish the existing integration commit")
     advance(ctx, "execution_review_pending")
     history = early.events(ctx)
     roles = [row["agent_id"] for row in history if row["type"] == "TurnStarted" and row.get("route_id")]
@@ -1046,14 +1049,14 @@ def test_outside_finding_test_can_be_revised_after_review_and_resume(workspace, 
     ctx = replace(make_context(workspace, override=worker, findings=ONE_FINDING), selected_test_runner=official)
     advance(ctx, "base_done", "wave_done", "integration_done")
     assert "interrupted after receiving" in advance(ctx, "stopped").reason
-    flow.resume_after_stop(ctx.store, ctx.run_id, reason="Resume at the rejected test's writable fix")
+    journal.resume_after_stop(ctx.store, ctx.run_id, reason="Resume at the rejected test's writable fix")
     if accept:
         with pytest.raises(KeyboardInterrupt):
             flow.run_hoc_execution(ctx)
         assert writes == ["edit", "interrupted", "edit"]
     else:
         assert reason in advance(ctx, "stopped").reason
-        assert verdicts == ["reject"] * flow._S5_SCOPE_REVIEW_LIMIT
+        assert verdicts == ["reject"] * shared._S5_SCOPE_REVIEW_LIMIT
 
 
 def test_shared_spec_records_only_the_cases_of_each_finding(workspace):
@@ -1653,12 +1656,13 @@ def test_finding_turn_rejects_product_edits_even_for_a_browser_row(workspace):
 @pytest.mark.parametrize("invalid", ["existing_file", "line_selector", "other_directory", "no_report_capability"])
 def test_unit_finding_selector_is_fail_closed(workspace, monkeypatch, invalid):
     if invalid == "no_report_capability":
-        specs = flow.resolve_verification_stage_specs
+        specs = resolve_verification_stage_specs
 
         def without_unit_reporting(*args, **kwargs):
             return tuple(replace(spec, result_report=None) for spec in specs(*args, **kwargs))
 
         monkeypatch.setattr(flow, "resolve_verification_stage_specs", without_unit_reporting)
+        monkeypatch.setattr(locked_tests, "resolve_verification_stage_specs", without_unit_reporting)
     file = {"existing_file": EXISTING_UNIT, "other_directory": "other/finding.test.ts"}.get(invalid, UNIT_SPEC)
     selector = file + ":12" if invalid == "line_selector" else file
     turns = []
