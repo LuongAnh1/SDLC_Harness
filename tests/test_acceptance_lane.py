@@ -278,7 +278,7 @@ def test_collect_baseline_facts_uses_pinned_tree_and_seeded_database_without_api
     monkeypatch.setattr(acceptance_runtime, "verification_stage_policy_from_snapshot", lambda *a, **kw: policy)
     monkeypatch.setattr(acceptance_runtime, "resolve_verification_stage_specs", lambda *a, **kw: [ready, seed])
     monkeypatch.setattr(acceptance_runtime, "seed_argv", lambda *a, **kw: ["seed"])
-    monkeypatch.setattr(acceptance_runtime, "_run_scoped_env", lambda run_id: {"DATABASE_URL": admin_url})
+    monkeypatch.setattr(acceptance_runtime, "run_scoped_env", lambda run_id: {"DATABASE_URL": admin_url})
     monkeypatch.setattr(acceptance_runtime, "_baseline_worktree", worktree)
     monkeypatch.setattr(acceptance_runtime, "_database", lambda root, url, action, template, name: actions.append((action, name)))
     monkeypatch.setattr(acceptance_runtime, "_must_run", record_stage)

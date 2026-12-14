@@ -324,7 +324,7 @@ def test_thread_saved_before_timeout_kills_only_that_process(worker, monkeypatch
         killed.append(process)
 
     monkeypatch.setattr(codex.subprocess, "Popen", Process)
-    monkeypatch.setattr(codex, "_kill_process_tree", kill)
+    monkeypatch.setattr(codex, "kill_process_tree", kill)
     with pytest.raises(HarnessError, match="TimeoutExpired") as error:
         transport.turn(role="agent-1", root=root, task="Prompt via stdin", timeout=0)
     assert error.value.error_code == "llm_transport_failed"
@@ -744,7 +744,7 @@ def test_g15_mcp_start_kills_the_turn_and_keeps_the_thread(worker, monkeypatch, 
             assert self in killed
 
     monkeypatch.setattr(codex.subprocess, "Popen", Process)
-    monkeypatch.setattr(codex, "_kill_process_tree", killed.append)
+    monkeypatch.setattr(codex, "kill_process_tree", killed.append)
     with pytest.raises(HarnessError) as error:
         transport.turn(role="ux", root=root, task="Inspect", timeout=10)
     assert error.value.error_code == "hoc_forbidden_command"

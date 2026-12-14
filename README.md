@@ -101,11 +101,12 @@ adapter và test đã kiểm). `rerun-qa` mở một epoch SA mới. Tiến đ�
 | `sdlc_harness/agents/` | Chia theo phase, mỗi phase phục vụ các vai của nó: `requirement/` (`trace.py`, `source_tools.py`, `answers.py`, prompt Refiner/Reviewer), `design/` (`trace.py`, `self_check.py`, prompt Designer/Reviewer), `plan/` (`task_graph.py`, `planner.py`, prompt Planner), `execution/` (`packets.py`, `qa_packets.py`, `ux_packets.py`, `merge_queue.py`, `agent_state.py`) |
 | `sdlc_harness/llm/` | `codex.py` (Codex worker), `g15.py` (luật lệnh của agent), `phase_worker.py` (ghim worker theo run), `step_review.py`, `types.py` |
 | `sdlc_harness/repo_context/` | Sự thật về repo: `plan_facts.py` (package, barrel, test có sẵn, schema), `providers.py`, `landscape.py`, `codegraph.py` |
-| `sdlc_harness/verification/` | Chạy các stage của profile (typecheck, unit, DB, build, e2e...) ngoài sandbox, bản sao app cho QA |
-| `sdlc_harness/workspaces/` | Worktree theo run (`manager.py`), worktree theo agent và merge (`agent_worktrees.py`) |
+| `sdlc_harness/verification/` | Chạy các stage của profile (typecheck, unit, DB, build, e2e...) ngoài sandbox; `seed_spec.py` chạy spec Playwright cần dữ liệu riêng |
+| `sdlc_harness/workspaces/` | Worktree theo run (`manager.py`), worktree theo agent (`agent_worktrees.py`); gate của merge queue ở `workflows/execution/engine/merge_gate.py` |
 | `sdlc_harness/profiles/` | Profile repo `typescript_fullstack_v1`: stage, lệnh, policy verification; `retirement.py` (lệnh còn cho run cũ) |
 | `sdlc_harness/application/`, `interfaces/`, `ops/` | Command model dùng chung (`action_specs.py`), CLI (`python -m sdlc_harness.cli`), HTTP API, trang ops cũ |
-| `sdlc_harness/storage/`, `events/`, `operations/` | `state.json`, artifact, event log, operation bền vững cho HTTP |
+| `sdlc_harness/storage/`, `events/`, `operations/` | `state.json`, artifact, khóa (`locks.py`), event log, operation bền vững cho HTTP |
+| `sdlc_harness/core/` | Lỗi, cấu hình, `run_state`, `process.py` (chạy lệnh con có giới hạn, dừng cả cây tiến trình) |
 | `sdlc_harness/sources/`, `sync/` | Nạp use case (fixture `conduit`, `eTour`, Jira); sync Jira/Confluence/GitHub (H-OC hiện dùng `mock`) |
 
 ## Chạy một run

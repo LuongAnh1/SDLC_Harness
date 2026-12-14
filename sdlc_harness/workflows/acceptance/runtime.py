@@ -39,7 +39,8 @@ from ...profiles import (
 )
 from ...verification.parallel_services import parallel_services_spec
 from ...verification.registry import resolve_verification_preparation_specs, resolve_verification_stage_specs
-from ...verification.runner import _run_bounded, _run_scoped_env
+from ...core.process import run_bounded
+from ...verification.runner import run_scoped_env
 from ...workspaces.manager import unlink_directory_links
 from .self_check import case_check_ids, check_adapter, check_tests, output_paths
 from ..execution.qa.evidence import _ATTACHMENTS, _UX_ATTACHMENTS, _report_specs, _save_attachment, label_image
@@ -122,7 +123,7 @@ def cleanup_staged_sources(baseline: Path) -> None:
 
 def _execute(root, argv, env, *, timeout=300, stage=None):
     options = {} if stage is None else {"on_start": lambda pid: _record_stage_owner(stage, pid)}
-    return _run_bounded([*_resolve(tuple(argv[:1])), *argv[1:]], cwd=str(root), timeout=timeout,
+    return run_bounded([*_resolve(tuple(argv[:1])), *argv[1:]], cwd=str(root), timeout=timeout,
                         env={**os.environ, "npm_config_offline": "true", **env}, **options)
 
 
@@ -715,7 +716,7 @@ class Baseline:
         if self.spec is None or not {"database_ready", "migrate_and_seed"} <= self.stages.keys():
             raise ValueError("The pinned profile has no acceptance API/database recipe")
         ready = self.stages["database_ready"]
-        self.scoped = {**dict(ready.fixed_env), **_run_scoped_env(run_id)}
+        self.scoped = {**dict(ready.fixed_env), **run_scoped_env(run_id)}
         if not database_running:
             _must_run(root / ready.cwd, ready.argv, self.scoped, timeout=ready.timeout_seconds)
 

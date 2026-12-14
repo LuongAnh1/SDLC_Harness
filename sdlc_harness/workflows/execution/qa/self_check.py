@@ -23,7 +23,7 @@ import sys
 
 from ....agents.execution import qa_packets as packets
 from ....agents.execution import ux_packets
-from ....verification.runner import _run_bounded
+from ....core.process import run_bounded
 from . import evidence as hoc_qa
 from ..ux import dossier as hoc_ux
 from ..engine.e2e import _npx
@@ -100,7 +100,7 @@ def check(root: Path, role: str, *, answer: Path | None = None, run: bool = True
     report = local / "report.json"
     argv = [_npx(_failure), "playwright", "test", *present, "--config", packets.QA_CONFIG, "--reporter=json",
             "--retries=0", f"--output={output.relative_to(root).as_posix()}"]
-    result = _run_bounded(argv, cwd=str(root), timeout=900,
+    result = run_bounded(argv, cwd=str(root), timeout=900,
                           env={**os.environ, "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report)})
     try:
         raw = json.loads(report.read_text(encoding="utf-8"))

@@ -2,5 +2,5 @@
 
 `turn_selfcheck.py` tạo launcher để agent tự kiểm câu trả lời trước khi kết thúc lượt.
 `finding_edits.py` kiểm vùng được phép sửa trong test tái hiện finding.
-`seed_tool.py` cấp API và database riêng cho test của finding.
-`seed_spec.py` chạy một spec Playwright với dữ liệu riêng của case."""
+`seed_tool.py` cấp API và database riêng cho test của finding, đồng thời chép
+`verification/seed_spec.py` sang worktree để agent chạy spec."""

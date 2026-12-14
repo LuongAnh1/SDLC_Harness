@@ -60,15 +60,24 @@ skill ponytail.
   launcher `turn_check.py`, sinh lại mỗi lượt). Test patch tên module phải patch ở mọi module đọc tên đó (ví dụ
   `_FIX_BUDGET` ở `engine.journal`, `wave`, `qa.stage`, `ux.stage`).
 - Plan `docs/maintenance/2026-12-14-package-layout-plan.md` cho phần còn lại của `sdlc_harness/` (B3 xóa code chết
-  sau khai tử, B4 sửa phụ thuộc ngược tầng, B5 chuyển/đổi tên, B6 chú thích). Trang ops về sau vẫn cần (viết lại cho
-  H-OC ở R3.5), không xóa `ops/`, `operations/`.
-- B3 (14-12, brief `task-b3-dead-code.md`, chưa commit): xóa nhánh đồng bộ Code Review trong `sync/` (giữ
+  sau khai tử, B4 sửa phụ thuộc ngược tầng, B5 chuyển/đổi tên, B6 chú thích, B7 tách lớp server). Trang ops về sau
+  vẫn cần (viết lại cho H-OC ở R3.5), không xóa `ops/`, `operations/`. B7 (owner đồng ý 14-12): `interfaces/http.py`,
+  `operations/`, `ops/` thành package `sdlc_server/` cùng repo (`python -m sdlc_server`), có test kiểm luật phụ thuộc
+  một chiều; `storage`, `events`, `core`, `application`, CLI ở lại engine. Làm sau B5, cùng R3.5.
+- `ad9af11` B3 (14-12, brief `task-b3-dead-code.md`): xóa nhánh đồng bộ Code Review trong `sync/` (giữ
   `GitHubPullRequestReader` cho dọn workspace), hàm/hằng lẻ không ai gọi, sửa docstring sai; khoảng 2.080 dòng. Giữ
   `storage/requirement_session.py` và nhánh `code_review_ready` trong `run_intake.py` vì `get-status` của run H-API cũ
   còn đọc (brief giả định sai; Codex so 36 phản hồi JSON trước/sau, giống hệt). 4 test transport chuyển từ checkpoint
   Code Review sang Design trong `test_phase2.py`. Bỏ `SDLC_LLM_TIMEOUT_SECONDS` (không bao giờ được dùng) và viết lại
   `.env.example` theo H-OC: chú thích từng khóa, ghi thời điểm ghim; không đưa `SDLC_SYNC_MODE` vào (lệnh luôn ghi đè
-  bằng `--sync-mode`), `SDLC_HOC_UX_ENABLED` để dạng chú thích (đặt trống cũng tắt SU tự bật). Kế tiếp: B4.
+  bằng `--sync-mode`), `SDLC_HOC_UX_ENABLED` để dạng chú thích (đặt trống cũng tắt SU tự bật). Bộ đầy đủ 1.310 qua,
+  5 bỏ qua, 0 hỏng.
+- B4 (14-12, brief `task-b4-layer-deps.md`; commit trước bộ đầy đủ, bộ đầy đủ chạy chung sau B5): `core/process.py` (`run_bounded`, `kill_process_tree` từ
+  `verification/runner.py`), `run_scoped_env` công khai, `seed_spec.py` về `verification/`, `WorkspaceFileLock` thành
+  lớp con của `RuntimeActionLock` trong `storage/locks.py`, `make_merge_gate` (cùng `_GATE_LOCK`) sang
+  `workflows/execution/engine/merge_gate.py`, `core/__init__.py` bỏ nạp trễ. Kiểm: `check_execution_moves.py --root
+  sdlc_harness --rename _run_bounded=run_bounded --rename _kill_process_tree=kill_process_tree --rename
+  _run_scoped_env=run_scoped_env` chỉ báo 5 chỗ được phép. Kế tiếp: B5.
 
 **Khai tử H-API và OpenCode: xong R1–R4.** R4 đã commit (`57a70b5` Harness, `54a693c` Niko); Harness đã push 14-12, Niko chưa push.
 
@@ -242,8 +251,8 @@ python -m sdlc_harness.cli <action> --run-id $R --runtime-root "$SDLC_RUNTIME_RO
   (vòng gọi agent). `execution/flow.py` chỉ còn `run` và `_Execution` ghép mixin theo stage: `base.py` (S0–S2),
   `wave.py` (S3), `integration.py` (S4), `final_review.py` (S5), `qa/stage.py` (SQ), `ux/stage.py` (SU),
   `checkpoint.py` (S6), `report.py` (số đo cho S6); `qa/` (SQ, cả `resources.py` đo RAM), `ux/` (SU); `engine/` máy
-  dùng chung (`shared.py`, `journal.py`, `turns.py`, `locked_tests.py`, `e2e.py`); `agent_tools/` công cụ đưa cho
-  agent (`turn_selfcheck.py`, `finding_edits.py`, `seed_tool.py`, `seed_spec.py`);
+  dùng chung (`shared.py`, `journal.py`, `turns.py`, `locked_tests.py`, `e2e.py`, `merge_gate.py` gate typecheck/unit
+  của merge queue); `agent_tools/` công cụ đưa cho agent (`turn_selfcheck.py`, `finding_edits.py`, `seed_tool.py`);
   `acceptance/` (luồng nghiệm thu, SA); `assets/` (script `.ts.txt`, `.cjs` chép vào H).
 - `agents/` (chia theo phase, bản đồ phase → vai → file ở `agents/__init__.py`): `requirement/` (`trace.py`,
   `source_tools.py`, `answers.py`, prompt), `design/` (`trace.py`, `self_check.py`, prompt), `plan/` (`task_graph.py`,
@@ -254,8 +263,13 @@ python -m sdlc_harness.cli <action> --run-id $R --runtime-root "$SDLC_RUNTIME_RO
 - `application/`: command, settings, dispatch dùng chung cho CLI/HTTP; `action_specs.py` là danh sách action.
   `interfaces/`: `cli.py`, `http.py` (API `/api/v1`); `ops/`: trang ops cũ (viết lại cho H-OC ở R3.5, vẫn cần); `operations/`: hàng đợi
   operation bền vững.
-- `verification/`, `profiles/` (`retirement.py`: lệnh còn cho run cũ), `workspaces/`, `repo_context/`, `storage/`,
-  `events/`, `core/`, `sources/`: lõi dùng chung.
+- `verification/` (`runner.py` chạy stage, `run_scoped_env` DB riêng theo run; `seed_spec.py` chạy spec cần dữ liệu
+  riêng, cũng được chép vào H thành `run_finding.py`), `profiles/` (`retirement.py`: lệnh còn cho run cũ),
+  `workspaces/` (`manager.py` worktree theo run, `agent_worktrees.py` worktree theo agent), `repo_context/`,
+  `storage/` (`locks.py`: `RuntimeActionLock` và lớp con `WorkspaceFileLock`), `events/`, `sources/`: lõi dùng chung.
+- `core/`: module lá `errors`, `coerce`, `console`, `run_state`, `process` (`run_bounded`, `kill_process_tree`: chạy
+  lệnh con có giới hạn và dừng cả cây tiến trình) không import package khác của Harness; `config`, `config_schema`,
+  `runtime_config` đọc `profiles`. `core/__init__.py` chỉ export `HarnessError` (import `Settings` từ `core.config`).
 - `sync/`: Jira/Confluence/GitHub (giữ theo quyết định D2).
 
 ## Tài liệu

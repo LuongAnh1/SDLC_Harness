@@ -82,3 +82,11 @@ class RuntimeActionLock:
             import fcntl
 
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+class WorkspaceFileLock(RuntimeActionLock):
+    """Khóa workspace bằng cơ chế của RuntimeActionLock với mã lỗi riêng."""
+
+    def __init__(self, path: Path, *, run_id: str | None = None):
+        super().__init__(path, run_id=run_id, error_code="run_workspace_locked",
+                         locked_message=f"Workspace lock is already held: {path.name}")

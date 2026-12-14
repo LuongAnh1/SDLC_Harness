@@ -13,12 +13,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from types import TracebackType
-from typing import BinaryIO, Callable, Iterator
+from typing import Callable, Iterator
 
 from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..profiles import PROFILE_SNAPSHOT_STATE_KEY, load_and_validate_target_manifest, read_profile_snapshot
+from ..storage.locks import WorkspaceFileLock
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from .model import RunWorkspaceRecord, branch_name_for_run, run_suffix
 
@@ -63,71 +63,6 @@ def _is_same_or_inside(path: Path, root: Path) -> bool:
         return True
     except ValueError:
         return False
-
-
-class WorkspaceFileLock:
-    """Non-blocking advisory lock dùng handle OS, không dựa vào stale marker."""
-
-    def __init__(self, path: Path, *, run_id: str | None = None):
-        self.path = path
-        self.run_id = run_id
-        self._handle: BinaryIO | None = None
-
-    def __enter__(self) -> "WorkspaceFileLock":
-        handle: BinaryIO | None = None
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            handle = self.path.open("a+b")
-            handle.seek(0, os.SEEK_END)
-            if handle.tell() == 0:
-                handle.write(b"0")
-                handle.flush()
-            handle.seek(0)
-            self._acquire(handle)
-            self._handle = handle
-            return self
-        except OSError as exc:
-            if handle is not None:
-                handle.close()
-            raise HarnessError(
-                "run_workspace_locked",
-                f"Workspace lock is already held: {self.path.name}",
-                run_id=self.run_id,
-            ) from exc
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        handle = self._handle
-        if handle is None:
-            return
-        try:
-            handle.seek(0)
-            if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        finally:
-            handle.close()
-            self._handle = None
-
-    @staticmethod
-    def _acquire(handle: BinaryIO) -> None:
-        if os.name == "nt":
-            import msvcrt
-
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 class RunWorkspaceManager:

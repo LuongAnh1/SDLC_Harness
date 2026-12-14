@@ -620,7 +620,7 @@ def test_calibration_measures_the_free_ram_drop_of_one_browser_visit_and_cleans_
             time.sleep(0.1)
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(runtime, "_run_bounded", command)
+    monkeypatch.setattr(runtime, "run_bounded", command)
     monkeypatch.setattr(runtime, "_npx", lambda _failure: "npx")
     (tmp_path / packets.QA_LOCAL).mkdir(parents=True)
     result = runtime.calibrate_browser(tmp_path, {"SDLC_QA_WEB_URL": "http://127.0.0.1:42001"},
@@ -657,7 +657,7 @@ def test_qa_group_session_gives_each_copy_its_own_read_only_role(tmp_path, monke
 
     monkeypatch.setattr(copies_module, "app_copies", app_copies)
     monkeypatch.setattr(runtime, "_node", lambda: "fake-node")
-    monkeypatch.setattr(runtime, "_run_bounded", command)
+    monkeypatch.setattr(runtime, "run_bounded", command)
     from sdlc_harness.workflows.execution.qa.resources import BrowserQueue
 
     with runtime.qa_group_session(tmp_path, ["qa-g1", "qa-g2"], store=None, run_id="run",
@@ -973,7 +973,7 @@ def test_self_check_accepts_a_failing_journey_of_a_product_defect_sc(tmp_path, m
 
     monkeypatch.setattr(selfcheck, "_changed", lambda root: [SPEC])
     monkeypatch.setattr(selfcheck, "check_sources", lambda root, files: {file: [] for file in files})
-    monkeypatch.setattr(selfcheck, "_run_bounded", run)
+    monkeypatch.setattr(selfcheck, "run_bounded", run)
     monkeypatch.setattr(selfcheck, "_npx", lambda failure: "npx")
     notes = []
     assert selfcheck.check(tmp_path, "qa-g1", answer=draft, notes=notes) == []
@@ -1013,7 +1013,7 @@ def test_self_check_reports_exactly_the_gate_issues(tmp_path, monkeypatch, case)
     monkeypatch.setattr(selfcheck, "check_sources", lambda root, files: {
         file: [{"code": "QA2", "detail": "`global` is a Node.js global name (line 4)"}] if case == "static" else []
         for file in files})
-    monkeypatch.setattr(selfcheck, "_run_bounded", run)
+    monkeypatch.setattr(selfcheck, "run_bounded", run)
     monkeypatch.setattr(selfcheck, "_npx", lambda failure: "npx")
     issues = selfcheck.check(tmp_path, "qa-g1", answer=draft)
     expected = {"ok": [], "scope": ["QA1 src/a.ts"], "answer": ["QA8 answer"], "coverage": ["QA4 SC-1"],
@@ -1091,7 +1091,7 @@ def test_qa_session_stages_readonly_fixture_and_drops_role(tmp_path, monkeypatch
 
     monkeypatch.setattr(runtime, "integration_e2e_session", services)
     monkeypatch.setattr(runtime, "_node", lambda: "fake-node")
-    monkeypatch.setattr(runtime, "_run_bounded", command)
+    monkeypatch.setattr(runtime, "run_bounded", command)
     with runtime.qa_session(tmp_path, store=None, run_id="run", verification_policy=None) as env:
         contents = (tmp_path / packets.QA_LOCAL / "harness.ts").read_text(encoding="utf-8")
         assert 'pg.types.setTypeParser(1114, v => new Date(v.replace(" ", "T") + "Z"))' in contents

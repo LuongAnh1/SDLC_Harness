@@ -28,7 +28,8 @@ from ....core.errors import HarnessError
 from ....profiles import VerificationStagePolicy
 from ....storage.runtime import RuntimeStore
 from ....verification.registry import resolve_verification_stage_specs
-from ....verification.runner import VerificationRunner, _kill_process_tree, _run_bounded, _run_scoped_env
+from ....core.process import kill_process_tree, run_bounded
+from ....verification.runner import VerificationRunner, run_scoped_env
 
 AGENT_CONFIG = "docs/sdlc-local/playwright.harness.config.ts"
 _HOLD_CONFIG = "docs/sdlc-local/playwright.hold.config.ts"
@@ -158,7 +159,7 @@ def fresh_run_database(root: Path, *, run_id: str, verification_policy: Verifica
     if e2e is None:
         raise HarnessError("hoc_e2e_session_failed", "The pinned verification policy names no browser_e2e stage.",
                            run_id=run_id)
-    recreate_database(root, {**dict(e2e.fixed_env), **_run_scoped_env(run_id)}["DATABASE_URL"])
+    recreate_database(root, {**dict(e2e.fixed_env), **run_scoped_env(run_id)}["DATABASE_URL"])
 
 
 @contextmanager
@@ -192,7 +193,7 @@ def integration_e2e_session(
     if web_command is not None:
         hold_config, hold_spec = _DEV_HOLD_CONFIG, _DEV_HOLD_SPEC
         config_text = _DEV_HOLD_CONFIG_TEXT.replace("__WEB_COMMAND__", json.dumps(web_command, ensure_ascii=False))
-    scoped = {**dict(spec.fixed_env), **_run_scoped_env(run_id)}
+    scoped = {**dict(spec.fixed_env), **run_scoped_env(run_id)}
     npx = _npx(failure)
     log_path = store.artifact_path(run_id, f"{artifact_prefix}_services_{uuid4().hex}.log")
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -231,7 +232,7 @@ def integration_e2e_session(
                 stop.touch()
                 process.wait(timeout=60)
             except (OSError, subprocess.TimeoutExpired):
-                _kill_process_tree(process)
+                kill_process_tree(process)
 
 
 def _selected_status(report, root: Path, test: SelectedTest, returncode: int) -> Literal["passed", "failed", "not_found"]:
@@ -304,9 +305,9 @@ def run_selected_tests(
                 try:
                     env = {**os.environ, **scoped, **seed_env}
                     portable = path.name.endswith(".seed.spec.ts")
-                    from ..agent_tools.seed_spec import child_env, seed_spec_environment
+                    from ....verification.seed_spec import child_env, seed_spec_environment
                     with (seed_spec_environment(seed_env) if portable else nullcontext({})) as case:
-                        result = _run_bounded(
+                        result = run_bounded(
                             argv, cwd=str(root), timeout=spec.timeout_seconds,
                             env={**(child_env(env, case) if portable else env),
                                  "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report_path)},

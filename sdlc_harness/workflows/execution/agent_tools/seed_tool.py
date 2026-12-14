@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from ... import ASSETS
 from ....agents.execution import merge_queue as git
+from ....verification import seed_spec
 from ..qa.control import control_server
 from ..qa.runtime import database_role
 
@@ -51,7 +52,7 @@ def seed_test_session(root, *, store, run_id, verification_policy):
         if launcher.resolve() != launcher:
             raise ValueError("Unexpected seed spec launcher path")
         launcher.parent.mkdir(parents=True, exist_ok=True)
-        launcher.write_bytes(Path(__file__).with_name("seed_spec.py").read_bytes())
+        launcher.write_bytes(Path(seed_spec.__file__).read_bytes())
         with _case_server(open_case, lambda: open_case(portable=True)) as env:
             yield env
 

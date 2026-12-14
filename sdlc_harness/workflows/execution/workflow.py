@@ -29,7 +29,8 @@ from ...llm.codex import CodexWorker
 from ...repo_context.plan_facts import clean_path
 from ...storage import RuntimeActionLock
 from ...storage.runtime import RuntimeStore, utc_now_iso
-from ...workspaces.agent_worktrees import AgentWorktrees, make_merge_gate
+from ...workspaces.agent_worktrees import AgentWorktrees
+from .engine.merge_gate import make_merge_gate
 from ..acceptance.lane import lane_root
 from ..acceptance.runtime import cleanup_staged_sources
 from ..acceptance.stage import EVIDENCE_JSON as SA_JSON, EVIDENCE_MD as SA_MD

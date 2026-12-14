@@ -5,13 +5,12 @@ target repo mà không giẫm lên run khác. Nó không merge PR và không quy
 nội dung source cần thay đổi.
 """
 
-from .manager import RunWorkspaceManager, WorkspaceFileLock
+from .manager import RunWorkspaceManager
 from .model import RunWorkspaceRecord, branch_name_for_run, source_slug_for_workspace
 
 __all__ = [
     "RunWorkspaceManager",
     "RunWorkspaceRecord",
-    "WorkspaceFileLock",
     "branch_name_for_run",
     "source_slug_for_workspace",
 ]

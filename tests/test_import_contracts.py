@@ -23,7 +23,8 @@ class ImportContractTests(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[1]
         script = (
             "from sdlc_harness.profiles import get_project_profile; "
-            "from sdlc_harness.core import Settings, HarnessError, load_settings, repo_root; "
+            "from sdlc_harness.core import HarnessError; "
+            "from sdlc_harness.core.config import Settings, load_settings, repo_root; "
             "assert get_project_profile('typescript_fullstack_v1').profile_id == 'typescript_fullstack_v1'; "
             "assert Settings and HarnessError and load_settings and repo_root"
         )

@@ -23,7 +23,7 @@ from uuid import uuid4
 from ... import ASSETS
 from ....agents.execution.qa_packets import QA_CONFIG, QA_LOCAL, QA_SELF_CHECK
 from ....core.errors import HarnessError
-from ....verification.runner import _run_bounded
+from ....core.process import run_bounded
 from ..engine.e2e import _npx, integration_e2e_session
 from .control import control_server, seed_argv
 
@@ -120,7 +120,7 @@ def check_sources(root: Path, files: list[str]) -> dict[str, list[dict[str, str]
     if not files:
         return {}
     script = ASSETS / "hoc_qa_source.cjs"
-    result = _run_bounded([_node(), str(script), *files], cwd=str(root), env=dict(os.environ), timeout=30)
+    result = run_bounded([_node(), str(script), *files], cwd=str(root), env=dict(os.environ), timeout=30)
     if result.returncode:
         raise _failure("The QA syntax checker failed: " + result.stderr[-1000:])
     issues = json.loads(result.stdout)
@@ -142,7 +142,7 @@ def database_role(root, admin, *, seed=False):
     readonly = urlunsplit(parsed._replace(netloc=f"{role}:{password}@{parsed.hostname}:{parsed.port}"))
 
     def manage(action):
-        result = _run_bounded([_node(), "-e", _ROLE_SQL, action, role, password, "seed" if seed else "read"], cwd=str(root),
+        result = run_bounded([_node(), "-e", _ROLE_SQL, action, role, password, "seed" if seed else "read"], cwd=str(root),
                               env={**os.environ, "DATABASE_URL": admin}, timeout=30)
         if result.returncode:
             raise _failure(f"Could not {action} the QA read-only database role")
@@ -244,7 +244,7 @@ def run_evidence(root, *, store, run_id, verification_policy, extra_env=None):
         argv = [_npx(_failure), "playwright", "test", "--config", QA_CONFIG, "--reporter=json",
                 "--retries=0", "--pass-with-no-tests"]
         try:
-            result = _run_bounded(argv, cwd=str(root), timeout=EVIDENCE_TIMEOUT,
+            result = run_bounded(argv, cwd=str(root), timeout=EVIDENCE_TIMEOUT,
                                   env={**os.environ, **env, **(extra_env or {}),
                                        "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report)})
             return json.loads(report.read_text(encoding="utf-8")), result.returncode
@@ -303,7 +303,7 @@ def calibrate_browser(root, env, *, probe=None, interval=0.5, timeout=180):
     sampler = Thread(target=sample, daemon=True)
     sampler.start()
     try:
-        result = _run_bounded([_npx(_failure), "playwright", "test", "--config", config.relative_to(root).as_posix(),
+        result = run_bounded([_npx(_failure), "playwright", "test", "--config", config.relative_to(root).as_posix(),
                                "--reporter=line", f"--output={output.relative_to(root).as_posix()}"],
                               cwd=str(root), timeout=timeout, env={**os.environ, **env})
     finally:

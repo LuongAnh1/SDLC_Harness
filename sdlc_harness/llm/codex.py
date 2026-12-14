@@ -20,8 +20,8 @@ from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..events import emit_current
 from ..storage.runtime import RuntimeStore
-from ..verification.runner import _kill_process_tree
-from ..workspaces.manager import WorkspaceFileLock
+from ..core.process import kill_process_tree
+from ..storage.locks import WorkspaceFileLock
 from .types import LlmCompletion
 
 _ROLE = re.compile(r"[a-z][a-z0-9-]{0,40}")
@@ -131,7 +131,7 @@ def _run_turn(
                             pass
                 except BaseException as exc:
                     if process.poll() is None:
-                        _kill_process_tree(process)
+                        kill_process_tree(process)
                         try:
                             process.wait(timeout=2)
                         except subprocess.TimeoutExpired:

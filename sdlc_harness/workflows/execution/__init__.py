@@ -8,7 +8,8 @@ ghép các mixin và chọn công đoạn kế tiếp dựa trên journal và m�
         → SA ở `../acceptance/stage.py` hoặc SQ ở `qa/stage.py` theo cấu hình
         → SU ở `ux/stage.py` nếu bật UX ở mode B → S6 `checkpoint.py` → owner duyệt
 
-`engine/` chứa kiểu dùng chung, journal, bộ gọi agent, gate, khóa test và dịch vụ trình duyệt.
+`engine/` chứa kiểu dùng chung, journal, bộ gọi agent, khóa test và dịch vụ trình duyệt.
+`engine/merge_gate.py` tạo gate kiểm commit cho hàng đợi ghép.
 `agent_tools/` chứa các công cụ Harness cấp cho agent dùng trong worktree.
 `qa/resources.py` đo RAM và điều phối chỗ chạy trình duyệt. `report.py` tổng hợp số liệu.
 Khi gate trượt, workflow xử lý theo ngân sách sửa của run và ghi lý do nếu phải dừng."""
