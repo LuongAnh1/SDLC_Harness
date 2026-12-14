@@ -296,7 +296,7 @@ class RuntimeConfigTests(unittest.TestCase):
         self.service.update(
             {
                 "SDLC_PHASE_CODEX_MODEL": "model-x",
-                "SDLC_LLM_TIMEOUT_SECONDS": 40,
+                "SDLC_PHASE_CODEX_EFFORT": "high",
                 "SDLC_HOC_QA_PARALLEL": 5,
             }
         )
@@ -305,7 +305,7 @@ class RuntimeConfigTests(unittest.TestCase):
         by_section = self.service.reset(section="llm")
         self.assertEqual(
             by_section["mutation"]["changed_keys"],
-            ["SDLC_LLM_TIMEOUT_SECONDS", "SDLC_PHASE_CODEX_MODEL"],
+            ["SDLC_PHASE_CODEX_EFFORT", "SDLC_PHASE_CODEX_MODEL"],
         )
         self.assertEqual(RuntimeConfigStore(self.config_path).read(), {})
 

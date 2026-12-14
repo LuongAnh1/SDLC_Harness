@@ -17,12 +17,6 @@ def dict_copies(value: object) -> list[dict[str, Any]]:
     return [dict(item) for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
-def string_items(value: object) -> list[str]:
-    """The non-blank elements of a list as stripped strings; anything else is []."""
-
-    return [str(item).strip() for item in value if str(item).strip()] if isinstance(value, list) else []
-
-
 def dict_value(value: object) -> dict[str, Any]:
     """The value itself when it is a dict, else {}."""
 

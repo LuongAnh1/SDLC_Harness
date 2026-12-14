@@ -1,9 +1,7 @@
-"""Verification runner cho Phase 4.
+"""Chạy các bước kiểm chứng đã ghim cho run.
 
-Package này chỉ sở hữu việc chạy command compile/unit test của target repo và
-chuẩn hóa kết quả thành report máy đọc được. Nó không sinh test bằng LLM, không
-sửa source và không thay vai QA/Tester Agent ở tầng acceptance/system test.
-"""
+Runner thực hiện các bước chuẩn bị và các stage theo cấu hình, gồm kiểm tra kiểu,
+unit test, database và end-to-end, rồi ghi kết quả vào báo cáo."""
 
 from .registry import (
     BROWSER_CAPTURE_SPEC_PATH,

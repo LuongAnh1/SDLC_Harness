@@ -63,7 +63,7 @@ CONFIG_SECTIONS: tuple[dict[str, object], ...] = (
     {
         "id": "llm",
         "label": "LLM",
-        "description": "Worker Codex và timeout của Phase 1.",
+        "description": "Worker và model Codex của Phase 1–3, số agent của Plan.",
         "fields": (
             _field("SDLC_PHASE_WORKER", "H-OC Phase 1–3 worker", "enum", "codex",
                    "Worker Requirement, Design và Plan của H-OC, ghim khi tạo run.", options=("codex",)),
@@ -80,7 +80,6 @@ CONFIG_SECTIONS: tuple[dict[str, object], ...] = (
                 minimum=1,
                 maximum=8,
             ),
-            _field("SDLC_LLM_TIMEOUT_SECONDS", "Timeout", "integer", 90, "Timeout mỗi request LLM, tính bằng giây.", minimum=1),
         ),
     },
     {

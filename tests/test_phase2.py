@@ -6,6 +6,8 @@ from pathlib import Path
 import tempfile
 import unittest
 from sdlc_harness.core.config import load_settings
+from sdlc_harness.core.errors import HarnessError
+from sdlc_harness.sync.atlassian_transport import _find_remote_confluence_checkpoint
 from sdlc_harness.sync.atlassian import real_sync_design_checkpoint
 from tests._legacy_checkpoint import saved_checkpoint
 from sdlc_harness.workflows.run_intake import RunIntake
@@ -212,3 +214,178 @@ class CheckpointSyncTests(unittest.TestCase):
         )
 
         self.assertEqual(result["status"], "partial_failed")
+
+    def _remote_settings(self, *, confluence=True):
+        return self._settings(
+            SDLC_SYNC_MODE="real", ATLASSIAN_BASE_URL="https://example.atlassian.net",
+            ATLASSIAN_EMAIL="test@example.com", ATLASSIAN_API_TOKEN="secret",
+            JIRA_SYNC_ENABLED="1", JIRA_SYNC_ISSUE_KEY="SDLC-1",
+            CONFLUENCE_SYNC_ENABLED="1" if confluence else "0",
+            CONFLUENCE_SYNC_SPACE_ID="98315", CONFLUENCE_SYNC_PARENT_PAGE_ID="294923",
+        )
+
+    def test_real_sync_recovers_remote_ids_and_resync_keeps_them(self) -> None:
+        settings = self._remote_settings()
+        approved = saved_checkpoint(self.settings, "design_approval")
+        calls: list[tuple[str, str, dict[str, object] | None]] = []
+
+        def fake_request(method: str, url: str, payload: dict[str, object] | None):
+            calls.append((method, url, payload))
+            if method == "GET" and "/wiki/api/v2/pages?" in url:
+                return {"results": [{"id": "20004", "title": "SDLC Harness - SDLC-1 - Design Checkpoint"}]}
+            if method == "GET" and url.endswith("/wiki/api/v2/pages/20004"):
+                return {"id": "20004", "version": {"number": 3}}
+            if method == "PUT" and url.endswith("/wiki/api/v2/pages/20004"):
+                return {"id": "20004", "_links": {"webui": "/spaces/SDLC/pages/20004/Design"}}
+            if method == "GET" and "/comment?maxResults=100" in url:
+                return {
+                    "comments": [
+                        {
+                            "id": "10004",
+                            "body": self._adf("SDLC-HARNESS-CHECKPOINT::design::jira_issue:SDLC-1"),
+                        }
+                    ]
+                }
+            if method == "PUT" and url.endswith("/comment/10004"):
+                return {"id": "10004"}
+            self.fail(f"Unexpected request: {method} {url}")
+
+        first = real_sync_design_checkpoint(
+            store=RunIntake(self.settings).store,
+            settings=settings,
+            run_id=approved["run_id"],
+            source_ref="jira_issue:SDLC-1",
+            artifact_paths=approved["latest_artifacts"],
+            request_json=fake_request,
+        )
+        second = real_sync_design_checkpoint(
+            store=RunIntake(self.settings).store,
+            settings=settings,
+            run_id=approved["run_id"],
+            source_ref="jira_issue:SDLC-1",
+            artifact_paths=approved["latest_artifacts"],
+            request_json=fake_request,
+        )
+
+        self.assertEqual(first["status"], "synced")
+        self.assertEqual(second["status"], "synced")
+        for result in (first, second):
+            ids = {target["tool"]: target["external_id"] for target in result["targets"]}
+            self.assertEqual(ids["jira"], "10004")
+            self.assertEqual(ids["confluence"], "20004")
+        self.assertFalse(any(method == "POST" for method, _, _ in calls))
+        rendered = json.dumps([payload for _, _, payload in calls if payload], ensure_ascii=False)
+        self.assertNotIn(str(self.runtime_root).replace("\\", "\\\\"), rendered)
+        self.assertIn("SDLC-HARNESS-CHECKPOINT::design::jira_issue:SDLC-1", rendered)
+
+    def test_ambiguous_remote_checkpoint_fails_closed(self) -> None:
+        settings = self._remote_settings(confluence=False)
+        approved = saved_checkpoint(self.settings, "design_approval")
+
+        def fake_request(method: str, url: str, payload: dict[str, object] | None):
+            self.assertEqual(method, "GET")
+            return {
+                "comments": [
+                    {"id": "1", "body": self._adf("SDLC-HARNESS-CHECKPOINT::design::jira_issue:SDLC-1")},
+                    {"id": "2", "body": self._adf("SDLC-HARNESS-CHECKPOINT::design::jira_issue:SDLC-1")},
+                ]
+            }
+
+        result = real_sync_design_checkpoint(
+            store=RunIntake(self.settings).store,
+            settings=settings,
+            run_id=approved["run_id"],
+            source_ref="jira_issue:SDLC-1",
+            artifact_paths=approved["latest_artifacts"],
+            request_json=fake_request,
+        )
+
+        self.assertEqual(result["status"], "failed")
+        report = json.loads((self.repo_root / result["report"]).read_text(encoding="utf-8"))
+        jira = next(target for target in report["targets"] if target["tool"] == "jira")
+        self.assertEqual(jira["error_code"], "remote_sync_ambiguous")
+
+    def test_legacy_confluence_page_is_migrated_only_when_unique(self) -> None:
+        settings = self._remote_settings()
+
+        def unique_request(method: str, url: str, payload: dict[str, object] | None):
+            if "/wiki/api/v2/pages?" in url:
+                return {"results": []}
+            return {
+                "results": [
+                    {
+                        "id": "legacy-1",
+                        "title": "Design Checkpoint - eTour UC1 - run_old",
+                        "body": {"storage": {"value": "Source: jira_issue:SDLC-1"}},
+                    }
+                ]
+            }
+
+        matched = _find_remote_confluence_checkpoint(
+            settings,
+            unique_request,
+            "jira_issue:SDLC-1",
+            "design",
+        )
+        self.assertEqual(matched, "legacy-1")
+
+        def ambiguous_request(method: str, url: str, payload: dict[str, object] | None):
+            if "/wiki/api/v2/pages?" in url:
+                return {"results": []}
+            return {
+                "results": [
+                    {
+                        "id": "legacy-1",
+                        "title": "Design Checkpoint - eTour UC1 - run_old",
+                        "body": {"storage": {"value": "Source: jira_issue:SDLC-1"}},
+                    },
+                    {
+                        "id": "legacy-2",
+                        "title": "Design Checkpoint - eTour UC1 - run_older",
+                        "body": {"storage": {"value": "Source: jira_issue:SDLC-1"}},
+                    },
+                ]
+            }
+
+        with self.assertRaises(HarnessError) as context:
+            _find_remote_confluence_checkpoint(
+                settings,
+                ambiguous_request,
+                "jira_issue:SDLC-1",
+                "design",
+            )
+        self.assertEqual(context.exception.error_code, "remote_sync_ambiguous")
+
+    def test_legacy_confluence_pages_from_another_source_are_ignored(self) -> None:
+        settings = self._remote_settings()
+
+        def request(method: str, url: str, payload: dict[str, object] | None):
+            if "/wiki/api/v2/pages?" in url:
+                return {"results": []}
+            return {
+                "results": [
+                    {
+                        "id": "legacy-1",
+                        "title": "Design Checkpoint - eTour UC1 - run_old",
+                        "body": {"storage": {"value": "Source: dataset_use_case:eTour:UC1"}},
+                    },
+                    {
+                        "id": "legacy-2",
+                        "title": "Design Checkpoint - eTour UC1 - run_older",
+                        "body": {"storage": {"value": "Source: dataset_use_case:eTour:UC1"}},
+                    },
+                ]
+            }
+
+        matched = _find_remote_confluence_checkpoint(
+            settings,
+            request,
+            "jira_issue:SDLC-2",
+            "design",
+        )
+
+        self.assertIsNone(matched)
+
+    @staticmethod
+    def _adf(text: str) -> dict[str, object]:
+        return {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}]}

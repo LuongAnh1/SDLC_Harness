@@ -1,4 +1,4 @@
-"""Chính sách retirement cho run Java cũ không có profile snapshot."""
+"""Quy định các lệnh còn dùng được cho run H-API và run dùng profile Java đã ngừng hỗ trợ."""
 
 from __future__ import annotations
 

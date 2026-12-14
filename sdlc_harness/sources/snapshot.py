@@ -1,4 +1,4 @@
-"""Frozen source inputs shared by both requirement workflows."""
+"""Ghim và đọc lại đầu vào nguồn cho workflow Requirement."""
 from __future__ import annotations
 
 import hashlib

@@ -1,10 +1,7 @@
-﻿"""Mock sync adapter cho các checkpoint từ requirement đến code review.
+﻿"""Mô phỏng đồng bộ các checkpoint Requirement, Design và Implementation Plan.
 
-Phase 4 còn dùng adapter này để giả lập checkpoint Code Review sau khi Draft PR
-đã được publish. Sync thật đã nằm ở adapter Atlassian. File này chỉ tạo artifact
-giả lập để unit test/smoke test chạy được khi chưa cấu hình Jira/Confluence thật;
-ownership vẫn giữ ở SDLC_Harness, Niko chỉ đọc report trả về.
-"""
+Adapter ghi artifact và báo cáo trong thư mục run để test dùng được khi chưa cấu hình
+Jira hoặc Confluence. Niko đọc kết quả do Harness trả về."""
 
 from __future__ import annotations
 
@@ -424,145 +421,6 @@ Review implementation plan trước khi cho phép Phase 4 sửa code, chạy tes
     }
 
 
-def mock_sync_code_review_checkpoint(
-    *,
-    store: RuntimeStore,
-    run_id: str,
-    source_ref: str,
-    artifact_paths: dict[str, str],
-    review_status: str = "code_review_ready",
-) -> dict[str, object]:
-    """Tạo mock checkpoint Code Review mà không chạm Jira/Confluence thật."""
-
-    sync_dir = store.run_dir(run_id) / "sync"
-    sync_dir.mkdir(parents=True, exist_ok=True)
-    jira_comment_path = sync_dir / "code-review-jira-comment.md"
-    confluence_page_path = sync_dir / "code-review-confluence-page.md"
-    report_path = sync_dir / "tool_sync_report_v4.json"
-    github_path = artifact_paths["github_code_review"]
-    github = json.loads((store.repo_root / github_path).read_text(encoding="utf-8"))
-    trace = json.loads(
-        (store.repo_root / artifact_paths["requirement_design_code_trace"]).read_text(encoding="utf-8")
-    )
-    requirement_contract = trace.get("requirement_contract", {})
-    requirement_contract = requirement_contract if isinstance(requirement_contract, dict) else {}
-    trace_stats = trace.get("stats", {})
-    trace_stats = trace_stats if isinstance(trace_stats, dict) else {}
-    requirement_ids = sorted(
-        {
-            str(item.get("requirement_ref") or "").strip()
-            for item in trace.get("mappings", [])
-            if isinstance(item, dict) and str(item.get("requirement_ref") or "").strip()
-        }
-    )
-    coverage_line = (
-        f"{trace_stats.get('requirements_covered', 0)}/{trace_stats.get('requirement_count', 0)} stable IDs"
-    )
-    requirement_ids_line = ", ".join(requirement_ids) or "none"
-    pull_request = github.get("pull_request", {})
-    commit = github.get("commit", {})
-    previous_targets = _previous_targets(report_path)
-    approved = review_status == "code_review_approved"
-    pr_label = "Ready PR" if approved else "Draft PR"
-    next_action = (
-        "Human reviews and merges the PR directly on GitHub."
-        if approved
-        else "Human approves the checkpoint to mark the Draft PR ready for review."
-    )
-
-    jira_comment_path.write_text(
-        f"""# Mock Jira Comment - Code Review Checkpoint
-
-Run: `{run_id}`
-Source: `{source_ref}`
-Status: `{review_status}`
-{pr_label}: `{pull_request.get('url', '')}`
-Branch: `{github.get('branch', '')}`
-Commit: `{commit.get('sha', '')}`
-Requirement contract: `{requirement_contract.get('version', 'v1')}` revision `{requirement_contract.get('revision', 0)}`
-Canonical coverage: `{coverage_line}`
-Stable requirement IDs: `{requirement_ids_line}`
-Next action: {next_action}
-""",
-        encoding="utf-8",
-    )
-    confluence_page_path.write_text(
-        f"""# Mock Confluence Page - Code Review Checkpoint
-
-Run: `{run_id}`
-Source: `{source_ref}`
-Status: `{review_status}`
-{pr_label}: `{pull_request.get('url', '')}`
-Requirement contract: `{requirement_contract.get('version', 'v1')}` revision `{requirement_contract.get('revision', 0)}`
-Canonical coverage: `{coverage_line}`
-Stable requirement IDs: `{requirement_ids_line}`
-
-Evidence:
-- Verification: `{artifact_paths['test_report']}`
-- Validator trace: `{artifact_paths['requirement_design_code_trace']}`
-- QA: `{artifact_paths['qa_test_report']}`
-""",
-        encoding="utf-8",
-    )
-    targets = [
-        {
-            "tool": "github",
-            "mode": "reference",
-            "status": "referenced",
-            "operation": str(pull_request.get("operation") or "referenced"),
-            "external_id": str(pull_request.get("number") or ""),
-            "url": str(pull_request.get("url") or ""),
-        },
-        {
-            "tool": "jira",
-            "mode": "mock_file",
-            "status": "synced",
-            "operation": "mock_file",
-            "external_id": previous_targets.get("jira", {}).get("external_id", ""),
-            "url": previous_targets.get("jira", {}).get("url", ""),
-            "path": store.relative(jira_comment_path),
-        },
-        {
-            "tool": "confluence",
-            "mode": "mock_file",
-            "status": "synced",
-            "operation": "mock_file",
-            "external_id": previous_targets.get("confluence", {}).get("external_id", ""),
-            "url": previous_targets.get("confluence", {}).get("url", ""),
-            "path": store.relative(confluence_page_path),
-        },
-    ]
-    checkpoint_path = (
-        artifact_paths.get("github_code_review_approval", "")
-        if approved
-        else github_path
-    )
-    report = {
-        "version": "tool_sync_report_v4",
-        "phase": "code_review",
-        "status": "mock_synced",
-        "mode": "mock",
-        "targets": targets,
-        "checkpoint": {
-            "type": "code_review",
-            "status": review_status,
-            "artifact_ref": _artifact_ref(checkpoint_path),
-            "artifact_path": checkpoint_path,
-        },
-        "created_at": utc_now_iso(),
-        "updated_at": utc_now_iso(),
-    }
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return {
-        "phase": "code_review",
-        "status": "mock_synced",
-        "mode": "mock",
-        "review_status": review_status,
-        "report": store.relative(report_path),
-        "targets": targets,
-    }
-
-
 def _previous_targets(report_path) -> dict[str, dict[str, str]]:
     """Giữ lại external id/url cũ khi mock sync chạy trước real sync trong mode both."""
 
@@ -855,4 +713,3 @@ def _artifact_ref(path: str) -> str:
 
     name = path.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
     return name.rsplit(".", 1)[0]
-

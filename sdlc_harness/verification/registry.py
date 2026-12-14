@@ -27,7 +27,6 @@ RUNTIME_PROBE_SPEC_PATH = "tests/e2e/runtime-closure.probe.spec.ts"
 # The only spec the browser_capture stage runs; Harness renders it from typed journey views.
 BROWSER_CAPTURE_SPEC_PATH = "tests/e2e/sdlc-browser-capture.spec.ts"
 # Where repository_e2e finds the repository's own Playwright specs (profile playwright.config `testDir`).
-REPOSITORY_E2E_ROOT = "tests/e2e"
 _SUPPORTED_POLICY_VERSIONS = {
     VERIFICATION_STAGE_POLICY_VERSION,
     RUNTIME_CLOSURE_STAGE_POLICY_VERSION,

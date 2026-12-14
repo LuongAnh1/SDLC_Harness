@@ -88,6 +88,26 @@ class ApplicationCommandTests(unittest.TestCase):
             settings = _settings_from_args(args)
         self.assertEqual(settings.sync_mode, "mock")
 
+    def test_cli_side_effect_commands_default_to_mock_even_when_env_is_real(self) -> None:
+        parser = build_parser()
+        with patch.dict(os.environ, {"SDLC_SYNC_MODE": "real"}):
+            default_args = parser.parse_args(
+                ["start-from-jira", "--issue-key", "SDLC-1", "--requested-by", "test"]
+            )
+            explicit_args = parser.parse_args(
+                [
+                    "start-from-jira",
+                    "--issue-key",
+                    "SDLC-1",
+                    "--requested-by",
+                    "test",
+                    "--sync-mode",
+                    "real",
+                ]
+            )
+            self.assertEqual(_settings_from_args(default_args).sync_mode, "mock")
+            self.assertEqual(_settings_from_args(explicit_args).sync_mode, "real")
+
     def test_cli_markdown_answers_reject_duplicate_or_malformed_question_arguments(self) -> None:
         argv = ["answer-markdown-questions", "--run-id", "run_1", "--answered-by", "owner"]
         for answers in (["--answer", "Q-1"], ["--answer", "Q-1=first", "--answer", "Q-1=second"]):
@@ -233,6 +253,23 @@ class ApplicationServiceTests(unittest.TestCase):
                 manager.assert_not_called()
                 status = self.service.execute(self.command("get-status", {"run_id": "run_1"}))
                 self.assertNotIn("sync_run", status["allowed_next_actions"])
+
+    def test_get_status_reads_requirement_loop_session_only_for_old_runs(self) -> None:
+        store = RuntimeStore(repo_root=self.root, runtime_root=self.runtime_root)
+        step_review = {"call_id": "draft"}
+        for hoc in (False, True):
+            with self.subTest(hoc=hoc):
+                self.write_state(hoc=hoc, requirement_execution={"step_review": step_review},
+                                 latest_artifacts={"requirement_loop_session": "old"})
+                path = store.artifact_path("run_1", "requirement_loop_session_v1.json")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("{}", encoding="utf-8")
+                status = self.service.execute(self.command("get-status", {"run_id": "run_1"}))
+                expected = {"step_review": step_review}
+                if not hoc:
+                    expected.update(schema_version="requirement_loop_session_v1", status="invalid")
+                self.assertEqual(status["requirement_execution"], expected)
+                self.assertNotIn("requirement_loop_session", status["latest_artifacts"])
 
     def test_sync_routes_non_code_review_state_to_phase_one(self) -> None:
         self.write_state(hoc=False)

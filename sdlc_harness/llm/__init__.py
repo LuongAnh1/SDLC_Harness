@@ -1,6 +1,4 @@
-﻿"""Biên gọi LLM dùng chung cho các agent của Harness.
+﻿"""Cung cấp Codex worker và các công cụ dùng trong lượt agent.
 
-Package chuẩn hóa completion, structured output và fake response dùng trong
-test, đồng thời cô lập giao thức Chat Completions khỏi agent. Nó không chọn
-workflow, profile dự án hay tự diễn giải artifact nghiệp vụ.
-"""
+`phase_worker.py` ghim worker cho Phase 1–3, `g15.py` kiểm lệnh và `step_review.py` xử lý
+việc duyệt từng bước. Package cũng định nghĩa kiểu kết quả và đọc JSON từ câu trả lời."""

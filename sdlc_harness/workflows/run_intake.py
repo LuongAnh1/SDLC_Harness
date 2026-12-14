@@ -343,7 +343,9 @@ class RunIntake:
             "designer_execution": state.get("designer_execution", {}),
             "traceability_diagnostics": state.get("traceability_diagnostics", []),
         }
-        requirement_execution = self._requirement_execution_summary(str(state.get("run_id") or ""))
+        requirement_execution = None
+        if not state.get("requirement_opencode_flow"):
+            requirement_execution = self._requirement_execution_summary(str(state.get("run_id") or ""))
         persisted_execution = state.get("requirement_execution")
         step_review = persisted_execution.get("step_review") if isinstance(persisted_execution, dict) else None
         if requirement_execution is None and isinstance(step_review, dict):
@@ -450,7 +452,6 @@ class RunIntake:
             raise exc
         latest_artifacts = self._normalized_artifacts(state)
         for key, filename in (
-            ("requirement_loop_session", SESSION_FILENAME),
             ("requirement_markdown_flow", FLOW_RECORD),
             ("requirement_source_manifest", "requirement_source_manifest_v1.json"),
             ("requirement_source_journal", "requirement_source_journal_v1.json"),
@@ -461,9 +462,6 @@ class RunIntake:
             if path.exists():
                 latest_artifacts[key] = self.store.relative(path)
         if isinstance(exc, LlmStepReviewRequired):
-            # The Markdown flow keeps no source-loop session, so the summary may be empty.
-            requirement_execution = self._requirement_execution_summary(run_id) or {}
-            requirement_execution["step_review"] = exc.progress
             state.update(
                 {
                     "updated_at": utc_now_iso(),
@@ -473,7 +471,7 @@ class RunIntake:
                     "latest_artifacts": latest_artifacts,
                     "pending_checkpoint": None,
                     "allowed_next_actions": list(ALLOWED_REQUIREMENT_DRAFTING_ACTIONS),
-                    "requirement_execution": requirement_execution,
+                    "requirement_execution": {"step_review": exc.progress},
                     "summary_for_user": (
                         f"Phase 1 LLM {exc.progress['review_stage']} "
                         f"{exc.progress['call_id']} requires operator review."
@@ -503,7 +501,7 @@ class RunIntake:
                     ),
                 }
             )
-            state["requirement_execution"] = self._requirement_execution_summary(run_id)
+            state["requirement_execution"] = None
             self.store.write_state(state)
             return self._status_response(state, created_new_run=not resume)
         gap_path = latest_artifacts.get("requirement_gap_report")

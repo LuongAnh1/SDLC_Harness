@@ -39,14 +39,6 @@ _IMPLEMENTATION_PLAN_ARTIFACT_KEYS = {
     "class_diagram_graph",
     "sequence_diagram_graph",
 }
-_CODE_REVIEW_ARTIFACT_KEYS = {
-    "github_code_review",
-    "github_code_review_approval",
-    "test_report",
-    "requirement_design_code_trace",
-    "qa_test_execution",
-    "qa_test_report",
-}
 _PLANTUML_APP_EXTENSION_KEY = "f0d9b32e-808f-4e58-9330-0346bc051ed9/32a28da1-3e65-4244-a865-3244636e10c6/static/plantuml-confluence"
 _PLANTUML_APP_EXTENSION_ID = f"ari:cloud:ecosystem::extension/{_PLANTUML_APP_EXTENSION_KEY}"
 _PLANTUML_APP_TITLE = "PlantUML Diagrams"
@@ -54,7 +46,6 @@ _CHECKPOINT_TITLES = {
     "requirement": "Requirement Checkpoint",
     "design": "Design Checkpoint",
     "implementation_plan": "Implementation Plan Checkpoint",
-    "code_review": "Code Review Checkpoint",
 }
 
 def extract_class_sequence_diagrams(design_model: str) -> tuple[str, list[str]]:
@@ -294,59 +285,6 @@ def _jira_implementation_plan_comment_body(
             _adf_bullet_list(summary_items),
             _adf_heading("Artifacts", level=3),
             _adf_bullet_list(artifact_items),
-        ],
-    }
-
-def _jira_code_review_comment_body(
-    *,
-    store: RuntimeStore,
-    run_id: str,
-    source_ref: str,
-    artifact_paths: dict[str, str],
-    confluence_url: str,
-    review_status: str,
-) -> dict[str, object]:
-    context = _code_review_context(store, artifact_paths)
-    approved = review_status == "code_review_approved"
-    pr_label = "Ready PR" if approved else "Draft PR"
-    next_action = (
-        "Human reviews and merges the PR directly on GitHub; Harness never merges or enables auto-merge."
-        if approved
-        else "Human approves this checkpoint to mark the Draft PR ready for review."
-    )
-    summary_items = [
-        f"Run: {run_id}",
-        f"Source: {source_ref}",
-        f"Status: {review_status}",
-        f"{pr_label}: {context['pr_url']}",
-        f"Branch: {context['branch']}",
-        f"Commit: {context['commit_sha']}",
-        f"Verification: {context['verification']}",
-        f"Validator trace: {context['trace']}",
-        f"QA acceptance: {context['qa']}",
-        f"Requirement contract: {context['requirement_contract']}",
-        f"Canonical coverage: {context['requirement_coverage']}",
-        f"Stable requirement IDs: {context['requirement_ids']}",
-        f"Next action: {next_action}",
-    ]
-    if confluence_url:
-        summary_items.append(f"Confluence review page: {confluence_url}")
-    return {
-        "type": "doc",
-        "version": 1,
-        "content": [
-            _adf_heading("SDLC Harness checkpoint: Code review", level=2),
-            _adf_paragraph(_checkpoint_marker(source_ref, "code_review")),
-            _adf_paragraph("Code passed Verification Runner, Validator trace review, and QA acceptance before publication."),
-            _adf_bullet_list(summary_items),
-            _adf_heading("Artifacts", level=3),
-            _adf_bullet_list(
-                [
-                    f"{_artifact_label(name)}: {_external_artifact_ref(path)}"
-                    for name, path in artifact_paths.items()
-                    if name in _CODE_REVIEW_ARTIFACT_KEYS
-                ]
-            ),
         ],
     }
 
@@ -1016,123 +954,6 @@ def _confluence_implementation_plan_storage_body(
 {_confluence_code_macro(_redact_run_local_paths(implementation_plan), language="markdown")}
 """.strip()
 
-def _confluence_code_review_storage_body(
-    store: RuntimeStore,
-    run_id: str,
-    source_ref: str,
-    artifact_paths: dict[str, str],
-    *,
-    review_status: str,
-) -> str:
-    context = _code_review_context(store, artifact_paths)
-    approved = review_status == "code_review_approved"
-    publication_description = (
-        "The Draft PR was approved by a human and is now Ready for review."
-        if approved
-        else "The implementation was published as a Draft PR and is waiting for human approval."
-    )
-    review_boundary = (
-        "Human review and merge continue directly on GitHub. SDLC_Harness never merges or enables auto-merge."
-        if approved
-        else "Human approval may only convert the Draft PR to Ready for review; merge remains a direct GitHub action."
-    )
-    pr_label = "Ready PR" if approved else "Draft PR"
-    artifact_rows = "\n".join(
-        "<tr>"
-        f"<td><strong>{escape(_artifact_label(name))}</strong></td>"
-        f"<td><code>{escape(_external_artifact_ref(path))}</code></td>"
-        "</tr>"
-        for name, path in artifact_paths.items()
-        if name in _CODE_REVIEW_ARTIFACT_KEYS
-    )
-    return f"""
-<!-- {escape(_checkpoint_marker(source_ref, "code_review"))} -->
-<h1>{escape(_checkpoint_title(source_ref, "code_review"))}</h1>
-<p>This checkpoint is generated after code passed local verification, Validator traceability review, and QA acceptance. {escape(publication_description)}</p>
-<h2>Review Target</h2>
-<table>
-<tbody>
-<tr><th>Run</th><td><code>{escape(run_id)}</code></td></tr>
-<tr><th>Source</th><td><code>{escape(source_ref)}</code></td></tr>
-<tr><th>Status</th><td><strong>{escape(review_status)}</strong></td></tr>
-<tr><th>Repository</th><td><code>{escape(str(context['repository']))}</code></td></tr>
-<tr><th>Branch</th><td><code>{escape(str(context['branch']))}</code></td></tr>
-<tr><th>Commit</th><td><a href="{escape(str(context['commit_url']))}"><code>{escape(str(context['commit_sha']))}</code></a></td></tr>
-<tr><th>{escape(pr_label)}</th><td><a href="{escape(str(context['pr_url']))}">{escape(str(context['pr_url']))}</a></td></tr>
-<tr><th>Verification</th><td>{escape(str(context['verification']))}</td></tr>
-<tr><th>Validator trace</th><td>{escape(str(context['trace']))}</td></tr>
-<tr><th>QA acceptance</th><td>{escape(str(context['qa']))}</td></tr>
-<tr><th>Requirement contract</th><td>{escape(str(context['requirement_contract']))}</td></tr>
-<tr><th>Canonical coverage</th><td>{escape(str(context['requirement_coverage']))}</td></tr>
-<tr><th>Stable requirement IDs</th><td>{escape(str(context['requirement_ids']))}</td></tr>
-</tbody>
-</table>
-<h2>Review Boundary</h2>
-<p>{escape(review_boundary)}</p>
-<h2>Evidence Artifacts</h2>
-<table>
-<tbody>
-<tr><th>Artifact</th><th>Artifact ref</th></tr>
-{artifact_rows}
-</tbody>
-</table>
-""".strip()
-
-def _code_review_context(store: RuntimeStore, artifact_paths: dict[str, str]) -> dict[str, str]:
-    github = _read_json_artifact(store, artifact_paths, "github_code_review")
-    trace = _read_json_artifact(store, artifact_paths, "requirement_design_code_trace")
-    pull_request = github.get("pull_request")
-    pull_request = pull_request if isinstance(pull_request, dict) else {}
-    approval_path = artifact_paths.get("github_code_review_approval", "")
-    if approval_path:
-        approval = _read_json_artifact(store, artifact_paths, "github_code_review_approval")
-        approved_pull_request = approval.get("pull_request")
-        if isinstance(approved_pull_request, dict):
-            pull_request = approved_pull_request
-    commit = github.get("commit")
-    commit = commit if isinstance(commit, dict) else {}
-    trace_stats = trace.get("stats")
-    trace_stats = trace_stats if isinstance(trace_stats, dict) else {}
-    requirement_contract = trace.get("requirement_contract")
-    requirement_contract = requirement_contract if isinstance(requirement_contract, dict) else {}
-    requirement_ids = sorted(
-        {
-            str(item.get("requirement_ref") or "").strip()
-            for item in trace.get("mappings", [])
-            if isinstance(item, dict) and str(item.get("requirement_ref") or "").strip()
-        }
-    )
-    test_report = _read_artifact(store, artifact_paths, "test_report")
-    qa_report = _read_artifact(store, artifact_paths, "qa_test_report")
-    return {
-        "repository": str(github.get("repository") or ""),
-        "branch": str(github.get("branch") or pull_request.get("headRefName") or ""),
-        "commit_sha": str(commit.get("sha") or ""),
-        "commit_url": str(commit.get("url") or ""),
-        "pr_url": str(pull_request.get("url") or ""),
-        "verification": _report_result_line(test_report, fallback="See test report."),
-        "trace": (
-            f"{'passed' if trace.get('ok') is True else 'not passed'}; "
-            f"mappings={trace_stats.get('mapping_count', 0)}, missing={trace_stats.get('missing_count', 0)}"
-        ),
-        "qa": _report_result_line(qa_report, fallback="See QA report."),
-        "requirement_contract": (
-            f"{requirement_contract.get('version', 'v1')} revision {requirement_contract.get('revision', 0)}"
-        ),
-        "requirement_coverage": (
-            f"{trace_stats.get('requirements_covered', 0)}/{trace_stats.get('requirement_count', 0)} stable IDs"
-        ),
-        "requirement_ids": ", ".join(requirement_ids) or "none",
-    }
-
-def _report_result_line(markdown: str, *, fallback: str) -> str:
-    for line in markdown.splitlines():
-        clean = line.strip().lstrip("-*").strip()
-        lowered = clean.lower()
-        if lowered.startswith(("result:", "status:", "summary:")):
-            return clean
-    return fallback
-
 def _implementation_mapping_counts(mappings: list[dict[str, object]]) -> dict[str, int]:
     counts: dict[str, int] = {"class": 0, "method": 0, "sequence_message": 0}
     for item in mappings:
@@ -1677,13 +1498,6 @@ def _implementation_plan_artifact_refs(artifact_paths: dict[str, str]) -> list[s
         if key in _IMPLEMENTATION_PLAN_ARTIFACT_KEYS and path
     ]
 
-def _code_review_artifact_refs(artifact_paths: dict[str, str]) -> list[str]:
-    return [
-        _artifact_ref(path)
-        for key, path in artifact_paths.items()
-        if key in _CODE_REVIEW_ARTIFACT_KEYS and path
-    ]
-
 def _checkpoint_marker(source_ref: str, phase: str) -> str:
     """Marker máy đọc được, ổn định qua nhiều run cho cùng source/phase."""
 
@@ -1694,4 +1508,3 @@ def _checkpoint_title(source_ref: str, phase: str) -> str:
 
     source_label = source_ref.rsplit(":", 1)[-1].strip() or source_ref
     return f"SDLC Harness - {source_label} - {_CHECKPOINT_TITLES[phase]}"
-

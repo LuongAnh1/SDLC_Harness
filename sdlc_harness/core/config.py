@@ -28,7 +28,6 @@ class Settings:
     repo_root: Path
     runtime_root: Path
     runtime_config_path: Path
-    llm_timeout_seconds: int
     refiner_synthesis_timeout_seconds: int
     coverage_timeout_seconds: int
     requirement_contract_version: str
@@ -254,7 +253,6 @@ def load_settings(
         coverage_timeout_seconds=_int_value(
             merged["SDLC_PHASE1_COVERAGE_TIMEOUT_SECONDS"], default=300, minimum=1, maximum=1800,
         ),
-        llm_timeout_seconds=_int_value(merged.get("SDLC_LLM_TIMEOUT_SECONDS"), default=90, minimum=1),
         hoc_qa_enabled=bool(normalize_config_value(
             config_field_index()["SDLC_HOC_QA_ENABLED"], merged["SDLC_HOC_QA_ENABLED"],
         )),

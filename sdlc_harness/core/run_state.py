@@ -48,8 +48,6 @@ def migrate_state(state: dict[str, object], *, run_id: str | None = None) -> dic
 RUNTIME_CLOSURE = "runtime_closure"
 BROWSER_STAGES = "browser_stages"
 DOCUMENTATION_CLOSURE = "documentation_closure"
-FINAL_VERIFICATION = "final_verification"
-PUBLICATION = "publication"
 # Lanes whose pin records a mode; every lane always runs (2026-11-18).
 LANE_PINS = (RUNTIME_CLOSURE, BROWSER_STAGES, DOCUMENTATION_CLOSURE)
 
@@ -60,15 +58,3 @@ def runtime_closure(state: dict[str, object]) -> dict[str, object]:
 
 def browser_stages(state: dict[str, object]) -> dict[str, object]:
     return dict_value(state.get(BROWSER_STAGES))
-
-
-def documentation_closure(state: dict[str, object]) -> dict[str, object]:
-    return dict_value(state.get(DOCUMENTATION_CLOSURE))
-
-
-def final_verification(state: dict[str, object]) -> dict[str, object]:
-    return dict_value(state.get(FINAL_VERIFICATION))
-
-
-def publication(state: dict[str, object]) -> dict[str, object]:
-    return dict_value(state.get(PUBLICATION))

@@ -37,7 +37,7 @@ UC text
 
 ## Việc đang làm (cập nhật 14-12-2026)
 
-**Tổ chức lại mã nguồn (13–14-12, nhánh `refactor/agents-by-phase`, tách từ `57a70b5`, chưa push).** Chia `agents/` và
+**Tổ chức lại mã nguồn (13–14-12, nhánh `refactor/agents-by-phase`, tách từ `57a70b5`, đã push tới `f4403d6` ngày 14-12, PR #9 vào `main`, chưa merge).** Chia `agents/` và
 `workflows/` theo phase, chú thích đầu file bằng tiếng Việt kèm sơ đồ luồng (kiểu waku-agent), Codex làm theo brief
 `docs/maintenance/codex-tools/task-agents-reorg.md`, `task-workflows-reorg.md`, `task-execution-flow-split.md` với
 skill ponytail.
@@ -49,7 +49,7 @@ skill ponytail.
   state/artifact/journal; launcher trong `audit/` của run cũ giữ đường dẫn module cũ (không chạy lại), mọi launcher
   đang dùng được sinh lại trước khi chạy, nên N6 chạy tiếp được. Bộ đầy đủ 1.314 qua, 5 bỏ qua, 1 hỏng chập chờn
   (`test_hoc_qa.py` WinError 10053, chạy lại qua).
-- Bước 2 và 2b (14-12, chưa commit; brief `task-execution-flow-split.md`, `task-execution-folders.md`):
+- `f4403d6`: bước 2 và 2b (14-12; brief `task-execution-flow-split.md`, `task-execution-folders.md`):
   `execution/flow.py` từ 4.444 còn 279 dòng; `_Execution` ghép 10 mixin, mỗi stage một file (`base.py` S0–S2,
   `wave.py` S3, `integration.py` S4, `final_review.py` S5, `qa/stage.py` SQ, `ux/stage.py` SU, `checkpoint.py` S6).
   Máy dùng chung vào `engine/` (`shared.py` kiểu và hằng, `journal.py` journal và lệnh owner trên journal, `turns.py`
@@ -59,14 +59,20 @@ skill ponytail.
   (402 định nghĩa; chỉ `agent_tools/turn_selfcheck.py:stage` đổi `parents[3]`→`[4]` và đường dẫn module trong
   launcher `turn_check.py`, sinh lại mỗi lượt). Test patch tên module phải patch ở mọi module đọc tên đó (ví dụ
   `_FIX_BUDGET` ở `engine.journal`, `wave`, `qa.stage`, `ux.stage`).
-- Kế tiếp: plan `docs/maintenance/2026-12-14-package-layout-plan.md` cho phần còn lại của `sdlc_harness/` (B3 xóa code
-  chết sau khai tử, B4 sửa phụ thuộc ngược tầng, B5 chuyển/đổi tên, B6 chú thích). Brief B3:
-  `docs/maintenance/codex-tools/task-b3-dead-code.md`, giao Codex sau khi commit bước 2. Trang ops về sau vẫn cần (viết
-  lại cho H-OC ở R3.5), không xóa `ops/`, `operations/`.
+- Plan `docs/maintenance/2026-12-14-package-layout-plan.md` cho phần còn lại của `sdlc_harness/` (B3 xóa code chết
+  sau khai tử, B4 sửa phụ thuộc ngược tầng, B5 chuyển/đổi tên, B6 chú thích). Trang ops về sau vẫn cần (viết lại cho
+  H-OC ở R3.5), không xóa `ops/`, `operations/`.
+- B3 (14-12, brief `task-b3-dead-code.md`, chưa commit): xóa nhánh đồng bộ Code Review trong `sync/` (giữ
+  `GitHubPullRequestReader` cho dọn workspace), hàm/hằng lẻ không ai gọi, sửa docstring sai; khoảng 2.080 dòng. Giữ
+  `storage/requirement_session.py` và nhánh `code_review_ready` trong `run_intake.py` vì `get-status` của run H-API cũ
+  còn đọc (brief giả định sai; Codex so 36 phản hồi JSON trước/sau, giống hệt). 4 test transport chuyển từ checkpoint
+  Code Review sang Design trong `test_phase2.py`. Bỏ `SDLC_LLM_TIMEOUT_SECONDS` (không bao giờ được dùng) và viết lại
+  `.env.example` theo H-OC: chú thích từng khóa, ghi thời điểm ghim; không đưa `SDLC_SYNC_MODE` vào (lệnh luôn ghi đè
+  bằng `--sync-mode`), `SDLC_HOC_UX_ENABLED` để dạng chú thích (đặt trống cũng tắt SU tự bật). Kế tiếp: B4.
 
-**Khai tử H-API và OpenCode: xong R1–R4.** R4 đã commit (`57a70b5` Harness, `54a693c` Niko), chưa push.
+**Khai tử H-API và OpenCode: xong R1–R4.** R4 đã commit (`57a70b5` Harness, `54a693c` Niko); Harness đã push 14-12, Niko chưa push.
 
-- Nhánh `feature/h-api-retirement`, đã push tới `0a72f86`; chưa mở PR, chưa merge. Nhánh tách từ
+- Nhánh `feature/h-api-retirement`: R1–R3 (tới `0a72f86`) đã merge vào `main` qua PR #7; R4 `57a70b5` (chỉ tài liệu) ở PR #8, chưa merge. Nhánh tách từ
   `feature/l5.1.8-plan-entity-units` (origin ở `0c9bcb4`) nên chứa thêm `a0026ea`, `6bf8843`, `c4c64ee`.
   R1.1–R1.6, R2, R3.1–R3.4 là 11 commit `f5d483c` → `0a72f86`. Quyết định của anh ghi ở đầu
   `docs/maintenance/2026-12-01-h-api-retirement-execution-plan.md`; brief giao Codex ở `docs/maintenance/codex-tools/task-r*.md`.
@@ -77,7 +83,7 @@ skill ponytail.
   - `SDLC_PHASE_WORKER` và `SDLC_HOC_WORKER` chỉ nhận `codex` (mặc định). Đã xóa H-API (`phase1–4`, `phase4_*`,
     `approval.py`, agent H-API, `llm/client.py`, `llm/fake.py`), OpenCode (`llm/opencode.py`), Code Review và
     publication của Phase 4, cờ `--llm-mode`, khóa `SDLC_LLM_MODE`/`_API_KEY`/`_MODEL`, lệnh `prepare-target-repo`.
-    Giữ `sync/` và `SDLC_LLM_TIMEOUT_SECONDS` (Phase 1 còn đọc).
+    Giữ `sync/`. `SDLC_LLM_TIMEOUT_SECONDS` bỏ ở B3 (Phase 1 chỉ dùng hai khóa timeout riêng).
   - Run H-API cũ (state không có `requirement_opencode_flow`) chỉ còn `get-status`, `sync-run`, `cleanup-run-workspace`;
     lệnh khác trả `h_api_run_retired`. Run ghim OpenCode trả `phase_worker_pin_invalid` (Phase 1–3) hoặc
     `hoc_worker_unavailable` (Phase 4). N6 và `uc4-design-blocking-r2` ghim Codex nên vẫn chạy tiếp được.

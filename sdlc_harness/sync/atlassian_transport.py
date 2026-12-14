@@ -16,14 +16,11 @@ from ..storage.runtime import RuntimeStore
 from .atlassian_rendering import (
     _checkpoint_marker,
     _checkpoint_title,
-    _code_review_artifact_refs,
-    _confluence_code_review_storage_body,
     _confluence_design_storage_body,
     _confluence_implementation_plan_storage_body,
     _confluence_storage_body,
     _design_artifact_refs,
     _implementation_plan_artifact_refs,
-    _jira_code_review_comment_body,
     _jira_comment_body,
     _jira_design_comment_body,
     _jira_implementation_plan_comment_body,
@@ -33,13 +30,11 @@ _LEGACY_CONFLUENCE_PREFIXES = {
     "requirement": "Requirement Packet - eTour UC1 - ",
     "design": "Design Checkpoint - eTour UC1 - ",
     "implementation_plan": "Implementation Plan Checkpoint - eTour UC1 - ",
-    "code_review": "Code Review Checkpoint - eTour UC1 - ",
 }
 _LEGACY_JIRA_HEADINGS = {
     "requirement": "SDLC Harness checkpoint: Requirement review",
     "design": "SDLC Harness checkpoint: Design review",
     "implementation_plan": "SDLC Harness checkpoint: Implementation plan review",
-    "code_review": "SDLC Harness checkpoint: Code review",
 }
 
 JsonRequester = Callable[[str, str, dict[str, Any] | None], dict[str, Any]]
@@ -200,65 +195,6 @@ def _sync_jira_implementation_plan_comment(
             issue_key=issue_key,
             operation=operation,
             artifact_refs=_implementation_plan_artifact_refs(artifact_paths),
-            error=_trim_error(str(exc)),
-        )
-
-def _sync_jira_code_review_comment(
-    settings: Settings,
-    request_json: JsonRequester,
-    store: RuntimeStore,
-    run_id: str,
-    source_ref: str,
-    artifact_paths: dict[str, str],
-    *,
-    confluence_url: str,
-    review_status: str,
-    previous_comment_id: str | None,
-) -> dict[str, object]:
-    issue_key = _jira_issue_key(settings, source_ref)
-    operation = "updated" if previous_comment_id else "created"
-    try:
-        _require_atlassian_settings(settings)
-        if not issue_key:
-            raise ValueError("Missing JIRA_SYNC_ISSUE_KEY.")
-        payload = {
-            "body": _jira_code_review_comment_body(
-                store=store,
-                run_id=run_id,
-                source_ref=source_ref,
-                artifact_paths=artifact_paths,
-                confluence_url=confluence_url,
-                review_status=review_status,
-            )
-        }
-        response, operation = _upsert_jira_comment(
-            settings=settings,
-            request_json=request_json,
-            issue_key=issue_key,
-            payload=payload,
-            previous_comment_id=previous_comment_id,
-        )
-        comment_id = str(response.get("id", previous_comment_id or ""))
-        return {
-            "tool": "jira",
-            "mode": "real_api",
-            "operation": operation,
-            "status": "synced",
-            "issue_key": issue_key,
-            "external_id": comment_id,
-            "url": _jira_comment_url(settings.atlassian_base_url, issue_key, comment_id),
-            "source_ref": source_ref,
-            "artifact_refs": _code_review_artifact_refs(artifact_paths),
-            "error": None,
-        }
-    except Exception as exc:  # noqa: BLE001 - lỗi từng target phải thành report.
-        return _failed_target(
-            "jira",
-            source_ref,
-            exc,
-            issue_key=issue_key,
-            operation=operation,
-            artifact_refs=_code_review_artifact_refs(artifact_paths),
             error=_trim_error(str(exc)),
         )
 
@@ -492,81 +428,6 @@ def _sync_confluence_implementation_plan_page(
             exc,
             operation=operation,
             artifact_refs=_implementation_plan_artifact_refs(artifact_paths),
-            error=_trim_error(str(exc)),
-        )
-
-def _sync_confluence_code_review_page(
-    settings: Settings,
-    request_json: JsonRequester,
-    store: RuntimeStore,
-    run_id: str,
-    source_ref: str,
-    artifact_paths: dict[str, str],
-    *,
-    review_status: str,
-    previous_page_id: str | None,
-) -> dict[str, object]:
-    operation = "updated" if previous_page_id else "created"
-    try:
-        _require_atlassian_settings(settings)
-        if not settings.confluence_sync_space_id:
-            raise ValueError("Missing CONFLUENCE_SYNC_SPACE_ID.")
-        if not settings.confluence_sync_parent_page_id:
-            raise ValueError("Missing CONFLUENCE_SYNC_PARENT_PAGE_ID.")
-
-        title = _checkpoint_title(source_ref, "code_review")
-        body = _confluence_code_review_storage_body(
-            store,
-            run_id,
-            source_ref,
-            artifact_paths,
-            review_status=review_status,
-        )
-        if previous_page_id:
-            current = request_json("GET", f"{settings.atlassian_base_url}/wiki/api/v2/pages/{previous_page_id}", None)
-            version = int(current.get("version", {}).get("number", 1)) + 1
-            response = request_json(
-                "PUT",
-                f"{settings.atlassian_base_url}/wiki/api/v2/pages/{previous_page_id}",
-                {
-                    "id": previous_page_id,
-                    "status": "current",
-                    "title": title,
-                    "body": {"representation": "storage", "value": body},
-                    "version": {"number": version, "message": f"SDLC Harness code review sync {run_id}"},
-                },
-            )
-        else:
-            response = request_json(
-                "POST",
-                f"{settings.atlassian_base_url}/wiki/api/v2/pages",
-                {
-                    "spaceId": settings.confluence_sync_space_id,
-                    "status": "current",
-                    "title": title,
-                    "parentId": settings.confluence_sync_parent_page_id,
-                    "body": {"representation": "storage", "value": body},
-                },
-            )
-        page_id = str(response.get("id", previous_page_id or ""))
-        return {
-            "tool": "confluence",
-            "mode": "real_api",
-            "operation": operation,
-            "status": "synced",
-            "external_id": page_id,
-            "url": _confluence_page_url(settings.atlassian_base_url, response),
-            "source_ref": source_ref,
-            "artifact_refs": _code_review_artifact_refs(artifact_paths),
-            "error": None,
-        }
-    except Exception as exc:  # noqa: BLE001 - lỗi từng target phải thành report.
-        return _failed_target(
-            "confluence",
-            source_ref,
-            exc,
-            operation=operation,
-            artifact_refs=_code_review_artifact_refs(artifact_paths),
             error=_trim_error(str(exc)),
         )
 
@@ -828,4 +689,3 @@ def _confluence_page_url(base_url: str, response: dict[str, Any]) -> str:
 
 def _trim_error(message: str) -> str:
     return " ".join(message.split())[:500]
-
