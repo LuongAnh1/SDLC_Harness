@@ -1,4 +1,6 @@
-"""Phân loại deterministic các khoảng trống của Requirement trước khi routing."""
+"""Phân loại khoảng trống của Requirement theo quy tắc cố định trước khi chọn bước tiếp.
+
+Workflow Requirement dùng module này để kiểm, lưu và đọc báo cáo khoảng trống của run."""
 
 from __future__ import annotations
 
@@ -6,9 +8,9 @@ from copy import deepcopy
 import hashlib
 import json
 
-from ..core.errors import HarnessError
-from .runtime import RuntimeStore
-from ..core.coerce import dict_items as _dict_items
+from ...core.errors import HarnessError
+from ...storage.runtime import RuntimeStore
+from ...core.coerce import dict_items as _dict_items
 
 
 GAP_REPORT_VERSION = "requirement_gap_report_v1"

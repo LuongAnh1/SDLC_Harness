@@ -32,11 +32,8 @@ from ...agents.execution import merge_queue as git
 from ...agents.design.trace import route_inventory
 from ...core.console import utf8_console
 from ...core.errors import HarnessError
-from ...profiles import (
-    read_profile_snapshot,
-    verification_policy_for_state,
-    verification_stage_policy_from_snapshot,
-)
+from ...profiles import read_profile_snapshot
+from ...verification.policy import verification_policy_for_state, verification_stage_policy_from_snapshot
 from ...verification.parallel_services import parallel_services_spec
 from ...verification.registry import resolve_verification_preparation_specs, resolve_verification_stage_specs
 from ...core.process import run_bounded

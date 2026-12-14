@@ -16,7 +16,8 @@ from .action_specs import public_dashboard_schema
 from ..core.config import load_settings, repo_root as default_repo_root
 from ..core.errors import HarnessError
 from ..events import DEFAULT_EVENT_LIMIT, EventStore
-from ..profiles import profile_status_metadata, public_allowed_actions, public_run_summary
+from ..profiles import profile_status_metadata
+from ..workflows.retirement import public_allowed_actions, public_run_summary
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..workflows.acceptance.lane import pending_checkpoint_view
 

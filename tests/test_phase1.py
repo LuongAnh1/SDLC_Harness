@@ -21,7 +21,7 @@ from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.sync.atlassian import real_sync_requirement_checkpoint
 from sdlc_harness.workflows.requirement.workflow import HocRequirementWorkflow
 from tests._legacy_checkpoint import saved_checkpoint
-from sdlc_harness.profiles import CURRENT_CONTRACT_PINS
+from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS
 
 
 class PhaseOneTest(unittest.TestCase):

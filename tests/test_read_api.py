@@ -22,7 +22,7 @@ from sdlc_harness.events import EventStore
 from sdlc_harness.interfaces.http import ApiServerConfig, create_server
 from sdlc_harness.profiles import build_profile_snapshot
 from sdlc_harness.storage.runtime import RuntimeStore
-from sdlc_harness.profiles import CURRENT_CONTRACT_PINS
+from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS
 
 
 class ReadApiFixture(unittest.TestCase):

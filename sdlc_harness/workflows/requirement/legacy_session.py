@@ -1,4 +1,6 @@
-"""Read-only validation and public summary of a saved requirement-loop session."""
+"""Đọc và kiểm session của vòng Requirement đã lưu cho run H-API cũ.
+
+Chỉ đường đọc trạng thái `get-status` của run cũ còn dùng bản tóm tắt công khai này."""
 from __future__ import annotations
 
 import hashlib
@@ -6,8 +8,8 @@ import json
 import re
 from typing import Any
 
-from ..core.errors import HarnessError
-from .runtime import RuntimeStore
+from ...core.errors import HarnessError
+from ...storage.runtime import RuntimeStore
 
 
 SESSION_VERSION = "requirement_loop_session_v1"

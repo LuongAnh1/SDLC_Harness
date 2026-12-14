@@ -1,4 +1,4 @@
-﻿"""Mô phỏng đồng bộ các checkpoint Requirement, Design và Implementation Plan.
+"""Mô phỏng đồng bộ các checkpoint Requirement, Design và Implementation Plan.
 
 Adapter ghi artifact và báo cáo trong thư mục run để test dùng được khi chưa cấu hình
 Jira hoặc Confluence. Niko đọc kết quả do Harness trả về."""

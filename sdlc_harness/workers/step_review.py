@@ -1,4 +1,4 @@
-"""Persist and pause after each controlled LLM exchange."""
+"""Lưu từng lượt trao đổi có kiểm soát và tạm dừng để owner duyệt theo cấu hình của workflow."""
 
 from __future__ import annotations
 
@@ -10,8 +10,7 @@ from typing import Any
 
 from ..core.errors import HarnessError
 from ..storage.runtime import RuntimeStore, utc_now_iso
-from .types import LlmCompletion
-from .json_utils import final_response_text, parse_first_json_object
+from .answers import LlmCompletion, final_response_text, parse_first_json_object
 
 
 class LlmStepReviewRequired(HarnessError):

@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from ..core.errors import HarnessError
-from ..profiles import (
+from .policy import (
     BROWSER_STAGE_POLICY_VERSION,
     DEVELOPER_INTENT_STAGE_OWNER,
     RUNTIME_CLOSURE_STAGE_POLICY_VERSION,

@@ -28,8 +28,8 @@ from ...agents.execution import merge_queue as git
 from ...core.config import Settings
 from ...core.errors import HarnessError
 from ...events import event_scope, update_current_state
-from ...llm.codex import CodexWorker
-from ...llm.g15 import names_path
+from ...workers.codex import CodexWorker
+from ...workers.command_rules import names_path
 from ...storage import RuntimeActionLock, RuntimeStore
 from ...storage.runtime import utc_now_iso
 from .checks import AC_ID, append_only, parse_check_draft

@@ -22,7 +22,7 @@ import shlex
 
 from .landscape import after_mount_middleware
 from .providers import _IMPORT, _REEXPORT, _defining_file, _imported_names, _resolve_specifier, _workspace_packages
-from .runtime_config import _workspaces
+from .manifests import package_workspaces
 
 PLAN_FACTS_SCHEMA_VERSION = "plan_repo_facts_v1"
 CHECK_COMPONENT_IDS = ("e2e",)
@@ -143,7 +143,7 @@ def build_repo_facts(
     root = target_path.resolve()
     files_by_unit = {unit: [clean_path(path) for path in paths] for unit, paths in unit_files.items()}
     all_files = sorted({path for paths in files_by_unit.values() for path in paths})
-    workspaces = _workspaces(root)
+    workspaces = package_workspaces(root)
     dirs = sorted({posixpath.dirname(str(item["manifest"])) for item in workspaces})
     names = {str(item["name"]): posixpath.dirname(str(item["manifest"])) for item in workspaces if item.get("name")}
     imports = {
@@ -196,8 +196,8 @@ def repo_facts_for_profile(
 ) -> RepoFacts:
     """`build_repo_facts` fed from the pinned project profile and its verification registry."""
 
-    from ..profiles import build_verification_stage_policy
-    from ..profiles.planning import DATABASE_SCHEMA_ROOT, DATABASE_SCHEMA_SUFFIXES
+    from ..verification.policy import build_verification_stage_policy
+    from ..profiles.registry import DATABASE_SCHEMA_ROOT, DATABASE_SCHEMA_SUFFIXES
     from ..profiles.registry import get_language_profile, get_project_profile
     from ..verification.registry import resolve_verification_preparation_specs, resolve_verification_stage_specs
 

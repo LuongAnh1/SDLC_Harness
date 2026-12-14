@@ -7,17 +7,17 @@ from pathlib import Path
 
 from .commands import ApplicationCommand
 from ..core.config import Settings, load_settings, repo_root as default_repo_root
-from ..llm.phase_worker import require_phase_worker_pin
+from ..workers.phase import require_phase_worker_pin
 from ..core.errors import HarnessError
 from ..events import current_event_context, event_scope
-from ..profiles import (
+from ..workflows.retirement import (
     public_allowed_actions,
     public_run_summary,
-    read_profile_snapshot,
     require_project_profile_for_start,
     require_run_command_allowed,
 )
-from ..profiles.retirement import require_active_run_contracts
+from ..profiles import read_profile_snapshot
+from ..workflows.retirement import require_active_run_contracts
 from ..sources.fixtures import source_ref_for
 from ..sources.jira import jira_source_ref_for
 from ..storage.runtime import RuntimeStore, utc_now_iso

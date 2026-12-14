@@ -17,7 +17,7 @@ import pytest
 from sdlc_harness.workflows import ASSETS
 from sdlc_harness.agents.execution import qa_packets as packets
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.llm.codex import forbidden_command
+from sdlc_harness.workers.codex import forbidden_command
 from sdlc_harness.workflows.execution.qa import evidence as qa, runtime as runtime
 from sdlc_harness.workflows.execution import flow
 from sdlc_harness.workflows.execution.engine import journal, turns

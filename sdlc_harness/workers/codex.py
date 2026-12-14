@@ -1,4 +1,4 @@
-"""Codex transport for H-OC turns."""
+"""Gọi Codex CLI cho các lượt H-OC và trả kết quả cho workflow."""
 
 from __future__ import annotations
 
@@ -22,14 +22,14 @@ from ..events import emit_current
 from ..storage.runtime import RuntimeStore
 from ..core.process import kill_process_tree
 from ..storage.locks import WorkspaceFileLock
-from .types import LlmCompletion
+from .answers import LlmCompletion
 
 _ROLE = re.compile(r"[a-z][a-z0-9-]{0,40}")
 _THREAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _USAGE_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 
-# G15 lives in g15.py (rules by program, owner 2026-11-29); kept importable here for the worker and tests.
-from .g15 import GUIDANCE as G15_GUIDANCE, forbidden_command  # noqa: E402
+# G15 lives in command_rules.py (rules by program, owner 2026-11-29); kept importable here for the worker and tests.
+from .command_rules import GUIDANCE as G15_GUIDANCE, forbidden_command  # noqa: E402
 
 
 @dataclass(frozen=True)

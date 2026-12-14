@@ -20,8 +20,8 @@ from typing import Protocol
 
 from ....agents.execution import merge_queue as git
 from ....core.config import Settings
-from ....llm.codex import CodexMcp, CodexTurn
-from ....profiles import VerificationStagePolicy
+from ....workers.codex import CodexMcp, CodexTurn
+from ....verification.policy import VerificationStagePolicy
 from ....storage.runtime import RuntimeStore
 from ....verification.runner import VerificationRunner
 from ....workspaces.agent_worktrees import AgentWorktrees

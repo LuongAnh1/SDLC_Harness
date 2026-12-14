@@ -8,7 +8,7 @@ import posixpath
 import re
 from collections.abc import Callable
 
-from .runtime_config import _workspaces
+from .manifests import package_workspaces
 
 _SOURCE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 _IMPORT = re.compile(r"""\bimport\s+(?!\()([^;"']*?)\s*from\s*["']([^"']+)["']""")
@@ -47,7 +47,7 @@ def _workspace_packages(root: Path) -> dict[str, str]:
 
     return {
         str(item["name"]): posixpath.dirname(str(item["manifest"]))
-        for item in _workspaces(root)
+        for item in package_workspaces(root)
         if item.get("name") and posixpath.dirname(str(item["manifest"]))
     }
 

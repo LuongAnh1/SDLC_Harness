@@ -1,12 +1,15 @@
-"""Khai báo các profile có sẵn.
+"""Khai báo và tra cứu các profile mà Harness hỗ trợ.
 
-Registry chủ ý chỉ chứa định danh và policy của repository. Các ánh xạ
-argv/cwd/env có thể thực thi thuộc về một lát Verification Runner sau này.
-"""
+Registry giữ định danh và chính sách của repository, gồm đường dẫn schema cho Plan.
+Verification Runner chịu trách nhiệm ánh xạ stage sang lệnh, thư mục và môi trường chạy."""
 
 from __future__ import annotations
 
 from .model import ComponentProfile, LanguageProfile, ProfileRegistry, ProjectProfile
+
+# Đường dẫn schema của profile typescript_fullstack_v1 dùng cho plan facts.
+DATABASE_SCHEMA_ROOT = "packages/db/prisma"
+DATABASE_SCHEMA_SUFFIXES = (".prisma", ".sql")
 
 
 _TYPESCRIPT = LanguageProfile(

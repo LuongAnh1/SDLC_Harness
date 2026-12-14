@@ -16,8 +16,8 @@ import pytest
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import event_scope
-from sdlc_harness.llm import codex
-from sdlc_harness.llm.phase_worker import CodexPhaseWorker
+from sdlc_harness.workers import codex
+from sdlc_harness.workers.phase import CodexPhaseWorker
 from sdlc_harness.workspaces.manager import RunWorkspaceManager
 
 RUN = "run_20261128_090000_00000001"

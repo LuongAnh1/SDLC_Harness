@@ -13,9 +13,9 @@ import time
 import pytest
 
 from sdlc_harness.agents.execution.merge_queue import GateResult
-from sdlc_harness.llm.types import LlmCompletion
-from sdlc_harness.llm.codex import CodexTurn
-from sdlc_harness.profiles import build_verification_stage_policy
+from sdlc_harness.workers.answers import LlmCompletion
+from sdlc_harness.workers.codex import CodexTurn
+from sdlc_harness.verification.policy import build_verification_stage_policy
 from sdlc_harness.workflows.execution import flow, wave
 from sdlc_harness.workflows.execution.engine import journal, shared, turns
 from sdlc_harness.workflows.execution.qa import stage as qa_stage

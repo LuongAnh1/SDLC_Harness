@@ -1,17 +1,36 @@
-"""Các hàm hỗ trợ parse JSON an toàn khi LLM trả lời không hoàn toàn sạch.
+"""Định nghĩa kết quả một lượt worker và đọc nội dung trả về cho các workflow.
 
-Một số provider có thể bọc JSON trong markdown/prose, hoặc output bị cắt làm
-`json.loads()` fail ngay cả khi phần đầu đã có object hợp lệ. Các workflow dùng
-helper này để chỉ nhận object/list có schema mong đợi và block rõ ràng khi
-không parse được, thay vì tự suy diễn rồi ghi state sai.
-"""
+Provider có thể bọc JSON trong Markdown hoặc văn xuôi. Câu trả lời bị cắt cũng có
+thể làm `json.loads()` thất bại dù phần đầu chứa một object hoàn chỉnh. Các hàm
+tách văn bản cuối và tìm object có các khóa cần thiết để workflow có thể kiểm
+kiểu object/list theo schema và dừng khi lỗi phân tích, tránh ghi sai state."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import json
 from typing import Any
 
-from .types import strip_code_fence
+@dataclass(frozen=True)
+class LlmCompletion:
+    """Nội dung cùng metadata cần để chẩn đoán output bị cắt hoặc sai schema."""
+
+    content: str
+    finish_reason: str = ""
+    usage: dict[str, object] = field(default_factory=dict)
+    reasoning_content: str = ""
+
+
+def strip_code_fence(text: str) -> str:
+    """Bỏ markdown code fence nếu model bọc toàn bộ output trong fence."""
+
+    stripped = text.strip()
+    if not stripped.startswith("```"):
+        return stripped
+    lines = stripped.splitlines()
+    if len(lines) >= 2 and lines[-1].strip() == "```":
+        return "\n".join(lines[1:-1]).strip()
+    return stripped
 
 
 _THINKING_END_MARKERS = ("</think>", "<｜end▁of▁thinking｜>")

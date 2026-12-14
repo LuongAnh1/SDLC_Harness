@@ -19,13 +19,14 @@ import pytest
 from sdlc_harness.application import ApplicationCommand, ApplicationReadService, ApplicationService
 from sdlc_harness.application.action_specs import ACTION_SPECS
 from sdlc_harness.core.config import load_settings
-from sdlc_harness.llm.phase_worker import pin_phase_worker
+from sdlc_harness.workers.phase import pin_phase_worker
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore, emit_current
 from sdlc_harness.interfaces.cli import build_parser, command_from_args
-from sdlc_harness.llm.types import LlmCompletion
-from sdlc_harness.llm.codex import CodexTurn
-from sdlc_harness.profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot
+from sdlc_harness.workers.answers import LlmCompletion
+from sdlc_harness.workers.codex import CodexTurn
+from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS
+from sdlc_harness.profiles import build_profile_snapshot
 from sdlc_harness.storage import RuntimeStore
 from sdlc_harness.workflows.acceptance import lane as lane
 from sdlc_harness.workflows.design import flow as design

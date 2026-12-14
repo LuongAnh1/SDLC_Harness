@@ -24,9 +24,9 @@ from ....agents.execution import agent_state as states
 from ....agents.execution import merge_queue as git
 from ....agents.execution import packets
 from ....core.errors import HarnessError
-from ....llm.codex import CodexMcp, CodexTurn
+from ....workers.codex import CodexMcp, CodexTurn
 from ....repo_context.plan_facts import package_of
-from ....repo_context.runtime_config import _workspaces
+from ....repo_context.manifests import package_workspaces
 from ....verification.registry import resolve_verification_preparation_specs
 from .e2e import e2e_command
 from ..agent_tools import finding_edits as hoc_finding_edits, turn_selfcheck as hoc_turn_selfcheck
@@ -49,7 +49,7 @@ class _Turns:
         trigger = next((spec.trigger_path for spec in specs if spec.preparation_id == "generated_source_setup"), None)
         if trigger is None:
             return [], None
-        dirs = [PurePosixPath(row["manifest"]).parent.as_posix() for row in _workspaces(self.h)]
+        dirs = [PurePosixPath(row["manifest"]).parent.as_posix() for row in package_workspaces(self.h)]
         package = package_of(trigger, dirs)
         return dirs, package if package or "." in dirs else None
 

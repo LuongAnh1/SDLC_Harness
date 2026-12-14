@@ -24,7 +24,7 @@ from uuid import uuid4
 
 from ....agents.execution.qa_packets import QA_LOCAL
 from ....core.errors import HarnessError
-from ....llm.codex import CodexMcp
+from ....workers.codex import CodexMcp
 from ....core.process import run_bounded
 from ..engine.e2e import integration_e2e_session
 from ..qa.control import control_server, seed_argv

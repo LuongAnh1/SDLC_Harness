@@ -15,12 +15,9 @@ import urllib.parse
 
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.core.process import run_bounded
-from sdlc_harness.profiles import (
-    VerificationStagePolicy,
-    build_verification_stage_policy,
-    get_project_profile,
-)
-from sdlc_harness.profiles import (
+from sdlc_harness.verification.policy import VerificationStagePolicy, build_verification_stage_policy
+from sdlc_harness.profiles import get_project_profile
+from sdlc_harness.verification.policy import (
     BROWSER_STAGE_POLICY_VERSION,
     RUNTIME_CLOSURE_STAGE_POLICY_VERSION,
     build_verification_stage_policy_version,

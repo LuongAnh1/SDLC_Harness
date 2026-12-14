@@ -19,7 +19,7 @@ from typing import Any
 
 from ..core.errors import HarnessError
 from ..core.process import run_bounded
-from ..profiles import VerificationStagePolicy
+from .policy import VerificationStagePolicy
 from .registry import (
     VerificationPreparationSpec,
     VerificationStageSpec,

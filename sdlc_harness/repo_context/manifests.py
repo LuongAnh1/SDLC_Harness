@@ -1,11 +1,13 @@
-"""Read workspace manifests and dependencies from the target worktree."""
+"""Đọc package.json và các dependency của từng npm workspace trong worktree đích.
+
+Plan, bộ phân giải import và các lượt thực thi dùng danh sách này để nhận diện package."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-def _workspaces(root: Path) -> list[dict[str, object]]:
+def package_workspaces(root: Path) -> list[dict[str, object]]:
     manifests = [root / "package.json"]
     for parent in ("apps", "packages"):
         if (root / parent).is_dir():

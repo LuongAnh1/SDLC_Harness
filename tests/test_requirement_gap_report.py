@@ -6,13 +6,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from sdlc_harness.storage.requirement_gaps import (
+from sdlc_harness.workflows.requirement.gaps import (
     finish_gap_report,
     validate_requirement_gap_report,
 )
-from sdlc_harness.storage.requirement_gaps import read_requirement_gap_report, write_requirement_gap_report
+from sdlc_harness.workflows.requirement.gaps import read_requirement_gap_report, write_requirement_gap_report
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.storage.requirement_session import canonical_json_hash
+from sdlc_harness.workflows.requirement.legacy_session import canonical_json_hash
 from sdlc_harness.storage.runtime import RuntimeStore
 
 

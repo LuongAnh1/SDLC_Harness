@@ -1,21 +1,25 @@
-"""G15: shell commands an H-OC agent may not run (owner 2026-11-28; layer 3 of the 2026-11-29 review).
+"""Luật G15 xác định các lệnh shell agent H-OC bị cấm chạy.
 
-The Codex sandbox blocks writes outside the worktree but not loopback connections, so the Harness kills a turn's
-command when it names a forbidden program. Rules look at the PROGRAM that starts each command, never at words
-inside arguments, strings or comments (r4 SQ 2026-11-29: `codegraph explore "... Playwright setup"`, a `node -e`
-that read a URL out of JSON and `python -c "<read>"; npx playwright test <exact>` each stopped a whole run).
+Owner chốt phạm vi ngày 2026-11-28, tương ứng tầng 3 trong đợt review 2026-11-29.
+Sandbox Codex chặn ghi ngoài worktree nhưng vẫn cho kết nối loopback. Vì vậy,
+Harness dừng lệnh của lượt khi chương trình được gọi thuộc danh sách cấm. G15 xét
+chương trình mở đầu từng lệnh, bỏ qua từ nằm trong đối số, chuỗi và comment.
+Ở SQ của r4 ngày 2026-11-29, cả `codegraph explore "... Playwright setup"`,
+một lệnh `node -e` đọc URL từ JSON và `python -c "<read>"; npx playwright test <exact>`
+đều từng làm dừng cả run.
 
-How a command is read:
-- the Codex log line wraps PowerShell code in a `-Command` argument, using Windows quoting or adjacent shell-quoted
-  fragments;
-- the code splits into commands at `;`, `|`, `&&`, `||` and line breaks outside quotes; `$( )`, `( )` and `{ }`
-  hold code that runs too and are read the same way; nested `powershell -Command`, `cmd /c`, `bash -c` likewise;
-- a command's program is its first word without `&`, `rtk` / `rtk proxy`, its path and its extension; `npx X`,
-  `npm exec X`, `node node_modules/X/...` run X; `npm run X` / `yarn X` run the package script X.
+Dòng log của Codex bọc mã PowerShell trong đối số `-Command`, dùng cách đặt
+dấu nháy của Windows hoặc ghép các đoạn có dấu nháy của shell.
+Bộ đọc tách lệnh tại `;`, `|`, `&&`, `||` và dấu xuống dòng nằm ngoài dấu nháy.
+Phần mã trong `$( )`, `( )`, `{ }` cũng được thực thi và được đọc theo cùng quy tắc,
+kể cả lệnh lồng qua `powershell -Command`, `cmd /c` hoặc `bash -c`.
+Để lấy tên chương trình, bộ đọc bỏ tiền tố `&`, `rtk` hoặc `rtk proxy`, rồi bỏ
+đường dẫn và phần mở rộng của từ đầu tiên. `npx X`, `npm exec X` và
+`node node_modules/X/...` gọi chương trình X. `npm run X` và `yarn X` gọi script X của package.
 
-Known limits (owner chose layer 3 only): a script file the agent writes and runs is not inspected, and a program
-reached through a variable is blocked as `opaque command`. Database and post-turn checks are not part of G15.
-"""
+Owner chỉ chọn tầng 3. G15 không đọc nội dung file script do agent viết rồi chạy.
+Tên chương trình lấy qua biến bị chặn với lý do `opaque command`. Việc kiểm database
+và kiểm sau khi kết thúc lượt nằm ngoài G15."""
 
 from __future__ import annotations
 

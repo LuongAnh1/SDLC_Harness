@@ -12,8 +12,9 @@ from sdlc_harness.application.action_specs import public_dashboard_schema
 from sdlc_harness.application.commands import ApplicationCommand
 from sdlc_harness.application.service import ApplicationService
 from sdlc_harness.core.config import load_settings
-from sdlc_harness.llm.phase_worker import pin_phase_worker
-from sdlc_harness.profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot
+from sdlc_harness.workers.phase import pin_phase_worker
+from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS
+from sdlc_harness.profiles import build_profile_snapshot
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.workflows import graph
 from sdlc_harness.workflows.design.workflow import HocDesignWorkflow

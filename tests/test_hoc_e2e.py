@@ -15,7 +15,8 @@ from types import SimpleNamespace
 import pytest
 
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.profiles import build_verification_stage_policy, get_project_profile
+from sdlc_harness.verification.policy import build_verification_stage_policy
+from sdlc_harness.profiles import get_project_profile
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.workflows.execution.engine import e2e as e2e
 from sdlc_harness.workflows.execution.qa import copies as hoc_qa_copies

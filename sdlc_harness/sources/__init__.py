@@ -1,4 +1,4 @@
-﻿"""Nạp và chuẩn hóa nguồn đầu vào thành use-case source của Harness.
+"""Nạp và chuẩn hóa nguồn đầu vào thành use-case source của Harness.
 
 Adapter hiện hỗ trợ fixture/dataset và Jira, đồng thời tạo ``source_ref`` ổn
 định cho idempotency. Package không tinh chỉnh requirement và không đồng bộ kết

@@ -1,4 +1,4 @@
-﻿"""Đồng bộ checkpoint của Harness sang Jira và Confluence.
+"""Đồng bộ checkpoint của Harness sang Jira và Confluence.
 
 Runner chọn adapter theo chế độ mock hoặc real. Adapter đồng bộ Requirement,
 Design và Implementation Plan rồi ghi lại kết quả cho run."""

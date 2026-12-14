@@ -19,14 +19,15 @@ from ..core.run_state import (
     DESIGNER_CONTRACT_STATE_KEY, IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY, REPO_DISCOVERY_CONTRACT_STATE_KEY,
     UIUX_CONTRACT_STATE_KEY, UIUX_MODE_STATE_KEY, VERTICAL_TRACE_STATE_KEY,
 )
-from ..llm.phase_worker import pin_phase_worker, require_phase_worker_pin
-from ..llm.step_review import LlmStepReviewRequired
-from ..profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot, profile_status_metadata, retired_contract_pins
+from ..workers.phase import pin_phase_worker, require_phase_worker_pin
+from ..workers.step_review import LlmStepReviewRequired
+from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS, retired_contract_pins
+from ..profiles import build_profile_snapshot, profile_status_metadata
 from ..sources.fixtures import UseCaseSource, load_use_case, source_provenance_entry
 from ..sources.jira import load_jira_issue_source
 from ..sources.snapshot import load_source_snapshot_v2, read_source_snapshot_v2, write_source_snapshot_v2, write_use_case_packet
-from ..storage.requirement_gaps import finish_gap_report, gap_report_summary, read_requirement_gap_report, write_requirement_gap_report
-from ..storage.requirement_session import SESSION_FILENAME, read_requirement_session, requirement_session_summary
+from .requirement.gaps import finish_gap_report, gap_report_summary, read_requirement_gap_report, write_requirement_gap_report
+from .requirement.legacy_session import SESSION_FILENAME, read_requirement_session, requirement_session_summary
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from .requirement.flow import FLOW_RECORD
 

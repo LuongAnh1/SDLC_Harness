@@ -17,8 +17,9 @@ import pytest
 
 from sdlc_harness.agents.execution.merge_queue import attributes_content
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.profiles import build_verification_stage_policy, get_project_profile
-from sdlc_harness.profiles.verification import BROWSER_STAGE_POLICY_VERSION, build_verification_stage_policy_version
+from sdlc_harness.verification.policy import build_verification_stage_policy
+from sdlc_harness.profiles import get_project_profile
+from sdlc_harness.verification.policy import BROWSER_STAGE_POLICY_VERSION, build_verification_stage_policy_version
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.verification import runner as verification
 from sdlc_harness.workflows.execution.engine import merge_gate

@@ -25,7 +25,7 @@ from uuid import uuid4
 
 from ...core.config import Settings
 from ...core.errors import HarnessError
-from ...llm.codex import CodexWorker
+from ...workers.codex import CodexWorker
 from ...repo_context.plan_facts import clean_path
 from ...storage import RuntimeActionLock
 from ...storage.runtime import RuntimeStore, utc_now_iso
@@ -45,7 +45,7 @@ from ..graph import node_for
 from .flow import run_hoc_execution
 from .engine.journal import append_resumed, extend_integration_budget, last_review, rerun_last_review, resume_after_stop
 from .engine.shared import HocExecutionContext
-from ...profiles import verification_policy_for_state
+from ...verification.policy import verification_policy_for_state
 
 _PHASE = "hoc_execution"
 _PLAN_STATUS = "waiting_implementation_plan_review"

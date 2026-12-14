@@ -77,7 +77,13 @@ skill ponytail.
   lớp con của `RuntimeActionLock` trong `storage/locks.py`, `make_merge_gate` (cùng `_GATE_LOCK`) sang
   `workflows/execution/engine/merge_gate.py`, `core/__init__.py` bỏ nạp trễ. Kiểm: `check_execution_moves.py --root
   sdlc_harness --rename _run_bounded=run_bounded --rename _kill_process_tree=kill_process_tree --rename
-  _run_scoped_env=run_scoped_env` chỉ báo 5 chỗ được phép. Kế tiếp: B5.
+  _run_scoped_env=run_scoped_env` chỉ báo 5 chỗ được phép.
+- B5 (14-12, brief `task-b5-moves-renames.md`): `llm/` → `workers/` (`phase_worker.py` → `phase.py`, `g15.py` →
+  `command_rules.py`, `types.py` + `json_utils.py` → `answers.py`), `profiles/verification.py` →
+  `verification/policy.py`, `profiles/retirement.py` → `workflows/retirement.py`, `profiles/planning.py` gộp vào
+  `registry.py`, `storage/requirement_{gaps,session}.py` → `workflows/requirement/{gaps,legacy_session}.py`,
+  `repo_context/runtime_config.py` → `manifests.py` (`_workspaces` → `package_workspaces`), bỏ BOM 11 file, docstring
+  tiếng Việt cho file chuyển. Script AST chỉ báo `__all__` của `profiles` và khối `TYPE_CHECKING` (đổi tên file).
 
 **Khai tử H-API và OpenCode: xong R1–R4.** R4 đã commit (`57a70b5` Harness, `54a693c` Niko); Harness đã push 14-12, Niko chưa push.
 
@@ -246,7 +252,9 @@ python -m sdlc_harness.cli <action> --run-id $R --runtime-root "$SDLC_RUNTIME_RO
 ## Bố cục package
 
 - `workflows/` (chia theo phase, bản đồ và sơ đồ trạng thái ở `workflows/__init__.py`): dùng chung `graph.py` (trạng
-  thái, lệnh hợp lệ), `run_intake.py` (tạo run, `get-status`, `sync-run`), `phase_self_check.py`, `workspace_cleanup.py`.
+  thái, lệnh hợp lệ), `run_intake.py` (tạo run, `get-status`, `sync-run`), `retirement.py` (lệnh còn cho run cũ),
+  `phase_self_check.py`, `workspace_cleanup.py`; `requirement/gaps.py` (báo cáo khoảng trống Requirement),
+  `requirement/legacy_session.py` (chỉ `get-status` của run H-API cũ đọc).
   Mỗi phase `requirement/`, `design/`, `plan/`, `execution/` có `workflow.py` (lệnh owner, checkpoint) và `flow.py`
   (vòng gọi agent). `execution/flow.py` chỉ còn `run` và `_Execution` ghép mixin theo stage: `base.py` (S0–S2),
   `wave.py` (S3), `integration.py` (S4), `final_review.py` (S5), `qa/stage.py` (SQ), `ux/stage.py` (SU),
@@ -258,14 +266,15 @@ python -m sdlc_harness.cli <action> --run-id $R --runtime-root "$SDLC_RUNTIME_RO
   `source_tools.py`, `answers.py`, prompt), `design/` (`trace.py`, `self_check.py`, prompt), `plan/` (`task_graph.py`,
   `planner.py`, prompt), `execution/` (`packets.py`, `qa_packets.py`, `ux_packets.py`, `merge_queue.py`,
   `agent_state.py`).
-- `llm/`: `codex.py` (Codex worker), `g15.py` (luật lệnh của agent), `phase_worker.py` (ghim worker theo run),
-  `step_review.py`, `types.py`, `json_utils.py`.
+- `workers/` (trước là `llm/`): `codex.py` (Codex worker), `command_rules.py` (G15: lệnh agent không được chạy),
+  `phase.py` (ghim worker Phase 1–3 theo run), `step_review.py`, `answers.py` (kiểu kết quả, đọc JSON).
 - `application/`: command, settings, dispatch dùng chung cho CLI/HTTP; `action_specs.py` là danh sách action.
   `interfaces/`: `cli.py`, `http.py` (API `/api/v1`); `ops/`: trang ops cũ (viết lại cho H-OC ở R3.5, vẫn cần); `operations/`: hàng đợi
   operation bền vững.
 - `verification/` (`runner.py` chạy stage, `run_scoped_env` DB riêng theo run; `seed_spec.py` chạy spec cần dữ liệu
-  riêng, cũng được chép vào H thành `run_finding.py`), `profiles/` (`retirement.py`: lệnh còn cho run cũ),
-  `workspaces/` (`manager.py` worktree theo run, `agent_worktrees.py` worktree theo agent), `repo_context/`,
+  riêng, cũng được chép vào H thành `run_finding.py`; `policy.py` stage nào chạy theo profile đã ghim), `profiles/`
+  (khai báo profile, manifest, snapshot), `workspaces/` (`manager.py` worktree theo run, `agent_worktrees.py` worktree
+  theo agent), `repo_context/` (`manifests.py` đọc npm workspace),
   `storage/` (`locks.py`: `RuntimeActionLock` và lớp con `WorkspaceFileLock`), `events/`, `sources/`: lõi dùng chung.
 - `core/`: module lá `errors`, `coerce`, `console`, `run_state`, `process` (`run_bounded`, `kill_process_tree`: chạy
   lệnh con có giới hạn và dừng cả cây tiến trình) không import package khác của Harness; `config`, `config_schema`,

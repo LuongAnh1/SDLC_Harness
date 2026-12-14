@@ -1,4 +1,4 @@
-﻿"""Phase 4 giao task theo Plan, ghép commit và thu bằng chứng để owner duyệt.
+"""Phase 4 giao task theo Plan, ghép commit và thu bằng chứng để owner duyệt.
 
     `base` → reviewer-base → checkpoint base → `agent-i` → `integration` → reviewer-final
       → QA hoặc nghiệm thu → UX nếu bật → báo cáo cuối

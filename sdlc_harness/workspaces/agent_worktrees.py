@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from ..core.config import Settings
 from ..core.errors import HarnessError
-from ..profiles import VerificationStagePolicy
+from ..verification.policy import VerificationStagePolicy
 from ..verification.runner import VerificationRunner, VerificationStageResult
 from .manager import RunWorkspaceManager, unlink_directory_links
 

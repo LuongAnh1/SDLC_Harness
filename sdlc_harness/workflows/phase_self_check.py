@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 
 from ..core.console import utf8_console
-from ..llm.phase_worker import CodexPhaseWorker
+from ..workers.phase import CodexPhaseWorker
 
 Checker = Callable[[str, dict, Callable[[str], bool]], list[str]]
 

@@ -31,7 +31,7 @@ from ..core.config import Settings, load_settings, repo_root
 from ..core.errors import HarnessError
 from ..operations import OperationManager, OperationStore
 from ..ops.frontend import read_dashboard_asset
-from ..profiles import require_run_command_allowed
+from ..workflows.retirement import require_run_command_allowed
 
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024

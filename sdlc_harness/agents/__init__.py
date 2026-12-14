@@ -1,4 +1,4 @@
-﻿"""Các phase dùng các module này để giao việc cho agent và kiểm tra kết quả từng lượt.
+"""Các phase dùng các module này để giao việc cho agent và kiểm tra kết quả từng lượt.
 
     Requirement → Design → Plan → Execution
     `run_markdown_requirement` → `run_markdown_design` → `run_plan_graph` → `run_hoc_execution`

@@ -1,11 +1,14 @@
-"""Quy định các lệnh còn dùng được cho run H-API và run dùng profile Java đã ngừng hỗ trợ."""
+"""Áp dụng luật lệnh cho run H-API và run dùng profile Java đã ngừng hỗ trợ.
+
+Lớp ứng dụng dùng các luật này để chặn lệnh và hiển thị trạng thái, tóm tắt
+cùng các action còn dùng được khi đọc run cũ."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 
 from ..core.errors import HarnessError
-from .snapshot import PROFILE_SNAPSHOT_STATE_KEY, read_profile_snapshot
+from ..profiles.snapshot import PROFILE_SNAPSHOT_STATE_KEY, read_profile_snapshot
 from ..core.run_state import LANE_PINS
 
 

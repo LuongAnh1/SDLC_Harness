@@ -1,4 +1,4 @@
-"""Codex worker and workspace file contract for the Phase 1–3 Markdown flows."""
+"""Cấp Codex worker và quy định cách trao đổi file trong worktree cho luồng Markdown của Phase 1–3."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..workspaces.manager import RunWorkspaceManager
 from .codex import CodexWorker
-from .types import LlmCompletion
+from .answers import LlmCompletion
 
 _LOCAL_DOCS = Path("docs/sdlc-local")
 _ROOT_GUARD = threading.Lock()

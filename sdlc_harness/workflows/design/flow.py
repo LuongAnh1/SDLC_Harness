@@ -26,9 +26,9 @@ from ...agents.design import self_check
 from ...agents.design import trace as dt
 from ...core.config import Settings
 from ...core.errors import HarnessError
-from ...llm.types import LlmCompletion
-from ...llm.phase_worker import CodexPhaseWorker, phase_worker
-from ...llm.step_review import LlmStepReviewRequired, ReviewableLlmClient
+from ...workers.answers import LlmCompletion
+from ...workers.phase import CodexPhaseWorker, phase_worker
+from ...workers.step_review import LlmStepReviewRequired, ReviewableLlmClient
 from ...storage.runtime import RuntimeStore
 from ..acceptance.lane import design_addendum
 

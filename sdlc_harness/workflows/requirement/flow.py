@@ -33,9 +33,9 @@ from ...agents.requirement.trace import (
 from ...core.config import Settings
 from ...core.errors import HarnessError
 from ...events import event_scope, update_current_state
-from ...llm.types import LlmCompletion
-from ...llm.phase_worker import phase_worker
-from ...llm.step_review import ReviewableLlmClient
+from ...workers.answers import LlmCompletion
+from ...workers.phase import phase_worker
+from ...workers.step_review import ReviewableLlmClient
 from ...sources.fixtures import UseCaseSource
 from ...storage.runtime import RuntimeStore
 from .. import phase_self_check

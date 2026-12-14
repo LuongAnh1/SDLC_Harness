@@ -1,8 +1,8 @@
-"""Chính sách stage kiểm chứng không thực thi dành cho implementation plan.
+"""Xác định các stage kiểm chứng mà Plan ghim theo profile dự án.
 
-Policy này chỉ mang định danh stage đã được review trong project profile. Việc
-ánh xạ stage sang argv/cwd/env/timeout thuộc Verification Runner ở Chặng A3.
-"""
+Policy chỉ mang định danh stage đã được duyệt trong profile. Ở chặng A3,
+Verification Runner ánh xạ các định danh này sang lệnh, thư mục chạy, biến môi
+trường và thời gian chờ."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..core.errors import HarnessError
-from .model import ProjectProfile
-from .snapshot import read_profile_snapshot
+from ..profiles.model import ProjectProfile
+from ..profiles.snapshot import read_profile_snapshot
 
 if TYPE_CHECKING:
-    from .snapshot import ProfileSnapshotV1
+    from ..profiles.snapshot import ProfileSnapshotV1
 
 
 VERIFICATION_STAGE_POLICY_VERSION = "verification_stage_policy_v2"
