@@ -83,12 +83,6 @@ ACTION_SPECS: dict[str, dict[str, Any]] = {
         "optional": set(),
         "confirmation": "confirm",
     },
-    "adopt_run_workspace": {
-        "command": "adopt-run-workspace",
-        "required": set(),
-        "optional": set(),
-        "confirmation": "confirm",
-    },
     "cleanup_run_workspace": {
         "command": "cleanup-run-workspace",
         "required": set(),

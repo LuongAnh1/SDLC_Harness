@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from sdlc_harness.agents.developer.hoc_agent_state import needs_fix, project_agent, scope_claims, undelivered
+from sdlc_harness.agents.execution.agent_state import needs_fix, project_agent, scope_claims, undelivered
 
 GROUPS = {"G-1": ["U-1"], "G-2": ["U-2"]}
 GATE = {"stage": "unit", "summary": "unit failed", "log_ref": "unit.log"}

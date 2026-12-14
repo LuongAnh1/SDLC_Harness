@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 import unittest
 
-from sdlc_harness.agents.developer import plan_graph_v1 as pg
-from sdlc_harness.agents.developer import plan_planner_v1 as pp
+from sdlc_harness.agents.plan import task_graph as pg
+from sdlc_harness.agents.plan import planner as pp
 from sdlc_harness.repo_context.plan_facts import RepoFacts
 
 FIXTURES = Path(__file__).parent / "fixtures" / "hoc_plan_r4"

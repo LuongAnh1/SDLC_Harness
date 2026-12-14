@@ -22,16 +22,15 @@ from ..sources.fixtures import source_ref_for
 from ..sources.jira import jira_source_ref_for
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..workspaces.manager import RunWorkspaceManager
-from ..workflows.acceptance_lane import lane_visibility, pending_checkpoint_view, run_lane
+from ..workflows.acceptance.lane import lane_visibility, pending_checkpoint_view, run_lane
 from ..workflows.graph import (
     APPROVAL_REFUSALS, HOC_DESIGN, HOC_PLAN, HOC_REQUIREMENT, PHASE_HOC,
     node_for_run,
 )
-from ..workflows.hoc_design import HocDesignWorkflow
-from ..workflows.hoc_plan import HocPlanWorkflow
-from ..workflows.hoc_requirement import HocRequirementWorkflow
-from ..workflows.hoc_execution import HocExecutionWorkflow
-from ..workflows.workspace_adoption import WorkspaceAdoptionWorkflow
+from ..workflows.design.workflow import HocDesignWorkflow
+from ..workflows.plan.workflow import HocPlanWorkflow
+from ..workflows.requirement.workflow import HocRequirementWorkflow
+from ..workflows.execution.workflow import HocExecutionWorkflow
 from ..workflows.workspace_cleanup import WorkspaceCleanupWorkflow
 
 
@@ -103,7 +102,6 @@ class ApplicationService:
             "rerun-qa-review",
             "approve-checkpoint",
             "answer-markdown-questions",
-            "adopt-run-workspace",
             "cleanup-run-workspace",
             "adjust-budget",
         }:
@@ -367,10 +365,6 @@ class ApplicationService:
                 run_id=self._required_text(command, "run_id"),
                 answers=answers,
                 answered_by=self._required_text(command, "answered_by"),
-            )
-        if name == "adopt-run-workspace":
-            return WorkspaceAdoptionWorkflow(settings).adopt(
-                run_id=self._required_text(command, "run_id")
             )
         if name == "cleanup-run-workspace":
             return WorkspaceCleanupWorkflow(settings).cleanup(

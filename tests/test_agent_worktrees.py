@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from sdlc_harness.agents.developer.hoc_merge_queue import attributes_content
+from sdlc_harness.agents.execution.merge_queue import attributes_content
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.profiles import build_verification_stage_policy, get_project_profile
 from sdlc_harness.profiles.verification import BROWSER_STAGE_POLICY_VERSION, build_verification_stage_policy_version

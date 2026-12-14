@@ -10,7 +10,7 @@ import subprocess
 import threading
 from uuid import uuid4
 
-from ..agents.developer.hoc_merge_queue import GateResult
+from ..agents.execution.merge_queue import GateResult
 from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..profiles import VerificationStagePolicy

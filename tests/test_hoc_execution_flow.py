@@ -12,11 +12,14 @@ import time
 
 import pytest
 
-from sdlc_harness.agents.developer.hoc_merge_queue import GateResult
+from sdlc_harness.agents.execution.merge_queue import GateResult
 from sdlc_harness.llm.types import LlmCompletion
 from sdlc_harness.llm.codex import CodexTurn
 from sdlc_harness.profiles import build_verification_stage_policy
-from sdlc_harness.workflows import hoc_execution_flow as flow
+from sdlc_harness.workflows.execution import flow, wave
+from sdlc_harness.workflows.execution.engine import journal, shared, turns
+from sdlc_harness.workflows.execution.qa import stage as qa_stage
+from sdlc_harness.workflows.execution.ux import stage as ux_stage
 from tests import test_agent_worktrees as fixtures
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
@@ -101,7 +104,7 @@ def task_group(task):
 
 def context(workspace, *, mode="b", callback=None, gate=None, approved=None, pause=False):
     worktrees, _, _, _ = workspace
-    return flow.HocExecutionContext(
+    return shared.HocExecutionContext(
         settings=worktrees.manager.settings, store=worktrees.manager.store, run_id=fixtures.RUN,
         plan=approved or plan(), mode=mode, requirement_markdown="# Requirement", design_markdown="# Design",
         known_ids={"R-1", "D-1"}, barrels={fixtures.BARREL},
@@ -527,7 +530,7 @@ def test_owner_resume_gives_an_agent_its_fix_budget_back(workspace):
     first = execute(ctx)
     assert first.status == "stopped" and "budget" in first.reason and first.agent == "agent-1"
     fixed.append(True)  # the Harness defect behind the spent budget is fixed
-    flow.resume_after_stop(ctx.store, ctx.run_id, reason="defect fixed")
+    journal.resume_after_stop(ctx.store, ctx.run_id, reason="defect fixed")
     # r4 2026-12-03: fix turns spent before an owner resume must not stop the agent again at once
     assert flow.run_hoc_execution(ctx).status == "wave_done"
 
@@ -574,7 +577,10 @@ def test_preexisting_g11_allows_one_repair_without_charging_an_exhausted_budget(
     barrel = fixtures.BARREL
     existing = 'export { base } from "./base";\nexport type ArticleStatus = "draft";\n'
     COMMIT(h, barrel, existing)
-    monkeypatch.setattr(flow, "_FIX_BUDGET", 1)
+    monkeypatch.setattr(journal, "_FIX_BUDGET", 1)
+    monkeypatch.setattr(wave, "_FIX_BUDGET", 1)
+    monkeypatch.setattr(qa_stage, "_FIX_BUDGET", 1)
+    monkeypatch.setattr(ux_stage, "_FIX_BUDGET", 1)
 
     def worker(role, root, task, read_only):
         if role != "agent-1" or task_group(task) != "G-1":
@@ -788,7 +794,7 @@ def test_owner_resume_after_a_blocked_base_runs_the_base_again(workspace):
     ctx = context(workspace, mode="a", callback=worker)
     first = flow.run_hoc_execution(ctx)
     assert first.status == "stopped" and first.agent == "base" and "BLOCKED" in first.reason
-    flow.resume_after_stop(ctx.store, ctx.run_id, reason="environment fixed")
+    journal.resume_after_stop(ctx.store, ctx.run_id, reason="environment fixed")
     # r4 2026-12-03: the base stayed "stopped" after the resume and the flow claimed a spent fix budget
     assert flow.run_hoc_execution(ctx).status == "base_done"
     assert len(calls) == 2
@@ -797,7 +803,7 @@ def test_owner_resume_after_a_blocked_base_runs_the_base_again(workspace):
 def test_resume_interrupted_turn_reuses_role_and_worktree(workspace):
     def worker(role, root, task, read_only):
         if role == "agent-1" and task_group(task) == "G-1":
-            assert task.startswith(flow._INTERRUPT)
+            assert task.startswith(shared._INTERRUPT)
             assert (root / "src/a.ts").read_text() == "partial\n"
         return None
 
@@ -842,7 +848,7 @@ def test_q5_uses_the_workspace_owning_the_pinned_trigger(workspace, monkeypatch)
     package = "packages/storage"
     trigger = f"{package}/schema.prisma"
     COMMIT(h, f"{package}/package.json", '{"name":"arbitrary-name"}\n')
-    monkeypatch.setattr(flow, "resolve_verification_preparation_specs", lambda *a, **k: [
+    monkeypatch.setattr(turns, "resolve_verification_preparation_specs", lambda *a, **k: [
         type("Preparation", (), {"preparation_id": "generated_source_setup", "trigger_path": trigger})(),
     ])
     approved = plan()
@@ -866,5 +872,5 @@ def test_q5_uses_the_workspace_owning_the_pinned_trigger(workspace, monkeypatch)
     ctx = context(workspace, mode="a", approved=approved, callback=worker, gate=gate)
     result = execute(ctx)
     assert result.status == "wave_done", result
-    assert [extra for root, extra in gate_calls if root == h] == [flow._DB_STAGES, flow._DB_STAGES, (), ()]
+    assert [extra for root, extra in gate_calls if root == h] == [turns._DB_STAGES, turns._DB_STAGES, (), ()]
     assert all(not extra for root, extra in gate_calls if root != h)

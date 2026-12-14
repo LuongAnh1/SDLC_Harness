@@ -21,8 +21,8 @@ from sdlc_harness.llm.types import LlmCompletion
 from sdlc_harness.llm.phase_worker import phase_worker, pin_phase_worker
 from sdlc_harness.llm.step_review import LlmStepReviewRequired
 from sdlc_harness.storage.runtime import RuntimeStore
-from sdlc_harness.workflows import design_markdown_flow as flow
-from sdlc_harness.workflows.hoc_design import HocDesignWorkflow
+from sdlc_harness.workflows.design import flow as flow
+from sdlc_harness.workflows.design.workflow import HocDesignWorkflow
 from tests.test_codex_worker import phase_runner, phase_worktree
 from tests.test_design_trace_v1 import DESIGN, FILES, TRACE as BASE_TRACE
 

@@ -1,8 +1,13 @@
-"""Dọn run workspace đã kết thúc mà không thay đổi workflow hay remote branch.
+"""Dọn worktree của run đã kết thúc và trả biên nhận cho owner.
 
-Workflow này nối runtime/GitHub evidence với RunWorkspaceManager. Nó chỉ cung cấp
-CLI vận hành cục bộ; Niko và checkpoint Code Review chưa gọi hành vi cleanup này.
-"""
+Lệnh `cleanup-run-workspace` dùng trạng thái run và định danh workspace đã lưu.
+Nếu cần kiểm PR, workflow dùng `GitHubPullRequestReader` để lấy trạng thái từ GitHub.
+
+    `WorkspaceCleanupWorkflow.cleanup` → `RunWorkspaceManager.cleanup_run`
+        → kiểm điều kiện dọn → cập nhật bản ghi workspace → trả kết quả
+
+Manager chịu trách nhiệm xác minh quyền sở hữu, điều kiện PR hoặc hủy run và
+xử lý khi chạy lại. Kết quả cho biết worktree đã được dọn ở lần nào."""
 
 from __future__ import annotations
 

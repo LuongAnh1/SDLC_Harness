@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from sdlc_harness.agents.developer.hoc_agent_state import project_agent, undelivered
-from sdlc_harness.agents.developer.hoc_packets import (
+from sdlc_harness.agents.execution.agent_state import project_agent, undelivered
+from sdlc_harness.agents.execution.packets import (
     OutsideFile,
     ScopeVerdict,
     TurnEnd,
@@ -398,7 +398,7 @@ def test_reviewers_check_test_first_evidence_only_when_supplied(render, args):
 
 
 def test_a_base_review_finding_outside_the_agents_files_is_answered_not_blocked():
-    from sdlc_harness.agents.developer.hoc_packets import _fix_lines
+    from sdlc_harness.agents.execution.packets import _fix_lines
 
     lines = "\n".join(_fix_lines({"kind": "reviewer", "findings": [
         {"finding_id": "F-1", "units": ["U-1"], "refs": ["AC-1"], "problem": "Proves is too broad", "evidence": "x"}]}))
@@ -608,7 +608,7 @@ def test_product_fixes_read_a_summary_after_the_table_and_several_units_per_row(
 
 def test_known_ids_include_questions_the_design_decided():
     # r5 P35: reviewer-final cited Q-38, a Design-decided question stored as {"id": "D-33", "question_id": "Q-38"}.
-    from sdlc_harness.workflows.hoc_execution import _trace_ids
+    from sdlc_harness.workflows.execution.workflow import _trace_ids
 
     design = {"design_decisions_from_questions": [{"id": "D-33", "question_id": "Q-38"}], "units": [{"id": "U-1"}]}
     assert set(_trace_ids(design)) == {"D-33", "Q-38", "U-1"}

@@ -18,7 +18,7 @@ from ..core.errors import HarnessError
 from ..events import DEFAULT_EVENT_LIMIT, EventStore
 from ..profiles import profile_status_metadata, public_allowed_actions, public_run_summary
 from ..storage.runtime import RuntimeStore, utc_now_iso
-from ..workflows.acceptance_lane import pending_checkpoint_view
+from ..workflows.acceptance.lane import pending_checkpoint_view
 
 
 DEFAULT_RUN_LIMIT = 50

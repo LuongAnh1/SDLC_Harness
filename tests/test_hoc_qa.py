@@ -14,11 +14,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from sdlc_harness.agents.developer import hoc_qa_packets as packets
+from sdlc_harness.workflows import ASSETS
+from sdlc_harness.agents.execution import qa_packets as packets
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.llm.codex import forbidden_command
-from sdlc_harness.workflows import hoc_qa as qa, hoc_qa_runtime as runtime
-from sdlc_harness.workflows import hoc_execution_flow as flow
+from sdlc_harness.workflows.execution.qa import evidence as qa, runtime as runtime
+from sdlc_harness.workflows.execution import flow
+from sdlc_harness.workflows.execution.engine import journal, turns
+from sdlc_harness.workflows.execution.qa import stage as qa_stage
 from tests import test_hoc_execution_flow as early
 from tests import test_hoc_execution_flow_late as late
 
@@ -286,7 +289,7 @@ def test_reseed_control_runs_the_profile_seed_on_the_sessions_database_behind_a_
     from urllib.error import HTTPError
     from urllib.request import Request, urlopen
 
-    from sdlc_harness.workflows import hoc_qa_control as control
+    from sdlc_harness.workflows.execution.qa import control as control
 
     ran = []
 
@@ -306,8 +309,8 @@ def test_reseed_control_runs_the_profile_seed_on_the_sessions_database_behind_a_
     assert ran == [(["npm", "run", "db:seed"], admin)]
     with control.control_server(tmp_path, admin, env={}, argv=None) as keys:
         assert keys == {}  # a profile without a seed command offers no reseed()
-    fixture = Path(runtime.__file__).with_name("hoc_qa_fixture.ts.txt").read_text(encoding="utf-8")
-    checker = Path(runtime.__file__).with_name("hoc_qa_source.cjs").read_text(encoding="utf-8")
+    fixture = (ASSETS / "hoc_qa_fixture.ts.txt").read_text(encoding="utf-8")
+    checker = (ASSETS / "hoc_qa_source.cjs").read_text(encoding="utf-8")
     assert "export async function reseed()" in fixture and '"reseed"' in checker
     assert "await reseed()" in packets.qa_packet(["SC-1"], "facts.json", "npx playwright test")
 
@@ -358,7 +361,7 @@ def _sized_copies(memory, built, cost=400, gates=None):
     """A copies session where each copy started takes `cost` MB of the fake free RAM; `gates` collects the browser
     queue the batch hands it."""
 
-    from sdlc_harness.workflows.hoc_qa_copies import Copies
+    from sdlc_harness.workflows.execution.qa.copies import Copies
 
     @contextmanager
     def copies(root, names, browser_gate=None):
@@ -457,7 +460,7 @@ def test_measured_ram_sets_the_slots_and_a_waiting_group_takes_over_a_finished_g
     rows = early.events(ctx)
     decided = [(row["groups"], row["free_mb"], row["reserve_mb"], row["copy_mb"], row["agent_mb"], row["browser_mb"],
                 row["calibration"], row["slots"]) for row in rows if row["type"] == "QaSlots"]
-    assert decided == [(3, free, 1500, 400, flow._AGENT_MB, 700, "measured", slots)]
+    assert decided == [(3, free, 1500, 400, qa_stage._AGENT_MB, 700, "measured", slots)]
     assert calls == ["qa-c1"] and [row["browser_mb"] for row in rows if row["type"] == "QaCalibration"] == [700]
     assert peak[0] == slots and built == [f"qa-c{n}" for n in range(1, slots + 1)]
     envs = {role: env for role, env in ctx.worker.envs if base_role(role) == "qa"}
@@ -561,7 +564,8 @@ def test_a_paused_turn_stops_the_run_when_free_ram_never_comes_back(workspace, m
     """Owner 2026-11-30: a paused turn waits at most `_MEMORY_WAIT_SAMPLES` samples (30 min), then the run stops for
     the owner (resume-execution once RAM is free) instead of running on a machine without memory."""
 
-    monkeypatch.setattr(flow, "_MEMORY_WAIT_SAMPLES", 10)
+    monkeypatch.setattr(turns, "_MEMORY_WAIT_SAMPLES", 10)
+    monkeypatch.setattr(qa_stage, "_MEMORY_WAIT_SAMPLES", 10)
     memory = {"free": 9000}
     worker = _paused_once(memory, None)
     ctx, _ = _two_groups(workspace, worker, qa_parallel=1, ram_reserve_percent=15, ram_floor_percent=4,
@@ -574,7 +578,7 @@ def test_a_paused_turn_stops_the_run_when_free_ram_never_comes_back(workspace, m
 
 
 def test_memory_guard_grants_one_claim_per_window_of_steady_samples():
-    from sdlc_harness.workflows import hoc_resources
+    from sdlc_harness.workflows.execution.qa import resources as hoc_resources
 
     values = iter([5000] * 6 + [100, 5000, 5000])
     guard = hoc_resources.MemoryGuard(reserve_mb=1000, floor_mb=200, probe=lambda: next(values))
@@ -590,7 +594,7 @@ def test_memory_guard_grants_one_claim_per_window_of_steady_samples():
 
 
 def test_app_copy_ports_skip_used_ones_and_stay_per_run():
-    from sdlc_harness.workflows import hoc_qa_copies as copies
+    from sdlc_harness.workflows.execution.qa import copies as copies
 
     taken = set()
     first = copies.pick_ports("run_a", 4, free=lambda port: port not in taken)
@@ -629,7 +633,7 @@ def test_calibration_measures_the_free_ram_drop_of_one_browser_visit_and_cleans_
 
 def test_qa_group_session_gives_each_copy_its_own_read_only_role(tmp_path, monkeypatch):
     from contextlib import contextmanager
-    from sdlc_harness.workflows import hoc_qa_copies as copies_module
+    from sdlc_harness.workflows.execution.qa import copies as copies_module
 
     calls = []
 
@@ -654,7 +658,7 @@ def test_qa_group_session_gives_each_copy_its_own_read_only_role(tmp_path, monke
     monkeypatch.setattr(copies_module, "app_copies", app_copies)
     monkeypatch.setattr(runtime, "_node", lambda: "fake-node")
     monkeypatch.setattr(runtime, "_run_bounded", command)
-    from sdlc_harness.workflows.hoc_resources import BrowserQueue
+    from sdlc_harness.workflows.execution.qa.resources import BrowserQueue
 
     with runtime.qa_group_session(tmp_path, ["qa-g1", "qa-g2"], store=None, run_id="run",
                                   verification_policy=None, browser_gate=BrowserQueue(probe=lambda: 9000)) as envs:
@@ -705,7 +709,7 @@ def test_turn_alerts_flag_r4_epoch_3s_slow_groups_and_time_limits():
 def test_browser_slots_follow_the_binomial_tail():
     """Owner 2026-11-30 (step5c model): B(n) = least k >= 1 with P(X > k) <= 5 %, X ~ Binomial(n, d)."""
 
-    from sdlc_harness.workflows import hoc_resources
+    from sdlc_harness.workflows.execution.qa import resources as hoc_resources
 
     assert [hoc_resources.browser_slots(n, 0.08) for n in range(1, 6)] == [1, 1, 1, 1, 2]
     assert hoc_resources.browser_slots(4, 0.2) == 2 and hoc_resources.browser_slots(3, 0.2) == 2
@@ -719,7 +723,7 @@ def test_browser_queue_lets_runs_wait_in_line_for_ram_and_frees_a_dead_holders_s
     import threading
     import time
 
-    from sdlc_harness.workflows import hoc_resources
+    from sdlc_harness.workflows.execution.qa import resources as hoc_resources
 
     memory = {"free": 2000}
     queue = hoc_resources.BrowserQueue(probe=lambda: memory["free"], interval=0.01)
@@ -758,8 +762,8 @@ def test_control_server_serves_browser_slots_behind_its_token(tmp_path):
     from urllib.error import HTTPError
     from urllib.request import Request, urlopen
 
-    from sdlc_harness.workflows import hoc_qa_control as control
-    from sdlc_harness.workflows import hoc_resources
+    from sdlc_harness.workflows.execution.qa import control as control
+    from sdlc_harness.workflows.execution.qa import resources as hoc_resources
 
     queue = hoc_resources.BrowserQueue(probe=lambda: 9000, interval=0.01)
     with control.control_server(tmp_path, "postgresql://a@127.0.0.1:5444/db", env={}, argv=None,
@@ -802,7 +806,7 @@ def test_the_ram_mode_sets_the_line_the_slots_and_the_browser_queue_follow(works
     rows = early.events(ctx)
     start = next(row for row in rows if row["type"] == "QaSlots")
     assert (start["mode"], start["line_mb"], start["share"], start["slots"], start["browser_slots"]) == (
-        mode, 1500 if mode == "safe" else 1100, flow._DEFAULT_SHARE, slots, 1)
+        mode, 1500 if mode == "safe" else 1100, qa_stage._DEFAULT_SHARE, slots, 1)
     report = next(row for row in rows if row["type"] == "QaBrowserQueue")
     assert report["runs"] == 3 and report["turn_seconds"] >= 0 and not gates[0]._held
 
@@ -950,7 +954,7 @@ def test_self_check_accepts_a_failing_journey_of_a_product_defect_sc(tmp_path, m
     """r4 SQ epoch 3: qa-g1 answered SC-1 product_defect (U-24 returned 400) and the tool still asked for a green run;
     the turn gate never runs journeys, so a product_defect SC's failing run is a note, not an issue."""
 
-    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+    from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     planned, _ = qa.build_scenarios(REQ, DESIGN, MARKDOWN)
     local = tmp_path / packets.QA_LOCAL
@@ -986,7 +990,7 @@ def test_self_check_accepts_a_failing_journey_of_a_product_defect_sc(tmp_path, m
 def test_self_check_reports_exactly_the_gate_issues(tmp_path, monkeypatch, case):
     """The agent's self-check runs the gates' own code: QA1 scope, QA2/QA3 static, QA3-QA7 on a journey run, QA8."""
 
-    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+    from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     planned, _ = qa.build_scenarios(REQ, DESIGN, MARKDOWN)
     local = tmp_path / packets.QA_LOCAL
@@ -1019,7 +1023,7 @@ def test_self_check_reports_exactly_the_gate_issues(tmp_path, monkeypatch, case)
 
 
 def test_qa_prompt_names_the_gate_rules_and_the_self_check_tool():
-    checker = Path(runtime.__file__).with_name("hoc_qa_source.cjs").read_text(encoding="utf-8")
+    checker = (ASSETS / "hoc_qa_source.cjs").read_text(encoding="utf-8")
     deny = re.search(r"const deny = new Set\(\[(.*?)\]\)", checker).group(1)
     assert tuple(re.findall(r'"([^"]+)"', deny)) == packets.QA_DENIED_NAMES
     packet = packets.qa_packet(["SC-1"], "facts.json", "npx playwright test", role="qa-g2")
@@ -1097,13 +1101,13 @@ def test_qa_session_stages_readonly_fixture_and_drops_role(tmp_path, monkeypatch
         config = (tmp_path / packets.QA_CONFIG).read_text(encoding="utf-8")
         assert 'trace: "on"' in config and "webServer: undefined" in config
         tool = (tmp_path / packets.QA_SELF_CHECK).read_text(encoding="utf-8")  # the gates, as a tool in the session
-        assert "from sdlc_harness.workflows.hoc_qa_selfcheck import main" in tool
+        assert "from sdlc_harness.workflows.execution.qa.self_check import main" in tool
         assert repr(os.path.abspath(sys.executable)) in tool  # re-runs itself with the Harness's Python
     assert calls == ["create", "drop"]
     assert not list((tmp_path / packets.QA_LOCAL).iterdir())
 
     # A killed run left the Harness's own files: identical text is reused, edited text still stops the session.
-    fixture = Path(runtime.__file__).with_name("hoc_qa_fixture.ts.txt").read_text(encoding="utf-8")
+    fixture = (ASSETS / "hoc_qa_fixture.ts.txt").read_text(encoding="utf-8")
     (tmp_path / packets.QA_LOCAL / "harness.ts").write_text(fixture, encoding="utf-8")
     with runtime.qa_session(tmp_path, store=None, run_id="run", verification_policy=None):
         pass
@@ -1216,7 +1220,7 @@ def test_a_qa_reviewer_retry_names_what_was_unreadable(workspace, monkeypatch):
     """r4 epoch 4 (owner 2026-11-30): reviewers g1 and g2 wrote product_defect; the format-only retry told them nothing,
     they wrote it again and the run stopped."""
 
-    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+    from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     reviews, labels = [], []
     monkeypatch.setattr(qa, "label_image", lambda path, label: labels.append((path.name, label)) or True)
@@ -1293,7 +1297,7 @@ def test_reviewer_self_check_reads_the_table_from_standard_input(tmp_path, monke
     """A QA reviewer's sandbox is read-only: it pipes its table to `self_check.py reviewer-qa-g<n> --review -`."""
 
     import io
-    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+    from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     local = tmp_path / packets.QA_LOCAL
     local.mkdir(parents=True)
@@ -1311,8 +1315,8 @@ def test_reviewer_self_check_reads_the_table_from_standard_input(tmp_path, monke
 @pytest.mark.parametrize("mode", ["--ux-review", "--ux-recheck"])
 def test_ux_self_check_reviewer_reads_staged_facts_and_stdin(tmp_path, monkeypatch, capsys, mode):
     import io
-    from sdlc_harness.agents.developer.hoc_ux_packets import UX_CHECK
-    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+    from sdlc_harness.agents.execution.ux_packets import UX_CHECK
+    from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     check = tmp_path / UX_CHECK
     check.parent.mkdir(parents=True)
@@ -1338,8 +1342,8 @@ def test_ux_self_check_reviewer_reads_staged_facts_and_stdin(tmp_path, monkeypat
 
 
 def test_ux_self_check_fixes_reads_draft_and_runs_scope_gate_on_changed_files(tmp_path, monkeypatch, capsys):
-    from sdlc_harness.agents.developer.hoc_ux_packets import UX_CHECK
-    from sdlc_harness.workflows import hoc_qa_selfcheck as selfcheck
+    from sdlc_harness.agents.execution.ux_packets import UX_CHECK
+    from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     check = tmp_path / UX_CHECK
     check.parent.mkdir(parents=True)
@@ -1463,7 +1467,7 @@ def test_sq_budget_extension_keeps_journal_and_resumes(workspace):
     ctx = synthetic_context(workspace, worker, runner)
     late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done")
     assert "QA repair budget exhausted" in late.advance(ctx, "stopped").reason
-    event = flow.extend_integration_budget(ctx.store, ctx.run_id, budget="qa_repairs", limit=3, reason="allow SQ repair")
+    event = journal.extend_integration_budget(ctx.store, ctx.run_id, budget="qa_repairs", limit=3, reason="allow SQ repair")
     assert event["previous"] == 2
     late.advance(ctx, "execution_review_pending")
     assert len(attempts) == 4 and len(runs) == 4
@@ -1490,14 +1494,14 @@ def test_a_non_budget_stop_resumes_in_place_and_the_reviewer_gets_a_readable_vie
     late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done")
     assert "G15 forbidden command" in late.advance(ctx, "stopped").reason and len(stopped) == 3
     with pytest.raises(HarnessError) as error:
-        flow.extend_integration_budget(ctx.store, ctx.run_id, budget="qa_repairs", limit=3, reason="not a budget stop")
+        journal.extend_integration_budget(ctx.store, ctx.run_id, budget="qa_repairs", limit=3, reason="not a budget stop")
     assert error.value.error_code == "budget_not_exhausted"
-    event = flow.resume_after_stop(ctx.store, ctx.run_id, reason="G15 rule fixed")
+    event = journal.resume_after_stop(ctx.store, ctx.run_id, reason="G15 rule fixed")
     assert event["type"] == "ExecutionResumed" and "G15" in event["stopped_reason"]
     late.advance(ctx, "execution_review_pending")
     assert [base_role(role) for role, *_ in ctx.worker.calls].count("qa") == 1
     with pytest.raises(HarnessError) as error:
-        flow.resume_after_stop(ctx.store, ctx.run_id, reason="again")
+        journal.resume_after_stop(ctx.store, ctx.run_id, reason="again")
     assert error.value.error_code == "execution_not_stopped"
 
 
@@ -1511,10 +1515,10 @@ def test_resume_reads_a_stop_only_the_journal_holds(workspace):
     (directory / "agent_events.jsonl").write_text(
         json.dumps({"type": "AgentStopped", "agent_id": "integration", "version": 1, "reason": "projection failed"})
         + "\n", encoding="utf-8")
-    event = flow.resume_after_stop(ctx.store, ctx.run_id, reason="event registered")
+    event = journal.resume_after_stop(ctx.store, ctx.run_id, reason="event registered")
     assert event["type"] == "ExecutionResumed" and event["stopped_reason"] == "projection failed"
     with pytest.raises(HarnessError) as error:
-        flow.resume_after_stop(ctx.store, ctx.run_id, reason="again")
+        journal.resume_after_stop(ctx.store, ctx.run_id, reason="again")
     assert error.value.error_code == "execution_not_stopped"
 
 
@@ -1575,7 +1579,7 @@ def test_an_owner_resume_gives_a_spent_turn_fix_chain_fresh_turns(workspace):
     late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done")
     assert "QA turn fix budget exhausted" in late.advance(ctx, "stopped").reason
     assert len(turns) == 3  # the turn and its two fixes
-    flow.resume_after_stop(ctx.store, ctx.run_id, reason="QA2 message fixed")
+    journal.resume_after_stop(ctx.store, ctx.run_id, reason="QA2 message fixed")
     late.advance(ctx, "execution_review_pending")
     assert len(turns) == 5  # one more rejected fix, then an accepted one, both after the resume
     repairs = [row for row in early.events(ctx) if row["type"] == "QaRepairStarted"]
@@ -1595,7 +1599,7 @@ def test_a_budget_stop_is_not_resumed_without_a_larger_budget(workspace):
     late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done")
     assert "QA repair budget exhausted" in late.advance(ctx, "stopped").reason
     with pytest.raises(HarnessError) as error:
-        flow.resume_after_stop(ctx.store, ctx.run_id, reason="no")
+        journal.resume_after_stop(ctx.store, ctx.run_id, reason="no")
     assert error.value.error_code == "execution_resume_budget"
 
 

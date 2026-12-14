@@ -15,14 +15,7 @@ def _is_h_api_module(name: str) -> bool:
     package, _, child = name.partition(".")
     if package != "agents":
         return False
-    role, _, module = child.partition(".")
-    if not module or role not in {"designer", "developer", "requirements", "validator", "tester"}:
-        return False
-    return not (child.startswith("developer.hoc_") or child in {
-        "designer.design_self_check", "designer.design_trace_v1",
-        "developer.plan_graph_v1", "developer.plan_planner_v1",
-        "requirements.answers", "requirements.source_tools", "requirements.trace_v1",
-    })
+    return child.split(".", 1)[0] in {"designer", "developer", "requirements", "validator", "tester"}
 
 
 class ImportContractTests(unittest.TestCase):
@@ -54,8 +47,8 @@ class ImportContractTests(unittest.TestCase):
             "print(*sorted(name for name in sys.modules if name.startswith('sdlc_harness.')), sep=chr(10))"
         )
         for module in (
-            "requirement_markdown_flow", "design_markdown_flow", "plan_graph_flow",
-            "hoc_requirement", "hoc_design", "hoc_plan", "hoc_execution", "hoc_execution_flow", "acceptance_lane",
+            "requirement.flow", "design.flow", "plan.flow",
+            "requirement.workflow", "design.workflow", "plan.workflow", "execution.workflow", "execution.flow", "acceptance.lane",
         ):
             entry = f"sdlc_harness.workflows.{module}"
             with self.subTest(entry=entry):

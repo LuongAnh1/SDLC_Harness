@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from sdlc_harness.agents.designer import design_trace_v1 as dt
+from sdlc_harness.agents.design import trace as dt
 
 TRACE = {
     "uc_clauses": [

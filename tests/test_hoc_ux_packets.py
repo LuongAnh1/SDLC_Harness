@@ -2,7 +2,7 @@ from pathlib import PurePosixPath
 
 import pytest
 
-from sdlc_harness.agents.developer import hoc_ux_packets as ux
+from sdlc_harness.agents.execution import ux_packets as ux
 
 
 CONTEXT = {"pages": ["editor", "article"], "steps_by_page": {"editor": ["SC-1-T1-S1"], "article": ["SC-2-T1-S2"]}}
@@ -278,7 +278,7 @@ def test_packets_carry_web_evidence_and_self_check_instructions():
 
 
 def test_sq_journeys_assert_only_what_the_ac_requires():
-    from sdlc_harness.agents.developer import hoc_qa_packets as qa
+    from sdlc_harness.agents.execution import qa_packets as qa
 
     # owner 2026-12-01: journeys pinned API text and roles and broke on every UI improvement in r4 SU
     packet = qa.qa_packet(["SC-1"], "facts.json", "npx.cmd playwright test <spec files> --config qa.config.ts")

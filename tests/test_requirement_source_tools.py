@@ -6,7 +6,7 @@ from copy import deepcopy
 import hashlib
 import unittest
 
-from sdlc_harness.agents.requirements.source_tools import RequirementSourceCatalog
+from sdlc_harness.agents.requirement.source_tools import RequirementSourceCatalog
 from sdlc_harness.core.errors import HarnessError
 
 

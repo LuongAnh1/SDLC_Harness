@@ -7,7 +7,6 @@ const ACTION_LABELS = {
   restart_design: "Chạy lại design từ Requirement",
   revalidate_implementation_plan: "Kiểm tra lại plan",
   revalidate_implementation: "Kiểm tra lại implementation",
-  adopt_run_workspace: "Nhận workspace",
   cleanup_run_workspace: "Dọn workspace",
 };
 

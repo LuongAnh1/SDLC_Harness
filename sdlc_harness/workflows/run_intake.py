@@ -1,8 +1,18 @@
-"""Run intake, frozen inputs, checkpoint sync and public status shared by the two requirement workflows."""
+"""Tiếp nhận use case, lưu nguồn đã ghim và trả trạng thái của run.
+
+`RunIntake` phục vụ lệnh tạo run từ dataset hoặc Jira, đọc trạng thái và đồng bộ.
+Việc lưu nguồn cho phép các lần tiếp tục đọc lại cùng nội dung đã xác minh.
+
+    `start_or_get_run` hoặc `start_from_jira` → `_start_from_source`
+        → dùng lại run đang hoạt động hoặc tạo state và chuẩn bị Requirement
+    `get_status` → `_status_response` cho CLI và API
+
+Workflow Requirement thực hiện phần gọi agent. Intake giữ tham chiếu artifact
+và checkpoint để lần đồng bộ hoặc tiếp tục lấy đúng kết quả."""
 from __future__ import annotations
 
 
-from ..agents.requirements.source_tools import RequirementSourceCatalog
+from ..agents.requirement.source_tools import RequirementSourceCatalog
 from ..core.config import Settings
 from ..core.errors import HarnessError
 from ..core.run_state import (
@@ -18,7 +28,7 @@ from ..sources.snapshot import load_source_snapshot_v2, read_source_snapshot_v2,
 from ..storage.requirement_gaps import finish_gap_report, gap_report_summary, read_requirement_gap_report, write_requirement_gap_report
 from ..storage.requirement_session import SESSION_FILENAME, read_requirement_session, requirement_session_summary
 from ..storage.runtime import RuntimeStore, utc_now_iso
-from .requirement_markdown_flow import FLOW_RECORD
+from .requirement.flow import FLOW_RECORD
 
 ALLOWED_REQUIREMENT_DRAFTING_ACTIONS = ["continue_run", "get_status", "cancel_run"]
 ALLOWED_CODE_REVIEW_READY_ACTIONS = ["approve_checkpoint", "get_status", "sync_run", "cancel_run"]
@@ -262,9 +272,6 @@ class RunIntake:
         self.store.write_state(state)
         return self._status_response(state, created_new_run=False)
 
-    def _developer_retry_allowed(self, state: dict[str, object]) -> bool:
-        return False
-
     def _status_response(self, state: dict[str, object], *, created_new_run: bool) -> dict[str, object]:
         """Chuẩn hóa JSON response cho cả start và get-status."""
 
@@ -288,8 +295,6 @@ class RunIntake:
             )
         )
         if legacy_verification_repair and "continue_run" not in allowed_next_actions:
-            allowed_next_actions.insert(0, "continue_run")
-        if self._developer_retry_allowed(state) and "continue_run" not in allowed_next_actions:
             allowed_next_actions.insert(0, "continue_run")
         profiled_qa_path_retry = (
             str(state.get("status") or "") == "blocked"
