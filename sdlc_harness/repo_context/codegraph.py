@@ -1,4 +1,10 @@
-"""Prepare the CodeGraph index for a run worktree."""
+"""Chuẩn bị chỉ mục CodeGraph của worktree trước khi Harness thu ngữ cảnh repo.
+
+Nếu worktree chưa có chỉ mục, Harness khởi tạo. Với chỉ mục có sẵn, Harness đồng bộ
+trước khi đọc trạng thái. Kết quả ghi lại dấu kiểm của chỉ mục và một đoạn truy vấn thử.
+
+    `CodeGraphContextProvider.prepare_index` → `_run_codegraph_init` hoặc `_run_codegraph_sync`
+    `_run_codegraph_status` → `_validated_snapshot` → `_run_codegraph_explore`"""
 
 from __future__ import annotations
 

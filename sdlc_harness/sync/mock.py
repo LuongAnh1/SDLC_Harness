@@ -1,7 +1,13 @@
-"""Mô phỏng đồng bộ các checkpoint Requirement, Design và Implementation Plan.
+"""Mô phỏng đồng bộ checkpoint Requirement, Design và Plan trên đĩa.
 
-Adapter ghi artifact và báo cáo trong thư mục run để test dùng được khi chưa cấu hình
-Jira hoặc Confluence. Niko đọc kết quả do Harness trả về."""
+Các artifact checkpoint đầu vào chỉ còn cho run H-API cũ.
+Các bài test có thể đọc bản bình luận Jira, trang Confluence và báo cáo ngay trong
+thư mục run. Niko đọc kết quả qua Harness. Với Design và Plan, bộ mô phỏng tìm lại
+mã đích đã lưu để dùng cho lần đồng bộ sau.
+
+    `mock_sync_requirement_checkpoint` → ghi bình luận, trang và báo cáo của Requirement
+    `mock_sync_design_checkpoint` → `build_human_design_review` → ghi bản Design
+    `mock_sync_implementation_plan_checkpoint` → `_previous_targets` → ghi bản Plan"""
 
 from __future__ import annotations
 

@@ -1,4 +1,10 @@
-"""Đọc và xác minh handshake profile do target repository công bố."""
+"""Đối chiếu manifest do repo đích công bố với profile của Harness và worktree thực tế.
+
+Khi gắn workspace với run, Harness kiểm các đường dẫn bắt buộc và các thư mục cho phép sửa.
+Kết quả gồm dấu SHA-256 của nội dung manifest và danh sách thư mục theo thành phần.
+
+    `load_and_validate_target_manifest` → `TargetProfileManifestV1.from_dict` → `validate_registry`
+        → `_safe_existing_path` → `ResolvedTargetManifest`"""
 
 from __future__ import annotations
 

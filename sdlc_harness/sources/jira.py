@@ -1,9 +1,10 @@
-"""Bộ nạp Jira issue làm nguồn đầu vào cho Phase 1B.
+"""Nạp nội dung issue Jira làm đầu vào cho phase Requirement.
 
-Module này kéo context từ Jira xuống SDLC Harness. Nhánh sync ở
-`sdlc_harness/sync/` làm chiều ngược lại: đẩy checkpoint đã xử lý lên tool.
-Các comment do chính Harness sinh ra có marker checkpoint riêng và bị loại khỏi
-source context, tránh để lần chạy sau tự nuốt lại output của lần chạy trước.
+Bộ nạp loại bình luận mang dấu checkpoint của Harness, kể cả tiêu đề kiểu cũ,
+để lần nạp sau chỉ đọc trao đổi nguồn. Chiều gửi kết quả về Jira thuộc `sync`.
+
+    `load_jira_issue_source` → `_extract_comments` → `_is_harness_generated_comment`
+    `_build_source_text` → `UseCaseSource` với định danh từ `jira_source_ref_for`
 """
 
 from __future__ import annotations

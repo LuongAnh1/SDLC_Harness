@@ -1,9 +1,13 @@
-"""Lưu trạng thái và JSON artifact của workflow bằng file local.
+"""Lưu trạng thái và artifact JSON của từng run trên đĩa.
 
-Runtime store cố tình đơn giản: mỗi run có folder riêng, state nằm trong
-`state.json`, artifact nằm trong `artifacts/`, còn index active run dùng để
-`start-or-get-run` idempotent theo source_ref. Các lần ghi JSON dùng temp file và
-atomic replace; khi cần scale mới chuyển sang SQLite/API service.
+Mỗi run có `state.json` và thư mục artifact riêng. Chỉ mục run đang mở giúp lệnh
+`start-or-get-run` tìm lại run theo `source_ref`. Kho dùng file JSON cục bộ cho
+quy mô hiện tại, với SQLite hoặc dịch vụ API là phương án khi cần mở rộng.
+Mỗi lần ghi sẽ thay file đích bằng bản tạm đã ghi xong.
+
+    `RuntimeStore.find_active_run` → `read_active_runs` → `read_state`
+    `RuntimeStore.write_state` → `index_artifact_changes` → `_write_json` → `_record_state_events`
+    `RuntimeStore.write_json_artifact` → `artifact_path` → `_write_json`
 """
 
 from __future__ import annotations

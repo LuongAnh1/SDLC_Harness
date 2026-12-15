@@ -1,4 +1,4 @@
-"""Lenient readers for JSON-shaped values: wrong types become empty, never an error."""
+"""Đọc đối tượng hoặc danh sách đối tượng từ dữ liệu JSON, trả về giá trị rỗng tương ứng khi sai kiểu."""
 
 from __future__ import annotations
 

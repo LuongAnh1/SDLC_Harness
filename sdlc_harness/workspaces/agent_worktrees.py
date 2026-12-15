@@ -1,4 +1,11 @@
-"""Quản lý các Git worktree dành riêng cho agent của run H-OC."""
+"""Quản lý worktree và nhánh Git riêng của các agent trong một run H-OC.
+
+Khi tạo hoặc tái sử dụng worktree, Harness kiểm tra đăng ký Git và commit gốc.
+Trước khi gỡ nhánh có commit chưa nhập vào worktree tích hợp, Harness lưu bản phục hồi.
+
+    `AgentWorktrees.create` → `_context` → tạo hoặc dùng lại worktree
+    `AgentWorktrees.merge` → `_require_registered` → `_require_clean` → nhập thay đổi
+    `AgentWorktrees.remove` → `_remove_locked` → `_bundle` nếu cần lưu commit"""
 
 from __future__ import annotations
 

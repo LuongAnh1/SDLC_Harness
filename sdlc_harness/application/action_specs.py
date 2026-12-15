@@ -1,4 +1,7 @@
-"""Metadata action HTTP dùng chung cho xác thực request và Ops Dashboard."""
+"""Khai báo lệnh và đối số cho các thao tác HTTP trên run.
+
+API dùng `ACTION_SPECS` để kiểm yêu cầu. `public_dashboard_schema` cung cấp cho
+trang quản trị cũ các đối số bắt buộc, tùy chọn và mức xác nhận của từng thao tác."""
 
 from __future__ import annotations
 

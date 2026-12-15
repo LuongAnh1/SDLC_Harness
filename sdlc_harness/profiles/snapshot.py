@@ -1,4 +1,11 @@
-"""Snapshot profile bất biến gắn với vòng đời của một workflow run."""
+"""Ghim profile và chính sách kiểm chứng vào run, rồi gắn worktree với bản ghim đó.
+
+Khi tạo run, Harness lưu định danh dự án, ngôn ngữ, repo đích, nhánh gốc và phiên bản
+chính sách. Nếu workspace đã được gắn, lần gắn sau phải khớp thông tin đã lưu.
+
+    `build_profile_snapshot` → `ProfileSnapshotV1` → `resolve_profiles`
+    `read_profile_snapshot` → `ProfileSnapshotV1.from_dict` → `resolve_profiles`
+    `ProfileSnapshotV1.bind_workspace` → đối chiếu bản ghim với workspace"""
 
 from __future__ import annotations
 

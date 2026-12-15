@@ -1,8 +1,10 @@
-"""Tạo và quản lý Git workspace cô lập cho từng workflow run.
+"""Quản lý nhánh và worktree Git riêng để mỗi run sửa đúng bản mã nguồn của mình.
 
-Package xác định branch/worktree identity, lock và metadata để Phase 4 sửa đúng
-target repo mà không giẫm lên run khác. Nó không merge PR và không quyết định
-nội dung source cần thay đổi.
+    `model.py` đặt tên nhánh và biểu diễn thông tin nhận diện workspace.
+    `manager.py` giữ khóa khi tạo, xác minh và dọn worktree của run.
+    `agent_worktrees.py` quản lý các worktree của từng agent trong Phase 4.
+
+Workflow và agent quyết định nội dung sửa. Việc hợp nhất pull request thuộc người quản lý repo.
 """
 
 from .manager import RunWorkspaceManager

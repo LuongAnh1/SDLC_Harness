@@ -1,13 +1,15 @@
-"""H-OC Phase 3: the repository facts the Plan graph needs, read mechanically from the worktree and the profile.
+"""Đọc dữ kiện từ worktree và profile đã ghim để Phase 3 phân loại các cạnh trong Plan.
 
-The Plan graph (`agents/plan/task_graph.py`) types every Design `Uses` edge from these facts, never from unit
-names: which package a file belongs to and which packages its code may import (workspace `package.json`), which files a
-verification stage runs as a whole-system check (stage commands followed through npm scripts, plus the e2e component),
-which files feed a code generator and who compiles against the output (the profile's generated-source preparation),
-which files are pure re-export barrels, and which middleware a unit's code is mounted in front of (candidates for a
-`reliance` edge the Planner keeps or drops).
+`agents/plan/task_graph.py` phân loại quan hệ `Uses` của Design theo bằng chứng trong repo. Dữ kiện gồm
+package sở hữu file, các phụ thuộc trong `package.json`, file chạy kiểm toàn hệ (kể cả e2e),
+đầu vào sinh mã và package dùng kết quả, cùng các module chỉ xuất lại tên từ nơi khác.
+Thứ tự middleware cho biết cạnh `reliance` nào cần Planner quyết định giữ hoặc bỏ.
 
-Plan `docs/maintenance/2026-11-27-h-oc-phase3-plan-graph.md` sections 2.2, 2.3 and 10.1-10.2.
+    `repo_facts_for_profile` → `build_repo_facts` → `RepoFacts`
+    `stage_entry_files` → lần theo script npm để tìm file được chạy
+    `reliance_candidates` → `after_mount_middleware` → các cạnh đề xuất cho Planner
+
+Xem các mục 2.2, 2.3 và 10.1–10.2 trong `docs/maintenance/2026-11-27-h-oc-phase3-plan-graph.md`.
 """
 
 from __future__ import annotations

@@ -1,12 +1,14 @@
-"""Artifact provenance (G1.3): which node wrote each artifact, and from which inputs.
+"""Ghi nguồn gốc của từng thay đổi tham chiếu artifact theo quyết định G1.3.
 
-`RuntimeStore.write_state` appends one line to `runs/<run_id>/artifact_index.jsonl` for every
-`latest_artifacts` key whose ref changed, so no artifact writer has to know about provenance.
+Khi ghi trạng thái, mỗi khóa đổi tham chiếu hoặc bị bỏ khỏi `latest_artifacts` có một dòng
+trong `artifact_index.jsonl` của run. Các nơi ghi artifact dùng chung cơ chế này.
 
-A Phase 4 dispatch opens an `artifact_scope`: the node and handler that run, the artifacts read so far (ref and
-sha256 at read time, recorded by the shared read helpers) and a worktree fingerprint provider. A line written
-inside a scope carries `inputs` and `worktree_fingerprint`; a line written outside one (Phase 1-3, approvals,
-driver recoveries) carries `inputs: null`, meaning "not tracked", never "no inputs".
+    `RuntimeStore.write_state` → `index_artifact_changes` → ghi nối vào chỉ mục
+    `read_artifact_index` → `artifacts_at` để dựng lại các tham chiếu tại vị trí đã chọn
+
+Trong `artifact_scope`, chỉ mục ghi nút, hàm xử lý, tham chiếu và SHA-256 của đầu vào
+mà `record_read` đã thấy, cùng dấu kiểm worktree nếu có. H-OC hiện ghi ngoài phạm vi
+này, nên `inputs` bằng `null` mang nghĩa chưa theo dõi đầu vào.
 """
 
 from __future__ import annotations

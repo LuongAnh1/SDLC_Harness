@@ -1,4 +1,5 @@
-"""Khóa phối hợp đa nền tảng, nhỏ gọn cho các action runtime."""
+"""Khóa file bằng cơ chế của hệ điều hành để các thao tác trên cùng tài nguyên chạy lần lượt.
+`RuntimeActionLock` báo lỗi ngay khi không lấy được khóa. `WorkspaceFileLock` dùng mã lỗi riêng cho workspace."""
 
 from __future__ import annotations
 

@@ -1,4 +1,10 @@
-"""Resolve route anchors and middleware order for H-OC Design and Plan."""
+"""Xác định đường dẫn route cho Design và thứ tự đăng ký middleware cho Plan.
+
+Design ghép tiền tố nơi gắn router với đường dẫn viết trực tiếp trong mã nguồn.
+Plan lần ngược nơi gắn module để tìm middleware đăng ký sau nó mà không chỉ định đường dẫn.
+
+    `_literal_route_anchors` → `_mount_prefixes` → `_join_route` → `_anchor`
+    `after_mount_middleware` → `_relative_import_targets` → `_declaring_module`"""
 
 from __future__ import annotations
 

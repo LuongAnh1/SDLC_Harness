@@ -1,4 +1,12 @@
-"""Pure Jira ADF and Confluence storage rendering for Atlassian sync."""
+"""Soạn bình luận Jira dạng ADF và trang Confluence dạng storage cho các checkpoint.
+
+Các artifact checkpoint đầu vào chỉ còn cho run H-API cũ.
+Các hàm đọc artifact của run, chọn phần người duyệt cần và gắn dấu nhận diện theo nguồn
+và phase. Phần Markdown của Plan được lọc đường dẫn worktree trước khi đưa lên trang.
+
+    `_jira_comment_body` → `_read_requirement_packet` → các khối ADF
+    `_confluence_design_storage_body` → `build_human_design_review` → nội dung trang Design
+    `_confluence_implementation_plan_storage_body` → `_redact_run_local_paths` → nội dung trang Plan"""
 
 from __future__ import annotations
 

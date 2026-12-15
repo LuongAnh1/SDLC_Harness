@@ -1,9 +1,10 @@
-"""Nạp cấu hình cho SDLC Harness.
+"""Nạp cấu hình có hiệu lực cho từng lần gọi Harness.
 
-Thiết lập workflow dùng thứ tự ưu tiên: mặc định trong code, `.env` ở thư mục
-gốc, cấu hình runtime, môi trường OS thật, rồi override từ invocation/action.
-Các trường bootstrap API không bao giờ lấy từ cấu hình runtime vì thay đổi
-chúng đòi hỏi khởi động lại server.
+Nguồn sau ghi đè nguồn trước. Trường dùng khi khởi động API chỉ đổi sau khi khởi động
+lại server, nên cấu hình runtime chỉ được đặt các trường còn lại.
+
+    Mặc định → `.env` ở gốc repo → cấu hình runtime → môi trường hệ điều hành → giá trị của lệnh
+    `load_settings` → `resolve_config` → `Settings`
 """
 
 from __future__ import annotations

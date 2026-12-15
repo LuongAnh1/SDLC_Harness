@@ -1,8 +1,10 @@
-"""Mô hình dữ liệu và quy tắc đặt tên cho run workspace.
+"""Đặt tên nhánh và biểu diễn định danh workspace của run cho Phase 3 và Phase 4.
 
-Module này chỉ xử lý identity thuần; nó không gọi Git, tạo worktree hoặc thay đổi
-checkout. Nhờ vậy quy tắc branch/path được khóa bằng unit test và dùng chung cho
-Phase 3/4 mà không phụ thuộc trạng thái checkout của canonical repo.
+Quy tắc tên nhánh và đường dẫn có thể kiểm bằng unit test chỉ từ dữ liệu đầu vào.
+Các thao tác Git trên checkout thuộc `manager.py`.
+
+    `source_slug_for_workspace` và `run_suffix` → `branch_name_for_run`
+    `RunWorkspaceRecord.from_dict` → kiểm định danh → `status_summary` cho trạng thái công khai
 """
 
 from __future__ import annotations

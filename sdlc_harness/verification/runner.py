@@ -1,4 +1,11 @@
-"""Execute the verification stages and preparations pinned for an H-OC run."""
+"""Chuẩn bị worktree và chạy các bước kiểm chứng đã ghim cho run H-OC.
+
+Bộ chạy lấy lệnh từ danh mục đã duyệt, kiểm thư mục chạy và thu kết quả từng bước.
+Các bước cần cơ sở dữ liệu riêng nhận biến môi trường theo mã run. Bước chuẩn bị
+có thể dùng lại kết quả khi dấu kiểm đầu vào còn khớp.
+
+    `VerificationRunner.prepare_worktree` → `_run_preparations` → `_run_profiled_preparation`
+    `VerificationRunner.run_harness_stages` → `_run_profiled_stages` → `VerificationResult`"""
 
 from __future__ import annotations
 

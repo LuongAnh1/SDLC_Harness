@@ -1,7 +1,14 @@
-"""Chọn mock/real adapter cho từng checkpoint theo runtime config.
+"""Chọn cách đồng bộ checkpoint theo chế độ đã đặt cho lệnh.
 
-CLI truyền sync mode rõ ràng vào đây; runner chỉ điều phối adapter và hợp nhất
-report, không tự quyết định ghi lên tool cộng tác.
+Các artifact checkpoint đầu vào chỉ còn cho run H-API cũ.
+CLI truyền chế độ qua cấu hình. Với `mock` hoặc `real`, Harness chạy bộ đồng bộ tương ứng.
+Với `both`, Harness ghi bản mô phỏng trước, rồi trả báo cáo của lượt gửi thật.
+
+    `sync_requirement_checkpoint` → `_sync_requirement_checkpoint` → `_record_sync`
+    `sync_design_checkpoint` → `_sync_design_checkpoint` → `_record_sync`
+    `sync_implementation_plan_checkpoint` → `_sync_implementation_plan_checkpoint` → `_record_sync`
+
+`_record_sync` phát sự kiện `sync_completed` và trả báo cáo cho nơi gọi.
 """
 
 from __future__ import annotations

@@ -1,4 +1,11 @@
-"""Các read model an toàn cho HTTP API và Ops Dashboard hiện tại."""
+"""Chọn dữ liệu run, sự kiện và artifact để công bố qua HTTP và trang quản trị cũ.
+
+Chỉ mở artifact qua khóa đã công bố của run. Ảnh bằng chứng trình duyệt còn phải
+khớp bản ghi trong manifest. Dịch vụ lọc dữ liệu nội bộ trước khi trả kết quả đọc run.
+
+    `ApplicationReadService.get_run` → `ApplicationService.execute` → `_public_run`
+    `read_artifact` → `_resolve_public_artifact` → đọc nội dung
+    `read_browser_evidence_image` → `_resolve_public_artifact` → kiểm ảnh theo manifest"""
 
 from __future__ import annotations
 

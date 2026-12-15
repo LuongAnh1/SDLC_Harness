@@ -1,8 +1,7 @@
-"""Bộ nạp use case từ fixture cho Phase 1.
+"""Đọc use case từ fixture eTour hoặc Conduit cho Phase 1.
 
-Niko không đọc fixture trực tiếp. Fixture eTour đi qua module này để
-SDLC_Harness giữ quyền sở hữu source_ref và idempotency; Jira issue thật nằm ở
-adapter source riêng nhưng cùng trả về `UseCaseSource`.
+Harness tạo `source_ref` ổn định để tìm lại run của cùng use case. Niko gửi yêu cầu
+qua API. Cả bộ nạp fixture và bộ nạp Jira đều trả về `UseCaseSource`.
 """
 
 from __future__ import annotations

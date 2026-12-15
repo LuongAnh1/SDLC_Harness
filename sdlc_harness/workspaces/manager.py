@@ -1,6 +1,12 @@
-"""Tạo, lưu và xác minh Git worktree riêng cho từng SDLC run.
+"""Tạo, xác minh và dọn worktree Git dành riêng cho từng run.
 
-Manager quản lý lock, định danh workspace và các thao tác Git khi tạo hoặc dọn worktree.
+Bản ghi của run giữ định danh repo, nhánh và worktree. Harness đối chiếu bản ghi với Git
+và bản ghim profile trước khi dùng. Khi dọn, Harness kiểm điều kiện cho phép xóa và
+khả năng phục hồi commit trước khi gỡ worktree hoặc nhánh cục bộ.
+
+    `RunWorkspaceManager.create_for_run` → `_create_locked` → `_write_record_locked`
+    `RunWorkspaceManager.resolve` → `_validate_record` → `_bind_or_validate_profile`
+    `cleanup_run` → `_ensure_cleanup_recovery` → `_remove_workspace_and_branch`
 """
 
 from __future__ import annotations

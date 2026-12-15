@@ -1,4 +1,10 @@
-"""Build a concise, human-first review model from canonical Design artifacts."""
+"""Tóm tắt các artifact thiết kế có cấu trúc thành nội dung cho người duyệt.
+
+Bản đồng bộ mô phỏng và trang Confluence dùng cùng bản tóm tắt. Bộ artifact đầu vào
+này chỉ còn cho run H-API cũ.
+
+    `build_human_design_review` → gom kịch bản, thay đổi thành phần và hợp đồng API
+        → bổ sung kết quả kiểm thiết kế và các điểm cần người duyệt xem"""
 
 from __future__ import annotations
 

@@ -1,7 +1,5 @@
-"""Entrypoint tương thích cho CLI công khai của SDLC Harness.
-
-Implementation thật nằm ở `sdlc_harness.interfaces.cli`, nhưng wrapper này giữ
-ổn định lệnh `python -m sdlc_harness.cli` cho operator và automation thủ công.
+"""Giữ lệnh `python -m sdlc_harness.cli` cho người vận hành và các script tự động.
+Bộ phân tích đối số và hàm `main` nằm ở `interfaces/cli.py`.
 """
 
 from __future__ import annotations

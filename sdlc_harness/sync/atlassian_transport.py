@@ -1,4 +1,12 @@
-"""Atlassian HTTP, upsert, and remote checkpoint recovery."""
+"""Tìm và cập nhật bình luận Jira hoặc trang Confluence của một checkpoint qua HTTP.
+
+Các artifact checkpoint đầu vào chỉ còn cho run H-API cũ.
+Khi thiếu mã đích trong báo cáo cục bộ, Harness tìm trên dịch vụ theo nguồn và phase.
+Nếu có nhiều kết quả phù hợp, Harness báo lỗi để tránh sửa nhầm đích.
+
+    `_resolve_checkpoint_target_id` → `_find_remote_jira_checkpoint` hoặc `_find_remote_confluence_checkpoint`
+    `_single_remote_match` → mã đích duy nhất nếu tìm thấy
+    `_sync_jira_comment` → `_upsert_jira_comment` → cập nhật hoặc tạo bình luận"""
 
 from __future__ import annotations
 

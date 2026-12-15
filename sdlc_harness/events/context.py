@@ -1,4 +1,10 @@
-"""Context event cục bộ của execution dùng chung tại biên CLI, API và workflow."""
+"""Gắn sự kiện do CLI, API và workflow phát với run đang xử lý.
+
+Sự kiện phát trong phạm vi đang mở được giữ tạm nếu chưa có mã run. Khi biết mã,
+Harness ghi các sự kiện đang chờ theo thứ tự phát.
+
+    `event_scope` → `emit_current` → `_append` khi đã biết run
+    `bind_current_run` → `_flush` → `_append` cho từng sự kiện đang chờ"""
 
 from __future__ import annotations
 

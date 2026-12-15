@@ -1,4 +1,10 @@
-"""Schema và quy tắc xác thực cấu hình runtime do dashboard quản lý."""
+"""Khai báo các trường cấu hình của Harness và kiểm giá trị theo kiểu của từng trường.
+
+Cấu hình runtime và trang quản trị dùng chung tên trường, giá trị mặc định,
+các lựa chọn hợp lệ và giới hạn số.
+
+    `config_field_index` → tra quy tắc theo tên trường
+    `typed_config_value` → `normalize_config_value` → giá trị theo kiểu của trường"""
 
 from __future__ import annotations
 

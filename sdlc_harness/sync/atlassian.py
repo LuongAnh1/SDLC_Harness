@@ -1,11 +1,14 @@
-"""Các adapter đồng bộ thật cho Jira và Confluence Cloud.
+"""Gửi checkpoint Requirement, Design hoặc Plan lên Jira và Confluence Cloud.
 
-Các adapter trong module này đẩy artifact checkpoint lên công cụ Atlassian và
-ghi báo cáo đồng bộ công cụ dưới thư mục run. Phase 1 ghi review requirement,
-Phase 2 ghi review thiết kế, Phase 3 ghi review implementation plan. Định danh phía remote ổn định theo
-`source_ref + phase`, nên khi thiếu báo cáo cục bộ hệ thống không tự động tạo
-trùng Jira comment hoặc Confluence page. Renderer loại bỏ đường dẫn worktree cục bộ trước khi gửi nội dung.
-Niko không bao giờ gọi Atlassian trực tiếp.
+Các artifact checkpoint đầu vào chỉ còn cho run H-API cũ.
+Harness nhận yêu cầu qua lệnh đồng bộ và ghi báo cáo trong thư mục run. Niko đọc kết quả
+qua API. Khi mất báo cáo cục bộ, bộ đồng bộ tra theo `source_ref` và phase để nhận ra
+bình luận hoặc trang đã có. Phần soạn nội dung dùng tên artifact và lọc đường dẫn worktree
+trong phần Markdown của Plan trước khi gửi.
+
+    `real_sync_requirement_checkpoint` → `_resolve_checkpoint_target_id` → gửi bình luận Jira và trang Confluence
+    `real_sync_design_checkpoint` → gửi nội dung Design → lưu báo cáo
+    `real_sync_implementation_plan_checkpoint` → gửi nội dung Plan → lưu báo cáo
 """
 
 from __future__ import annotations

@@ -1,7 +1,6 @@
-"""Run-state layout: its schema version, the migrations between versions, and the Phase 4 lane pins.
-
-`RuntimeStore.read_state` migrates every state it reads to `STATE_SCHEMA_VERSION`; `write_state` stamps it. A layout
-change bumps the version and registers one migration from the previous version, so old runs keep reading correctly.
+"""Quản lý phiên bản bố cục trạng thái run và các khóa ghim của Phase 4.
+`RuntimeStore.read_state` chuyển trạng thái cũ lên `STATE_SCHEMA_VERSION` trong bộ nhớ, `write_state` ghi phiên bản đó.
+Mỗi lần đổi bố cục cần tăng phiên bản và thêm phép chuyển từ phiên bản ngay trước vào `MIGRATIONS`.
 """
 
 from __future__ import annotations

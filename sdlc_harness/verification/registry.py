@@ -1,9 +1,11 @@
-"""Registry thực thi đã review cho các stage kiểm chứng theo project profile.
+"""Ánh xạ các mã bước kiểm chứng đã ghim sang lệnh thực thi đã được duyệt.
 
-Project profile chỉ công bố stage ID bất biến. Module này thuộc tầng
-Verification Runner và là nơi duy nhất ánh xạ stage ID sang argv/cwd/env/timeout
-có thể thực thi; output của LLM hoặc Developer Work Packet không được phép ghi
-đè các giá trị này.
+Profile khai báo mã bước ổn định. Bộ chạy tra tại đây để lấy lệnh, đối số, thư mục,
+môi trường và thời hạn. Chỉ Harness cấp các giá trị này. Nếu thứ tự bước trong
+chính sách đã ghim khác danh mục đã duyệt, bộ tra cứu báo lỗi.
+
+    `resolve_verification_stage_specs` → `VerificationStageSpec` theo thứ tự của chính sách
+    `resolve_verification_preparation_specs` → `VerificationPreparationSpec` cho bước chuẩn bị
 """
 
 from __future__ import annotations

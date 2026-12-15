@@ -1,7 +1,14 @@
-"""Đồng bộ checkpoint của Harness sang Jira và Confluence.
+"""Đồng bộ checkpoint Requirement, Design và Plan sang Jira và Confluence.
 
-Runner chọn adapter theo chế độ mock hoặc real. Adapter đồng bộ Requirement,
-Design và Implementation Plan rồi ghi lại kết quả cho run."""
+    `runner.py` chọn chế độ `mock`, `real` hoặc `both` cho lệnh `sync-run`.
+    `mock.py` ghi bình luận, trang và báo cáo mô phỏng vào thư mục run.
+    `atlassian.py` điều phối việc gửi checkpoint thật và lưu báo cáo.
+    `atlassian_rendering.py` soạn nội dung bình luận Jira và trang Confluence.
+    `atlassian_transport.py` tìm lại đích đồng bộ và gửi yêu cầu HTTP.
+    `design_review.py` tóm tắt thiết kế để người duyệt đọc trên trang.
+    `github.py` đọc thông tin pull request khi dọn workspace.
+
+Các bộ đồng bộ checkpoint đọc bộ artifact chỉ còn cho run H-API cũ."""
 
 from .atlassian import (
     real_sync_design_checkpoint,

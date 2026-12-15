@@ -1,4 +1,11 @@
-"""Application service dùng chung cho HTTP API và CLI operator."""
+"""Thực thi lệnh của CLI và HTTP bằng cùng một workflow và cùng quy tắc lấy khóa.
+
+Khi mở run, dịch vụ khóa theo nguồn để hai yêu cầu cùng use case dùng lại run đang mở.
+Lệnh thay đổi run dùng khóa của run khi cần. Với run đã ghim profile, cấu hình đích
+lấy theo bản ghim trong trạng thái.
+
+    `ApplicationService.execute` → `settings_for` → `_execute_with_locks`
+    `_execute_with_locks` → `_execute_unlocked` → workflow của lệnh"""
 
 from __future__ import annotations
 
