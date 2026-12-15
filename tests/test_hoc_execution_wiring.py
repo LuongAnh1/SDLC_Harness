@@ -18,8 +18,9 @@ from sdlc_harness.application.service import ApplicationService
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import current_event_context
-from sdlc_harness.interfaces.cli import build_parser
-from sdlc_harness.profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot
+from sdlc_harness.cli import build_parser
+from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS
+from sdlc_harness.profiles import build_profile_snapshot
 from sdlc_harness.workflows.execution import workflow as wiring
 from sdlc_harness.workflows.acceptance.lane import lane_root
 from sdlc_harness.workflows.execution import flow

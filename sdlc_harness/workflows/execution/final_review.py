@@ -15,8 +15,15 @@ from __future__ import annotations
 from dataclasses import asdict
 from pathlib import Path
 
-from ...agents.execution import merge_queue as git
-from ...agents.execution import packets
+from .engine import merge_queue as git
+from ...agents.execution.findings import finding_case_name, finding_paths, finding_selectors
+from ...agents.execution.review import (
+    finding_recheck_packet,
+    parse_base_review,
+    parse_dispute_review,
+    parse_finding_recheck,
+    reviewer_final_packet,
+)
 from .agent_tools import finding_edits as hoc_finding_edits, turn_selfcheck as hoc_turn_selfcheck
 from .engine.shared import _Stopped
 
@@ -41,8 +48,8 @@ class _FinalReviewStage:
             pipeline_ref = stage(None, name="pipeline.json", text=(self.ctx.store.repo_root / log).read_text(encoding="utf-8"))
             _, findings = self._formatted(
                 actor, "reviewer-final", self.h, "reviewer-final",
-                packets.reviewer_final_packet(plan_ref, diff_ref, pipeline_ref, test_first_ref=self._stage_test_first()),
-                lambda text: packets.parse_base_review(text, self.unit_owners.keys(), self.ctx.known_ids), read_only=True,
+                reviewer_final_packet(plan_ref, diff_ref, pipeline_ref, test_first_ref=self._stage_test_first()),
+                lambda text: parse_base_review(text, self.unit_owners.keys(), self.ctx.known_ids), read_only=True,
             )
             self._append(actor, "FinalReview", findings=findings)
         if findings and not self.record.get("findings_resolved"):
@@ -74,13 +81,13 @@ class _FinalReviewStage:
             for item in pending:
                 red = reds.get(item["finding_id"])
                 if (red is None or red["test"] != item["test"] or red["log_ref"] != item["red_ref"]
-                        or packets.finding_selectors(red) != packets.finding_selectors(item)):
+                        or finding_selectors(red) != finding_selectors(item)):
                     raise _Stopped(f"Finding test evidence is missing for {item['finding_id']}")
                 proofs.append(red)
             self._audit_finding_locks(head, proofs)
         if any(row["head"] != head for row in results.values()):
             raise _Stopped("The finding test step resumed on a different H head")
-        groups = [packets.finding_selectors(row) for row in pending]
+        groups = [finding_selectors(row) for row in pending]
         tests = [case for group in groups for case in group]
         for test in tests:
             file = self.h / test["path"]
@@ -337,20 +344,20 @@ class _FinalReviewStage:
                     key = item["finding_id"]
                     obs = latest.get(key, {})
                     context[key] = {"disputed": bool(rejections.get(key)), "units": item["units"],
-                                    "tests": [packets.finding_case_name(c) for c in packets.finding_selectors(item)],
+                                    "tests": [finding_case_name(c) for c in finding_selectors(item)],
                                     "status": obs.get("status", "untested"), "log_ref": obs.get("log_ref"),
                                     "has_fix": bool(fixes[key])}
                     if obs.get("log_ref") and (source := self.ctx.store.repo_root / obs["log_ref"]).is_file():
                         context[key]["log_ref"] = self.ctx.worktrees.stage_local_file(
                             None, name=f"finding-result-{key}.json", text=source.read_text(encoding="utf-8"))
-            task = packets.finding_recheck_packet(pending, diffs, rejections=rejections, coverage=coverage_evidence,
+            task = finding_recheck_packet(pending, diffs, rejections=rejections, coverage=coverage_evidence,
                                                   dispute_context=context)
             if context:
                 task += hoc_turn_selfcheck.stage(self.ctx.worktrees, None, dispute_context=context)
             _, verdicts = self._formatted(
                 actor, "reviewer-final", self.h, "finding_recheck",
-                task, lambda text: (packets.parse_dispute_review(text, context) if context else
-                                    packets.parse_finding_recheck(text, diffs)), read_only=True,
+                task, lambda text: (parse_dispute_review(text, context) if context else
+                                    parse_finding_recheck(text, diffs)), read_only=True,
             )
             if git._clean_head(self.h) != head:
                 raise _Stopped("The read-only finding recheck changed H")
@@ -366,13 +373,13 @@ class _FinalReviewStage:
 
     @staticmethod
     def _coverage_paths(check):
-        paths = packets.finding_paths(check)
+        paths = finding_paths(check)
         return {"coverage_path": paths[0], **({"coverage_paths": paths} if len(paths) > 1 else {})}
 
     @staticmethod
     def _coverage_changes(check, before):
         return [{"agent_id": "integration", "before": before, "sha": check["head"], "path": path}
-                for path in packets.finding_paths(check)]
+                for path in finding_paths(check)]
 
     def _record_dispositions(self, batch, findings, routed, coverage=None, final=False):
         owners = self.actors

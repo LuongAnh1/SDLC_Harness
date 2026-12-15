@@ -1,7 +1,10 @@
-"""Contract profile ngôn ngữ và dự án bất biến cho target implementation.
+"""Định nghĩa các profile bất biến mô tả ngôn ngữ, thành phần và dự án đích.
 
-Profile là policy khai báo. Profile có thể nêu ID strategy hoặc verification
-stage tương lai, nhưng không chứa shell command hay thực hiện lựa chọn runtime.
+Profile khai báo ID chiến lược và bước kiểm chứng. Lớp chạy kiểm chứng tra lệnh theo ID
+khi cần thực thi. Các kiểu ở đây kiểm quy tắc định danh, đường dẫn và phạm vi sửa.
+
+    `ComponentProfile` → `ProjectProfile` gom các thành phần của dự án
+    `LanguageProfile` và `ProjectProfile` → `ProfileRegistry` → tra theo mã profile
 """
 
 from __future__ import annotations

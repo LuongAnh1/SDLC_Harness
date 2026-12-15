@@ -1,8 +1,9 @@
-"""Ghi event bền vững và truyền context quan sát cho một workflow run.
+"""Ghi lịch sử sự kiện theo run để CLI, API và workflow theo dõi tiến trình.
 
-EventStore lưu timeline máy đọc được; context helper cho phép tầng đang chạy
-phát event mà không truyền store qua mọi lời gọi. Event chỉ phục vụ quan sát và
-không thay thế state nghiệp vụ trong ``storage``.
+    `context.py` cho phép nơi đang xử lý phát sự kiện mà không phải truyền kho qua từng hàm.
+    `store.py` lưu lịch sử có thứ tự để máy đọc lại.
+
+Trạng thái nghiệp vụ của run nằm trong `storage`.
 """
 
 from .context import (

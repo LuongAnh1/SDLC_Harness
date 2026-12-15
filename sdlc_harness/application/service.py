@@ -1,23 +1,31 @@
-"""Application service dùng chung cho HTTP API và CLI operator."""
+"""Thực thi lệnh của CLI và HTTP bằng cùng một workflow và cùng quy tắc lấy khóa.
+
+Khi mở run, dịch vụ khóa theo nguồn để hai yêu cầu cùng use case dùng lại run đang mở.
+Lệnh thay đổi run dùng khóa của run khi cần. Với run đã ghim profile, cấu hình đích
+lấy theo bản ghim trong trạng thái.
+
+    `ApplicationService.execute` → `settings_for` → `_execute_with_locks`
+    `_execute_with_locks` → `_execute_unlocked` → workflow của lệnh"""
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 
 from .commands import ApplicationCommand
 from ..core.config import Settings, load_settings, repo_root as default_repo_root
-from ..llm.phase_worker import require_phase_worker_pin
+from ..workers.phase import require_phase_worker_pin
 from ..core.errors import HarnessError
 from ..events import current_event_context, event_scope
-from ..profiles import (
+from ..workflows.retirement import (
     public_allowed_actions,
     public_run_summary,
-    read_profile_snapshot,
     require_project_profile_for_start,
     require_run_command_allowed,
 )
-from ..profiles.retirement import require_active_run_contracts
+from ..profiles import read_profile_snapshot
+from ..workflows.retirement import require_active_run_contracts
 from ..sources.fixtures import source_ref_for
 from ..sources.jira import jira_source_ref_for
 from ..storage.runtime import RuntimeStore, utc_now_iso
@@ -37,8 +45,9 @@ from ..workflows.workspace_cleanup import WorkspaceCleanupWorkflow
 class ApplicationService:
     """Dựng settings và dispatch command tới workflow sở hữu nghiệp vụ."""
 
-    def __init__(self, *, root: Path | None = None):
+    def __init__(self, *, root: Path | None = None, commands: Mapping[str, Callable] | None = None):
         self.root = (root or default_repo_root()).resolve()
+        self.commands = dict(commands or {})
 
     def settings_for(self, command: ApplicationCommand) -> Settings:
         """Dựng Settings theo precedence hiện hành với override của transport."""
@@ -91,8 +100,7 @@ class ApplicationService:
                     response = HocRequirementWorkflow(settings).get_status(run_id=active_run_id)
                     return self._project_run_response(state=active_state, response=response)
                 return self._execute_unlocked(command, settings=settings)
-        if name in {
-            "sync-run",
+        if name in self.commands or name in {
             "continue-run",
             "restart-plan",
             "restart-execution",
@@ -256,12 +264,11 @@ class ApplicationService:
                             reason=self._optional_text(command, "reason"),
                             restart_step=command.arguments.get("restart_step"),
                             restart_baseline=command.arguments.get("restart_baseline", False))
-        if name == "sync-run":
+        if name in self.commands:
             run_id = self._required_text(command, "run_id")
-            intake = HocRequirementWorkflow(settings)
             if state is None:
-                state = intake.store.read_state(run_id)
-            return intake.sync_run(run_id=run_id)
+                state = RuntimeStore(repo_root=settings.repo_root, runtime_root=settings.runtime_root).read_state(run_id)
+            return self.commands[name](settings, run_id=run_id, state=state)
         if name == "continue-run":
             run_id = self._required_text(command, "run_id")
             store = RuntimeStore(repo_root=settings.repo_root, runtime_root=settings.runtime_root)

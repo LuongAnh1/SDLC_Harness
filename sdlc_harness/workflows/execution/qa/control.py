@@ -21,7 +21,7 @@ import shutil
 import threading
 
 from ....verification.registry import resolve_verification_stage_specs
-from ....verification.runner import _run_bounded
+from ....core.process import run_bounded
 
 
 def seed_argv(verification_policy, *, run_id: str) -> list[str] | None:
@@ -36,7 +36,7 @@ def seed_argv(verification_policy, *, run_id: str) -> list[str] | None:
 
 
 @contextmanager
-def control_server(root: Path, admin_url: str, *, env: dict[str, str], argv: list[str] | None, runner=_run_bounded,
+def control_server(root: Path, admin_url: str, *, env: dict[str, str], argv: list[str] | None, runner=run_bounded,
                    browser_gate=None, holder: str = ""):
     """Yield the env keys of a running control endpoint (`SDLC_QA_CONTROL_URL`, `SDLC_QA_CONTROL_TOKEN`, and
     `SDLC_QA_BROWSER_QUEUE` when `browser_gate`, a `hoc_resources.BrowserQueue`, serves this copy's Playwright runs

@@ -14,14 +14,14 @@ from __future__ import annotations
 import json
 
 from ...core.config import Settings
-from ...llm.phase_worker import require_phase_worker_pin
+from ...workers.phase import require_phase_worker_pin
 from ...core.errors import HarnessError
 from ...storage.runtime import RuntimeStore, utc_now_iso
 from ...core.run_state import (
     IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY,
 )
 from ...core.coerce import dict_value as _dict_value
-from ...llm.step_review import LlmStepReviewRequired
+from ...workers.step_review import LlmStepReviewRequired
 from ...workspaces import RunWorkspaceManager
 from ..acceptance.lane import pin_design_input, start_design_lane
 from .flow import PLAN_FLOW_VERSION, run_plan_graph

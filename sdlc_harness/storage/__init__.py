@@ -1,9 +1,11 @@
-"""Lưu state, artifact path và lock cục bộ của workflow run.
+"""Lưu state, artifact và khóa cục bộ của từng run.
 
-RuntimeStore sở hữu layout ``.runtime``, active-run index và thao tác ghi an
-toàn; lock serialize mutation theo source hoặc run. Package không định nghĩa
-nghiệp vụ chuyển phase và không dùng event log làm nguồn state chính.
-"""
+`runtime.py` quản lý bố cục `.runtime`, chỉ mục run đang hoạt động và thao tác ghi an toàn.
+`locks.py` cấp khóa để các thao tác sửa cùng source, run hoặc workspace chạy lần lượt.
+`artifact_index.py` ghi nguồn gốc artifact và các đầu vào đã dùng khi có thông tin.
+`runtime_readme.py` cung cấp tài liệu có phiên bản cho bố cục runtime.
+
+State đã lưu là nguồn trạng thái chính. Workflow quyết định khi nào chuyển phase."""
 
 from .locks import RuntimeActionLock
 from .runtime import RuntimeStore, TERMINAL_STATUSES, utc_now_iso

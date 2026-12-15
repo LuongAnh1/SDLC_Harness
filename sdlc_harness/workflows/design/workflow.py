@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 
 from ...core.config import Settings
-from ...llm.phase_worker import require_phase_worker_pin
+from ...workers.phase import require_phase_worker_pin
 from ...core.errors import HarnessError
 from ...storage.runtime import RuntimeStore, utc_now_iso
 from ...core.run_state import (
@@ -27,7 +27,7 @@ from ...core.run_state import (
     VERTICAL_TRACE_MODE_STATE_KEY,
 )
 from ...core.coerce import dict_value as _dict_value
-from ...llm.step_review import LlmStepReviewRequired
+from ...workers.step_review import LlmStepReviewRequired
 from ..acceptance.lane import lane_state, lane_visibility, pending_checkpoint_view, pin_lane, spawn_lane
 from .flow import DESIGN_FLOW_VERSION, TRACE_ARTIFACT as HOC_DESIGN_TRACE, run_markdown_design
 

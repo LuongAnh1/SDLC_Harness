@@ -1,4 +1,10 @@
-"""Schema và quy tắc xác thực cấu hình runtime do dashboard quản lý."""
+"""Khai báo các trường cấu hình của Harness và kiểm giá trị theo kiểu của từng trường.
+
+Cấu hình runtime và trang quản trị dùng chung tên trường, giá trị mặc định,
+các lựa chọn hợp lệ và giới hạn số.
+
+    `config_field_index` → tra quy tắc theo tên trường
+    `typed_config_value` → `normalize_config_value` → giá trị theo kiểu của trường"""
 
 from __future__ import annotations
 
@@ -63,7 +69,7 @@ CONFIG_SECTIONS: tuple[dict[str, object], ...] = (
     {
         "id": "llm",
         "label": "LLM",
-        "description": "Worker Codex và timeout của Phase 1.",
+        "description": "Worker và model Codex của Phase 1–3, số agent của Plan.",
         "fields": (
             _field("SDLC_PHASE_WORKER", "H-OC Phase 1–3 worker", "enum", "codex",
                    "Worker Requirement, Design và Plan của H-OC, ghim khi tạo run.", options=("codex",)),
@@ -80,7 +86,6 @@ CONFIG_SECTIONS: tuple[dict[str, object], ...] = (
                 minimum=1,
                 maximum=8,
             ),
-            _field("SDLC_LLM_TIMEOUT_SECONDS", "Timeout", "integer", 90, "Timeout mỗi request LLM, tính bằng giây.", minimum=1),
         ),
     },
     {
@@ -179,6 +184,8 @@ CONFIG_SECTIONS: tuple[dict[str, object], ...] = (
         "label": "Sync",
         "description": "Jira, Confluence và chế độ ghi ra công cụ cộng tác.",
         "fields": (
+            _field("SDLC_SYNC_ENABLED", "Enable checkpoint sync", "boolean", True,
+                   "Bật đồng bộ checkpoint. Khi tắt, sync_run trả sync_disabled."),
             _field("SDLC_SYNC_MODE", "Default sync mode", "enum", "mock", "Mặc định an toàn cho CLI; API action vẫn mặc định mock.", options=("mock", "real", "both")),
             _field("ATLASSIAN_BASE_URL", "Atlassian base URL", "string", "", "URL gốc Atlassian Cloud."),
             _field("ATLASSIAN_EMAIL", "Atlassian email", "string", "", "Email của tài khoản API."),

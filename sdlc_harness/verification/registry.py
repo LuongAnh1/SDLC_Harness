@@ -1,9 +1,11 @@
-"""Registry thực thi đã review cho các stage kiểm chứng theo project profile.
+"""Ánh xạ các mã bước kiểm chứng đã ghim sang lệnh thực thi đã được duyệt.
 
-Project profile chỉ công bố stage ID bất biến. Module này thuộc tầng
-Verification Runner và là nơi duy nhất ánh xạ stage ID sang argv/cwd/env/timeout
-có thể thực thi; output của LLM hoặc Developer Work Packet không được phép ghi
-đè các giá trị này.
+Profile khai báo mã bước ổn định. Bộ chạy tra tại đây để lấy lệnh, đối số, thư mục,
+môi trường và thời hạn. Chỉ Harness cấp các giá trị này. Nếu thứ tự bước trong
+chính sách đã ghim khác danh mục đã duyệt, bộ tra cứu báo lỗi.
+
+    `resolve_verification_stage_specs` → `VerificationStageSpec` theo thứ tự của chính sách
+    `resolve_verification_preparation_specs` → `VerificationPreparationSpec` cho bước chuẩn bị
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from ..core.errors import HarnessError
-from ..profiles import (
+from .policy import (
     BROWSER_STAGE_POLICY_VERSION,
     DEVELOPER_INTENT_STAGE_OWNER,
     RUNTIME_CLOSURE_STAGE_POLICY_VERSION,
@@ -27,7 +29,6 @@ RUNTIME_PROBE_SPEC_PATH = "tests/e2e/runtime-closure.probe.spec.ts"
 # The only spec the browser_capture stage runs; Harness renders it from typed journey views.
 BROWSER_CAPTURE_SPEC_PATH = "tests/e2e/sdlc-browser-capture.spec.ts"
 # Where repository_e2e finds the repository's own Playwright specs (profile playwright.config `testDir`).
-REPOSITORY_E2E_ROOT = "tests/e2e"
 _SUPPORTED_POLICY_VERSIONS = {
     VERIFICATION_STAGE_POLICY_VERSION,
     RUNTIME_CLOSURE_STAGE_POLICY_VERSION,

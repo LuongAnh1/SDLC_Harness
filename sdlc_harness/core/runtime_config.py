@@ -1,4 +1,10 @@
-"""Lưu cấu hình runtime do dashboard quản lý theo cách atomic."""
+"""Đọc và ghi các giá trị cấu hình riêng của runtime cho trang quản trị.
+
+Khi đọc, kho bỏ qua các khóa đã khai tử trong `_RETIRED_KEYS` và báo lỗi với khóa lạ
+hoặc trường chỉ đọc. Lần cập nhật hoặc đặt lại kế tiếp loại các khóa đã khai tử khỏi file.
+
+    `RuntimeConfigStore.read` → `_read` → `normalize_config_value`
+    `update` hoặc `reset` → `_read` → `_write` thay file bằng bản tạm"""
 
 from __future__ import annotations
 
@@ -43,6 +49,7 @@ _RETIRED_KEYS = frozenset({
     "SDLC_LLM_MODEL",
     "SDLC_LLM_STRUCTURED_MAX_TOKENS",
     "SDLC_LLM_THINKING_MODE",
+    "SDLC_LLM_TIMEOUT_SECONDS",
     "SDLC_PHASE1_CLARIFICATION_MAX_TOKENS",
     "SDLC_PHASE1_CLARIFICATION_MODEL",
     "SDLC_PHASE1_CLARIFICATION_REPAIR_MAX_TOKENS",

@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from sdlc_harness.events import EventStore, bind_current_run, emit_current, event_scope
-from sdlc_harness.operations import OperationManager, OperationStore
+from sdlc_server.operations import OperationManager, OperationStore
 from sdlc_harness.storage import RUNTIME_README, RuntimeStore
 from sdlc_harness.core.errors import HarnessError
 
@@ -378,7 +378,7 @@ class OperationEventTests(unittest.TestCase):
             self.assertNotIn("private interruption detail", json.dumps(interrupted_events))
 
     def test_mock_sync_emits_only_bounded_target_metadata(self) -> None:
-        from sdlc_harness.sync.runner import sync_requirement_checkpoint
+        from sdlc_sync.runner import sync_requirement_checkpoint
 
         with TemporaryDirectory() as temp:
             runtime_root = Path(temp) / ".runtime"
@@ -389,7 +389,7 @@ class OperationEventTests(unittest.TestCase):
             settings = SimpleNamespace(sync_mode="mock")
             with event_scope(runtime_root=runtime_root, command="sync-run", run_id=run_id):
                 with patch(
-                    "sdlc_harness.sync.runner._sync_requirement_checkpoint",
+                    "sdlc_sync.runner._sync_requirement_checkpoint",
                     return_value={
                         "status": "success",
                         "jira": {"status": "success", "url": "https://private.example"},

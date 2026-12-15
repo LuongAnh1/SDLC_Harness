@@ -21,9 +21,25 @@ import shutil
 import subprocess
 import sys
 
-from ....agents.execution import qa_packets as packets
-from ....agents.execution import ux_packets
-from ....verification.runner import _run_bounded
+from ....agents.execution.qa import (
+    JOURNEY,
+    QA_CONFIG,
+    QA_LOCAL,
+    parse_acceptance_review,
+    parse_qa_answer,
+    parse_qa_review,
+    qa_output,
+    review_check_name,
+    spec_for,
+)
+from ....agents.execution.ux import (
+    UX_CHECK,
+    check_ux_files,
+    parse_ux_fixes,
+    parse_ux_recheck,
+    parse_ux_review,
+)
+from ....core.process import run_bounded
 from . import evidence as hoc_qa
 from ..ux import dossier as hoc_ux
 from ..engine.e2e import _npx
@@ -69,17 +85,17 @@ def check(root: Path, role: str, *, answer: Path | None = None, run: bool = True
     notes = [] if notes is None else notes
     if not _ROLE.fullmatch(role):
         return [f"unknown role {role!r}: pass your own role, e.g. qa-g1"]
-    facts = json.loads((root / packets.QA_LOCAL / f"sc-packets-{role}.json").read_text(encoding="utf-8"))
+    facts = json.loads((root / QA_LOCAL / f"sc-packets-{role}.json").read_text(encoding="utf-8"))
     scenarios = facts["scenarios"]
     group = list(scenarios)
-    specs = [packets.spec_for(sc) for sc in group]
+    specs = [spec_for(sc) for sc in group]
     issues = [f"QA1 {path}: only tests/qa/sc-<n>.qa.ts journeys may change"
-              for path in _changed(root) if not packets.JOURNEY.fullmatch(path)]
+              for path in _changed(root) if not JOURNEY.fullmatch(path)]
 
     choices = {sc: {"spec": spec, "status": "pass", "evidence": "", "exempt": []} for sc, spec in zip(group, specs)}
     if answer is not None:
         try:
-            parsed = packets.parse_qa_answer(Path(answer).read_text(encoding="utf-8"), group,
+            parsed = parse_qa_answer(Path(answer).read_text(encoding="utf-8"), group,
                                              facts.get("unit_ids") or ())
             choices = parsed["results"]
         except (OSError, ValueError) as exc:
@@ -93,14 +109,14 @@ def check(root: Path, role: str, *, answer: Path | None = None, run: bool = True
     if issues or not run or not present:
         return issues
 
-    output = root / packets.qa_output(role)
-    local = root / packets.QA_LOCAL / f"self-check-{role}"
+    output = root / qa_output(role)
+    local = root / QA_LOCAL / f"self-check-{role}"
     shutil.rmtree(local, ignore_errors=True)
     local.mkdir(parents=True)
     report = local / "report.json"
-    argv = [_npx(_failure), "playwright", "test", *present, "--config", packets.QA_CONFIG, "--reporter=json",
+    argv = [_npx(_failure), "playwright", "test", *present, "--config", QA_CONFIG, "--reporter=json",
             "--retries=0", f"--output={output.relative_to(root).as_posix()}"]
-    result = _run_bounded(argv, cwd=str(root), timeout=900,
+    result = run_bounded(argv, cwd=str(root), timeout=900,
                           env={**os.environ, "PLAYWRIGHT_JSON_OUTPUT_FILE": str(report)})
     try:
         raw = json.loads(report.read_text(encoding="utf-8"))
@@ -109,7 +125,7 @@ def check(root: Path, role: str, *, answer: Path | None = None, run: bool = True
                 + (result.stderr or result.stdout or "")[-600:]]
     evidence = hoc_qa.build_evidence(
         raw, exit_code=result.returncode, head="self-check", packets={sc: scenarios[sc] for sc in group},
-        choices={sc: choices.get(sc, {"spec": packets.spec_for(sc), "status": "pass", "exempt": []}) for sc in group},
+        choices={sc: choices.get(sc, {"spec": spec_for(sc), "status": "pass", "exempt": []}) for sc in group},
         root=root, output=output, directory=local / "attachments",
         relative=lambda path: Path(path).resolve().relative_to(root.resolve()).as_posix(),
     )
@@ -128,9 +144,9 @@ def check_review(root: Path, role: str, text: str) -> list[str]:
     """A QA reviewer's table read with the gate's own `parse_qa_review` and the data the Harness staged for this role
     (owner 2026-11-30: r4 epoch 4 reviewers g1 and g2 wrote an unknown verdict twice and stopped the run)."""
 
-    data = json.loads((root / packets.QA_LOCAL / packets.review_check_name(role)).read_text(encoding="utf-8"))
+    data = json.loads((root / QA_LOCAL / review_check_name(role)).read_text(encoding="utf-8"))
     try:
-        packets.parse_qa_review(text, {tuple(pair) for pair in data["pairs"]}, data["steps"],
+        parse_qa_review(text, {tuple(pair) for pair in data["pairs"]}, data["steps"],
                                 {tuple(pair) for pair in data["exemptions"]})
     except ValueError as exc:
         return [f"review: {exc}"]
@@ -140,7 +156,7 @@ def check_review(root: Path, role: str, text: str) -> list[str]:
 def acceptance_review_main(root: Path) -> int:
     try:
         steps = json.loads((root / "review-checks.json").read_bytes())
-        packets.parse_acceptance_review(sys.stdin.read(), steps)
+        parse_acceptance_review(sys.stdin.read(), steps)
     except (OSError, ValueError) as exc:
         print(exc)
         return 1
@@ -149,19 +165,19 @@ def acceptance_review_main(root: Path) -> int:
 
 
 def _check_ux(root: Path, mode: str, text: str) -> list[str]:
-    data = json.loads((root / ux_packets.UX_CHECK).read_text(encoding="utf-8"))
+    data = json.loads((root / UX_CHECK).read_text(encoding="utf-8"))
     try:
         if mode == "ux_fixes":
-            rows = ux_packets.parse_ux_fixes(text, ax_ids=data["ax_ids"], ux_ids=data["ux_ids"])
+            rows = parse_ux_fixes(text, ax_ids=data["ax_ids"], ux_ids=data["ux_ids"])
             changed = hoc_ux.working_changes(root, data["round_base"]) if "round_base" in data else _changed(root)
-            issues = ux_packets.check_ux_files(changed, rows, web_package=data["web_package"],
+            issues = check_ux_files(changed, rows, web_package=data["web_package"],
                                               acceptance=data.get("acceptance", False))
             return [f"{issue['code']} {issue['file']}: {issue['detail']}" for issue in issues]
         review = {"pages": data["pages"], "steps_by_page": data["steps"], "acceptance": data.get("acceptance", False)}
         if mode == "ux_review":
-            ux_packets.parse_ux_review(text, **review)
+            parse_ux_review(text, **review)
         else:
-            ux_packets.parse_ux_recheck(text, findings=[{"id": ident} for ident in data["ux_ids"]],
+            parse_ux_recheck(text, findings=[{"id": ident} for ident in data["ux_ids"]],
                                       rows=data["rows"], test_files=data["test_files"],
                                       next_ux_number=data.get("next_ux_number"), **review)
     except ValueError as exc:

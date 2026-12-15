@@ -14,12 +14,10 @@ from unittest.mock import patch
 import urllib.parse
 
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.profiles import (
-    VerificationStagePolicy,
-    build_verification_stage_policy,
-    get_project_profile,
-)
-from sdlc_harness.profiles import (
+from sdlc_harness.core.process import run_bounded
+from sdlc_harness.verification.policy import VerificationStagePolicy, build_verification_stage_policy
+from sdlc_harness.profiles import get_project_profile
+from sdlc_harness.verification.policy import (
     BROWSER_STAGE_POLICY_VERSION,
     RUNTIME_CLOSURE_STAGE_POLICY_VERSION,
     build_verification_stage_policy_version,
@@ -29,17 +27,14 @@ from sdlc_harness.verification import (
     resolve_verification_preparation_specs,
     resolve_verification_stage_specs,
 )
-from sdlc_harness.verification.runner import (
-    _run_bounded,
-)
 
 
 class RunBoundedTest(unittest.TestCase):
     """Real processes: a stage timeout must end the grandchild that holds the output pipes."""
 
     def test_returns_output_and_exit_code_without_a_shell(self) -> None:
-        with patch("sdlc_harness.verification.runner.subprocess.Popen", wraps=subprocess.Popen) as popen:
-            completed = _run_bounded(
+        with patch("sdlc_harness.core.process.subprocess.Popen", wraps=subprocess.Popen) as popen:
+            completed = run_bounded(
                 [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"],
                 cwd=os.getcwd(),
                 env=dict(os.environ),
@@ -59,7 +54,7 @@ class RunBoundedTest(unittest.TestCase):
         )
         started = time.monotonic()
         with self.assertRaises(subprocess.TimeoutExpired) as caught:
-            _run_bounded([sys.executable, "-c", script], cwd=os.getcwd(), env=dict(os.environ), timeout=2)
+            run_bounded([sys.executable, "-c", script], cwd=os.getcwd(), env=dict(os.environ), timeout=2)
         self.assertLess(time.monotonic() - started, 20)
         self.assertIn("started", caught.exception.output or "")
 
@@ -144,7 +139,7 @@ class ProfiledVerificationTest(unittest.TestCase):
         runner = VerificationRunner()
         with (
             patch("sdlc_harness.verification.runner.shutil.which", return_value="npm"),
-            patch("sdlc_harness.verification.runner._run_bounded", return_value=completed) as run,
+            patch("sdlc_harness.verification.runner.run_bounded", return_value=completed) as run,
         ):
             first = runner.run_harness_stages(
                 target_path=self.target,
@@ -179,7 +174,7 @@ class ProfiledVerificationTest(unittest.TestCase):
 
         with (
             patch("sdlc_harness.verification.runner.shutil.which", return_value="npm"),
-            patch("sdlc_harness.verification.runner._run_bounded", return_value=completed) as run,
+            patch("sdlc_harness.verification.runner.run_bounded", return_value=completed) as run,
         ):
             first = VerificationRunner().run_harness_stages(
                 target_path=self.target,
@@ -237,7 +232,7 @@ class ProfiledVerificationTest(unittest.TestCase):
         with (
             patch("sdlc_harness.verification.runner.shutil.which", return_value="npm"),
             patch(
-                "sdlc_harness.verification.runner._run_bounded",
+                "sdlc_harness.verification.runner.run_bounded",
                 side_effect=[installed, failed],
             ) as run,
         ):
@@ -268,7 +263,7 @@ class ProfiledVerificationTest(unittest.TestCase):
         )
         with (
             patch("sdlc_harness.verification.runner.shutil.which", return_value="npm"),
-            patch("sdlc_harness.verification.runner._run_bounded", return_value=failed) as run,
+            patch("sdlc_harness.verification.runner.run_bounded", return_value=failed) as run,
         ):
             result = VerificationRunner().run_harness_stages(
                 target_path=self.target,
@@ -293,7 +288,7 @@ class ProfiledVerificationTest(unittest.TestCase):
         )
         with (
             patch("sdlc_harness.verification.runner.shutil.which", return_value="npm"),
-            patch("sdlc_harness.verification.runner._run_bounded", return_value=failed),
+            patch("sdlc_harness.verification.runner.run_bounded", return_value=failed),
         ):
             result = VerificationRunner().run_harness_stages(
                 target_path=self.target,
@@ -314,7 +309,7 @@ class ProfiledVerificationTest(unittest.TestCase):
         )
         with (
             patch("sdlc_harness.verification.runner.shutil.which", return_value="npm"),
-            patch("sdlc_harness.verification.runner._run_bounded", return_value=failed),
+            patch("sdlc_harness.verification.runner.run_bounded", return_value=failed),
         ):
             result = VerificationRunner().run_harness_stages(
                 target_path=self.target,
@@ -342,7 +337,7 @@ class ProfiledVerificationTest(unittest.TestCase):
                 "sdlc_harness.verification.runner.shutil.which",
                 return_value="C:/npm.cmd",
             ) as which,
-            patch("sdlc_harness.verification.runner._run_bounded", return_value=completed) as run,
+            patch("sdlc_harness.verification.runner.run_bounded", return_value=completed) as run,
         ):
             result = VerificationRunner().run_harness_stages(
                 target_path=self.target,
@@ -367,7 +362,7 @@ class ProfiledVerificationTest(unittest.TestCase):
             [spec.timeout_seconds for spec in specs for _ in range(1 + len(spec.additional_argv))],
         )
         for call in run.call_args_list:
-            # shell=False is fixed inside _run_bounded (see RunBoundedTest).
+            # shell=False is fixed inside run_bounded (see RunBoundedTest).
             self.assertEqual(call.kwargs["cwd"], str(self.target.resolve()))
             self.assertEqual(call.kwargs["env"]["CI"], "1")
             self.assertNotIn("NODE_OPTIONS", call.kwargs["env"])
@@ -377,7 +372,7 @@ class ProfiledVerificationTest(unittest.TestCase):
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout="passed", stderr="")
         with (
             patch("sdlc_harness.verification.runner.shutil.which", return_value="npm"),
-            patch("sdlc_harness.verification.runner._run_bounded", return_value=completed) as run,
+            patch("sdlc_harness.verification.runner.run_bounded", return_value=completed) as run,
         ):
             result = VerificationRunner().run_harness_stages(
                 target_path=self.target,
@@ -396,7 +391,7 @@ class ProfiledVerificationTest(unittest.TestCase):
         failed = subprocess.CompletedProcess(args=[], returncode=2, stdout="", stderr="type error")
         with (
             patch("sdlc_harness.verification.runner.shutil.which", return_value="npm"),
-            patch("sdlc_harness.verification.runner._run_bounded", return_value=failed) as run,
+            patch("sdlc_harness.verification.runner.run_bounded", return_value=failed) as run,
         ):
             result = VerificationRunner().run_harness_stages(
                 target_path=self.target,
@@ -414,7 +409,7 @@ class ProfiledVerificationTest(unittest.TestCase):
         timeout = subprocess.TimeoutExpired(cmd=["npm"], timeout=120, output="partial", stderr="slow")
         with (
             patch("sdlc_harness.verification.runner.shutil.which", return_value="npm"),
-            patch("sdlc_harness.verification.runner._run_bounded", side_effect=timeout) as run,
+            patch("sdlc_harness.verification.runner.run_bounded", side_effect=timeout) as run,
         ):
             result = VerificationRunner().run_harness_stages(
                 target_path=self.target,
@@ -432,7 +427,7 @@ class ProfiledVerificationTest(unittest.TestCase):
         with (
             patch("sdlc_harness.verification.runner.shutil.which", return_value="npm"),
             patch(
-                "sdlc_harness.verification.runner._run_bounded",
+                "sdlc_harness.verification.runner.run_bounded",
                 side_effect=OSError("executable disappeared"),
             ) as run,
         ):
@@ -453,7 +448,7 @@ class ProfiledVerificationTest(unittest.TestCase):
             json.dumps({"scripts": {"typecheck": "tsc --noEmit"}}),
             encoding="utf-8",
         )
-        with patch("sdlc_harness.verification.runner._run_bounded") as run:
+        with patch("sdlc_harness.verification.runner.run_bounded") as run:
             missing_script = VerificationRunner().run_harness_stages(
                 target_path=self.target,
                 run_id="run_profiled_verification",
@@ -471,7 +466,7 @@ class ProfiledVerificationTest(unittest.TestCase):
         )
         with (
             patch("sdlc_harness.verification.runner.shutil.which", return_value=None),
-            patch("sdlc_harness.verification.runner._run_bounded") as run,
+            patch("sdlc_harness.verification.runner.run_bounded") as run,
         ):
             missing_npm = VerificationRunner().run_harness_stages(
                 target_path=self.target,
@@ -489,7 +484,7 @@ class ProfiledVerificationTest(unittest.TestCase):
 
         with (
             patch("sdlc_harness.verification.runner.shutil.which", return_value="npm"),
-            patch("sdlc_harness.verification.runner._run_bounded", side_effect=fake_run) as run,
+            patch("sdlc_harness.verification.runner.run_bounded", side_effect=fake_run) as run,
         ):
             result = VerificationRunner().run_harness_stages(
                 target_path=self.target, run_id="run_profiled_verification", verification_policy=self.policy,

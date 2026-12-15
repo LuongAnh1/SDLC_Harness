@@ -15,14 +15,15 @@ from types import SimpleNamespace
 import pytest
 
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.profiles import build_verification_stage_policy, get_project_profile
+from sdlc_harness.verification.policy import build_verification_stage_policy
+from sdlc_harness.profiles import get_project_profile
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.workflows.execution.engine import e2e as e2e
 from sdlc_harness.workflows.execution.qa import copies as hoc_qa_copies
 from sdlc_harness.workflows.execution.ux import runtime as ux_runtime
 from sdlc_harness.workflows.execution.qa.control import control_server
 from sdlc_harness.workflows.execution.agent_tools.seed_tool import _case_server
-from sdlc_harness.workflows.execution.agent_tools.seed_spec import child_env, run as run_seed_spec, seed_spec_environment
+from sdlc_harness.verification.seed_spec import child_env, run as run_seed_spec, seed_spec_environment
 
 RUN = "run_20261128_120000_00000003"
 POLICY = build_verification_stage_policy(project=get_project_profile("typescript_fullstack_v1"))
@@ -180,7 +181,7 @@ def test_ux_session_requires_an_app_page_and_cleans_up_on_error(session, monkeyp
         assert argv[:2] == [str(node), "-e"] and "chromium.executablePath()" in argv[2] and cwd == str(root)
         return SimpleNamespace(returncode=0, stdout=f"{browser}\n")
 
-    monkeypatch.setattr(ux_runtime, "_run_bounded", chromium_path)
+    monkeypatch.setattr(ux_runtime, "run_bounded", chromium_path)
     db, bound, checked, stopped, launched = [], [], [], [], []
     monkeypatch.setattr(hoc_qa_copies, "recreate_database",
                         lambda where, admin: db.append((where, admin, list(seen["stages"]))))
@@ -215,7 +216,7 @@ def test_ux_session_requires_an_app_page_and_cleans_up_on_error(session, monkeyp
     ))
     monkeypatch.setattr(hoc_qa_copies, "urlopen", answer)
     monkeypatch.setattr(ux_runtime, "urlopen", list_targets)
-    monkeypatch.setattr(hoc_qa_copies, "_kill_process_tree", stopped.append)
+    monkeypatch.setattr(hoc_qa_copies, "kill_process_tree", stopped.append)
     launch_hold = e2e.subprocess.Popen
     chrome = SimpleNamespace(poll=lambda: None, wait=lambda *, timeout: None)
 
@@ -313,7 +314,7 @@ def test_chrome_prefers_installed_google_chrome(tmp_path, monkeypatch, install):
     chrome = tmp_path / install / "Google/Chrome/Application/chrome.exe"
     chrome.parent.mkdir(parents=True)
     chrome.touch()
-    monkeypatch.setattr(ux_runtime, "_run_bounded", lambda *args, **kwargs: pytest.fail("unexpected Chromium lookup"))
+    monkeypatch.setattr(ux_runtime, "run_bounded", lambda *args, **kwargs: pytest.fail("unexpected Chromium lookup"))
     assert ux_runtime._chrome(tmp_path, tmp_path / "node.exe", RUN) == chrome
 
 
@@ -321,7 +322,7 @@ def test_recreate_database_drops_and_creates_the_run_database_from_the_maintenan
     from sdlc_harness.workflows.execution.qa import copies as hoc_qa_copies
 
     calls = []
-    monkeypatch.setattr(hoc_qa_copies, "_run_bounded",
+    monkeypatch.setattr(hoc_qa_copies, "run_bounded",
                         lambda argv, **kwargs: calls.append((argv, kwargs["env"]["DATABASE_URL"]))
                         or SimpleNamespace(returncode=0, stderr=""))
     hoc_qa_copies.recreate_database(tmp_path, "postgresql://postgres:postgres@127.0.0.1:50233/sdlc_app")
@@ -394,7 +395,7 @@ def test_selected_tests_uses_json_report_and_logs_each_call(session, monkeypatch
         report_paths.append(path)
         return SimpleNamespace(returncode=code, stdout="conflicting prose: 1 failed", stderr="")
 
-    monkeypatch.setattr(e2e, "_run_bounded", run)
+    monkeypatch.setattr(e2e, "run_bounded", run)
     tests = [{"path": "tests/e2e/nested/a[1].spec.ts", "line": 7, "level": "ui"}]
     def seed_session(path):
         assert path == root

@@ -11,13 +11,13 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
-from sdlc_harness.llm.step_review import (
+from sdlc_harness.workers.step_review import (
     LlmStepReviewRequired,
     ReviewableLlmClient,
     _filesystem_path,
     _parsed_output,
 )
-from sdlc_harness.llm.types import LlmCompletion
+from sdlc_harness.workers.answers import LlmCompletion
 from sdlc_harness.storage.runtime import RuntimeStore
 
 

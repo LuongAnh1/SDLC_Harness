@@ -33,9 +33,9 @@ from ...agents.requirement.trace import (
 from ...core.config import Settings
 from ...core.errors import HarnessError
 from ...events import event_scope, update_current_state
-from ...llm.types import LlmCompletion
-from ...llm.phase_worker import phase_worker
-from ...llm.step_review import ReviewableLlmClient
+from ...workers.answers import LlmCompletion
+from ...workers.phase import phase_worker
+from ...workers.step_review import ReviewableLlmClient
 from ...sources.fixtures import UseCaseSource
 from ...storage.runtime import RuntimeStore
 from .. import phase_self_check
@@ -468,12 +468,8 @@ class _MarkdownFlow:
         # The Reviewer judges the Refiner's work, so it runs on the stronger evaluation model.
         self.review_worker = phase_worker(settings, run_id=run_id, pin=phase_worker_config, reviewer=True)
         self.review_mode = step_review if step_review.get("enabled") else {"review_input": False, "review_output": False}
-        self.refiner_timeout = int(
-            settings.refiner_synthesis_timeout_seconds or settings.llm_timeout_seconds
-        )
-        self.reviewer_timeout = int(
-            settings.coverage_timeout_seconds or settings.llm_timeout_seconds
-        )
+        self.refiner_timeout = settings.refiner_synthesis_timeout_seconds
+        self.reviewer_timeout = settings.coverage_timeout_seconds
         self.source_text = catalog.source_text_by_id[source.source_id]
         self.record_path = store.artifact_path(run_id, FLOW_RECORD)
         self.record = self._read_record()

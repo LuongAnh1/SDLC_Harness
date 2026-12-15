@@ -27,7 +27,8 @@ from uuid import uuid4
 from ....core.errors import HarnessError
 from ....verification.parallel_services import ParallelServicesSpec, parallel_services_spec
 from ....verification.registry import resolve_verification_stage_specs
-from ....verification.runner import VerificationRunner, _kill_process_tree, _run_bounded, _run_scoped_env
+from ....core.process import kill_process_tree, run_bounded
+from ....verification.runner import VerificationRunner, run_scoped_env
 from ..engine.e2e import sandbox_browsers
 
 _PREPARATION = ("database_ready", "migrate_and_seed")
@@ -104,7 +105,7 @@ def _wait_up(url: str, process: subprocess.Popen, log: Path, *, timeout: float =
 
 def _database(root: Path, admin: str, action: str, template: str, copy: str) -> None:
     maintenance = urlunsplit(urlsplit(admin)._replace(path="/postgres"))
-    result = _run_bounded([shutil.which("node") or "node", "-e", _COPY_SQL, action, template, copy], cwd=str(root),
+    result = run_bounded([shutil.which("node") or "node", "-e", _COPY_SQL, action, template, copy], cwd=str(root),
                           env={**os.environ, "DATABASE_URL": maintenance}, timeout=120)
     if result.returncode:
         raise _failure(f"Could not {action} database {copy}: {(result.stderr or '')[-400:]}")
@@ -142,7 +143,7 @@ def app_copies(root: Path, roles: list[str], *, store, run_id: str, verification
         raise _failure(f"Profile {verification_policy.project_profile_id} has no parallel services recipe")
     e2e = next(item for item in resolve_verification_stage_specs(verification_policy, run_id=run_id)
                if item.stage_id == "browser_e2e")
-    scoped = {**dict(e2e.fixed_env), **_run_scoped_env(run_id)}
+    scoped = {**dict(e2e.fixed_env), **run_scoped_env(run_id)}
     admin = scoped["DATABASE_URL"]
     runner = VerificationRunner()
     for stages in (_PREPARATION[:1], _PREPARATION[1:]):  # the database server up, then migrations and seed
@@ -169,7 +170,7 @@ def app_copies(root: Path, roles: list[str], *, store, run_id: str, verification
             api_url, web_url = f"http://127.0.0.1:{api_port}", f"http://127.0.0.1:{web_port}"
             out_dir = root / "test-results" / f"hoc-qa-web-{role}"
             stack.callback(shutil.rmtree, out_dir, True)
-            built = _run_bounded(
+            built = run_bounded(
                 [*_resolve(spec.web_build_argv[:1]), *(arg.format(out_dir=out_dir) for arg in spec.web_build_argv[1:])],
                 cwd=str(root / spec.web_cwd), timeout=300, env={**os.environ, **scoped, spec.web_api_env: api_url},
             )
@@ -200,7 +201,7 @@ def app_copies(root: Path, roles: list[str], *, store, run_id: str, verification
 
 def _stop(process: subprocess.Popen) -> None:
     if process.poll() is None:
-        _kill_process_tree(process)
+        kill_process_tree(process)
         try:
             process.wait(timeout=10)
         except subprocess.TimeoutExpired:

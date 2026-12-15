@@ -1,6 +1,6 @@
 """Tiếp nhận use case, lưu nguồn đã ghim và trả trạng thái của run.
 
-`RunIntake` phục vụ lệnh tạo run từ dataset hoặc Jira, đọc trạng thái và đồng bộ.
+`RunIntake` phục vụ lệnh tạo run từ dataset hoặc Jira và đọc trạng thái.
 Việc lưu nguồn cho phép các lần tiếp tục đọc lại cùng nội dung đã xác minh.
 
     `start_or_get_run` hoặc `start_from_jira` → `_start_from_source`
@@ -19,14 +19,15 @@ from ..core.run_state import (
     DESIGNER_CONTRACT_STATE_KEY, IMPLEMENTATION_PLAN_CONTRACT_STATE_KEY, REPO_DISCOVERY_CONTRACT_STATE_KEY,
     UIUX_CONTRACT_STATE_KEY, UIUX_MODE_STATE_KEY, VERTICAL_TRACE_STATE_KEY,
 )
-from ..llm.phase_worker import pin_phase_worker, require_phase_worker_pin
-from ..llm.step_review import LlmStepReviewRequired
-from ..profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot, profile_status_metadata, retired_contract_pins
+from ..workers.phase import pin_phase_worker, require_phase_worker_pin
+from ..workers.step_review import LlmStepReviewRequired
+from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS, retired_contract_pins
+from ..profiles import build_profile_snapshot, profile_status_metadata
 from ..sources.fixtures import UseCaseSource, load_use_case, source_provenance_entry
 from ..sources.jira import load_jira_issue_source
 from ..sources.snapshot import load_source_snapshot_v2, read_source_snapshot_v2, write_source_snapshot_v2, write_use_case_packet
-from ..storage.requirement_gaps import finish_gap_report, gap_report_summary, read_requirement_gap_report, write_requirement_gap_report
-from ..storage.requirement_session import SESSION_FILENAME, read_requirement_session, requirement_session_summary
+from .requirement.gaps import finish_gap_report, gap_report_summary, read_requirement_gap_report, write_requirement_gap_report
+from .requirement.legacy_session import SESSION_FILENAME, read_requirement_session, requirement_session_summary
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from .requirement.flow import FLOW_RECORD
 
@@ -134,142 +135,10 @@ class RunIntake:
         )
         return self._process_requirement(source=source, state=state, resume=True)
 
-    def _requirement_sync_context(self, state: dict[str, object]) -> dict[str, object]:
-        checkpoint = state.get("pending_checkpoint")
-        context: dict[str, object] = {
-            "requirement_contract_version": str(state.get("requirement_contract_version") or "v2"),
-            "status": str(state.get("status") or ""),
-        }
-        if isinstance(checkpoint, dict):
-            context["checkpoint_type"] = str(checkpoint.get("type") or "")
-            context["current_question"] = checkpoint.get("current_question")
-            context["remaining_blocking_count"] = checkpoint.get("remaining_blocking_count", 0)
-            context["deferred_to_design_count"] = checkpoint.get("deferred_to_design_count", 0)
-            context["deferred_to_design_question_ids"] = checkpoint.get(
-                "deferred_to_design_question_ids",
-                [],
-            )
-            context["challengeable_assumption_count"] = checkpoint.get(
-                "challengeable_assumption_count",
-                0,
-            )
-            context["challengeable_assumption_ids"] = checkpoint.get(
-                "challengeable_assumption_ids",
-                [],
-            )
-        decision = state.get("latest_requirement_decision")
-        if isinstance(decision, dict):
-            context["decision_summary"] = {
-                "id": decision.get("id"),
-                "question_id": decision.get("question_id"),
-                "status": decision.get("status"),
-                "answered_by": decision.get("answered_by"),
-            }
-        quality_reports = state.get("quality_reports")
-        requirement_quality = (
-            quality_reports.get("requirement_model_v2")
-            if isinstance(quality_reports, dict)
-            else None
-        )
-        checklist = (
-            requirement_quality.get("quality_checklist")
-            if isinstance(requirement_quality, dict)
-            else None
-        )
-        if isinstance(checklist, dict):
-            context["quality_checklist"] = {
-                "status": checklist.get("status"),
-                "blocking_failure_count": checklist.get("blocking_failure_count", 0),
-                "blocking_question_ids": checklist.get("blocking_question_ids", []),
-            }
-        assumption_challenge = (
-            quality_reports.get("requirement_assumption_challenge")
-            if isinstance(quality_reports, dict)
-            else None
-        )
-        if isinstance(assumption_challenge, dict):
-            context["assumption_challenge"] = {
-                "status": assumption_challenge.get("status"),
-                "assumption_id": assumption_challenge.get("assumption_id"),
-                "origin": assumption_challenge.get("origin"),
-                "question_id": assumption_challenge.get("question_id"),
-                "challenged_by": assumption_challenge.get("challenged_by"),
-            }
-        return context
-
     def get_status(self, *, run_id: str) -> dict[str, object]:
         """Đọc state hiện tại của run để Niko phản hồi người dùng."""
 
         state = self.store.read_state(run_id)
-        return self._status_response(state, created_new_run=False)
-
-    def sync_run(self, *, run_id: str) -> dict[str, object]:
-        """Sync lại checkpoint hiện tại của run lên tool theo config hiện tại."""
-
-        from ..sync import sync_design_checkpoint, sync_implementation_plan_checkpoint, sync_requirement_checkpoint
-
-        state = self.store.read_state(run_id)
-        artifact_paths = state.get("latest_artifacts")
-        if not isinstance(artifact_paths, dict):
-            from ..core.errors import HarnessError
-
-            raise HarnessError("sync_not_ready", f"Run is not ready for sync: {run_id}", run_id=run_id)
-        source_ref = str(state.get("source_ref", ""))
-        normalized_artifacts = {str(key): str(value) for key, value in artifact_paths.items()}
-        checkpoint = state.get("pending_checkpoint")
-        checkpoint_type = checkpoint.get("type") if isinstance(checkpoint, dict) else ""
-        if checkpoint_type == "implementation_plan_review" and "implementation_plan" in normalized_artifacts:
-            last_sync = sync_implementation_plan_checkpoint(
-                store=self.store,
-                settings=self.settings,
-                run_id=run_id,
-                source_ref=source_ref,
-                artifact_paths=normalized_artifacts,
-            )
-            waiting_text = "Run vẫn đang chờ anh review implementation plan trước khi sang Phase 4."
-        elif checkpoint_type == "design_approval" and "design_artifact" in normalized_artifacts:
-            last_sync = sync_design_checkpoint(
-                store=self.store,
-                settings=self.settings,
-                run_id=run_id,
-                source_ref=source_ref,
-                artifact_paths=normalized_artifacts,
-            )
-            waiting_text = "Run vẫn đang chờ anh review design trước khi sang Phase 3."
-        elif checkpoint_type in {
-            "requirement_approval",
-            "requirement_clarification",
-            "requirement_clarification_continue",
-        } and "requirement_packet" in normalized_artifacts:
-            last_sync = sync_requirement_checkpoint(
-                store=self.store,
-                settings=self.settings,
-                run_id=run_id,
-                source_ref=source_ref,
-                artifact_paths=normalized_artifacts,
-                checkpoint_context=self._requirement_sync_context(state),
-            )
-            if checkpoint_type == "requirement_clarification":
-                waiting_text = "Run vẫn đang chờ anh trả lời câu hỏi làm rõ requirement hiện tại."
-            elif checkpoint_type == "requirement_clarification_continue":
-                waiting_text = "Phiên làm rõ đã đạt giới hạn; dùng continue_run để mở tối đa 5 câu tiếp theo."
-            else:
-                waiting_text = "Run vẫn đang chờ anh duyệt requirement trước khi chuyển sang design."
-        else:
-            from ..core.errors import HarnessError
-
-            raise HarnessError("sync_not_ready", f"Run is not ready for sync: {run_id}", run_id=run_id)
-        state.update(
-            {
-                "updated_at": utc_now_iso(),
-                "last_sync": last_sync,
-                "summary_for_user": (
-                    f"Đã chạy sync cho run {run_id}; sync status={last_sync.get('status')}. "
-                    f"{waiting_text}"
-                ),
-            }
-        )
-        self.store.write_state(state)
         return self._status_response(state, created_new_run=False)
 
     def _status_response(self, state: dict[str, object], *, created_new_run: bool) -> dict[str, object]:
@@ -343,7 +212,9 @@ class RunIntake:
             "designer_execution": state.get("designer_execution", {}),
             "traceability_diagnostics": state.get("traceability_diagnostics", []),
         }
-        requirement_execution = self._requirement_execution_summary(str(state.get("run_id") or ""))
+        requirement_execution = None
+        if not state.get("requirement_opencode_flow"):
+            requirement_execution = self._requirement_execution_summary(str(state.get("run_id") or ""))
         persisted_execution = state.get("requirement_execution")
         step_review = persisted_execution.get("step_review") if isinstance(persisted_execution, dict) else None
         if requirement_execution is None and isinstance(step_review, dict):
@@ -450,7 +321,6 @@ class RunIntake:
             raise exc
         latest_artifacts = self._normalized_artifacts(state)
         for key, filename in (
-            ("requirement_loop_session", SESSION_FILENAME),
             ("requirement_markdown_flow", FLOW_RECORD),
             ("requirement_source_manifest", "requirement_source_manifest_v1.json"),
             ("requirement_source_journal", "requirement_source_journal_v1.json"),
@@ -461,9 +331,6 @@ class RunIntake:
             if path.exists():
                 latest_artifacts[key] = self.store.relative(path)
         if isinstance(exc, LlmStepReviewRequired):
-            # The Markdown flow keeps no source-loop session, so the summary may be empty.
-            requirement_execution = self._requirement_execution_summary(run_id) or {}
-            requirement_execution["step_review"] = exc.progress
             state.update(
                 {
                     "updated_at": utc_now_iso(),
@@ -473,7 +340,7 @@ class RunIntake:
                     "latest_artifacts": latest_artifacts,
                     "pending_checkpoint": None,
                     "allowed_next_actions": list(ALLOWED_REQUIREMENT_DRAFTING_ACTIONS),
-                    "requirement_execution": requirement_execution,
+                    "requirement_execution": {"step_review": exc.progress},
                     "summary_for_user": (
                         f"Phase 1 LLM {exc.progress['review_stage']} "
                         f"{exc.progress['call_id']} requires operator review."
@@ -503,7 +370,7 @@ class RunIntake:
                     ),
                 }
             )
-            state["requirement_execution"] = self._requirement_execution_summary(run_id)
+            state["requirement_execution"] = None
             self.store.write_state(state)
             return self._status_response(state, created_new_run=not resume)
         gap_path = latest_artifacts.get("requirement_gap_report")

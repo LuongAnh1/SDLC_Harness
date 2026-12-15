@@ -1,4 +1,8 @@
-"""Tài liệu có phiên bản cho bố cục runtime cục bộ."""
+"""Tạo và cập nhật hướng dẫn có phiên bản về bố cục thư mục runtime.
+
+Các kho gọi hàm này khi tạo thư mục. Nếu nội dung đã khớp thì giữ file hiện có.
+
+    `ensure_runtime_readme` → `_readme_is_current` → thay file bằng bản tạm khi cần"""
 
 from __future__ import annotations
 

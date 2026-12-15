@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from sdlc_harness.core.config import load_settings
-from sdlc_harness.interfaces.http import ApiServerConfig, create_server
+from sdlc_server.http import ApiServerConfig, create_server
 
 
 class ConfigApiTests(unittest.TestCase):

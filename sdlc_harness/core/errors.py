@@ -1,7 +1,5 @@
-"""Lỗi có mã ổn định cho HTTP API và CLI adapters.
-
-Không để exception Python thô vượt qua transport boundary. Mỗi lỗi nghiệp vụ
-cần có `error_code` ngắn, ổn định để API và CLI cùng ánh xạ sang JSON.
+"""Biểu diễn lỗi nghiệp vụ bằng mã ổn định để CLI và HTTP trả cùng dạng JSON.
+`HarnessError.to_response` đưa `error_code`, thông báo và mã run (nếu có) vào phản hồi.
 """
 
 from __future__ import annotations

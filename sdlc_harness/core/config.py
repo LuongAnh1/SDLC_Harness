@@ -1,9 +1,10 @@
-"""Nạp cấu hình cho SDLC Harness.
+"""Nạp cấu hình có hiệu lực cho từng lần gọi Harness.
 
-Thiết lập workflow dùng thứ tự ưu tiên: mặc định trong code, `.env` ở thư mục
-gốc, cấu hình runtime, môi trường OS thật, rồi override từ invocation/action.
-Các trường bootstrap API không bao giờ lấy từ cấu hình runtime vì thay đổi
-chúng đòi hỏi khởi động lại server.
+Nguồn sau ghi đè nguồn trước. Trường dùng khi khởi động API chỉ đổi sau khi khởi động
+lại server, nên cấu hình runtime chỉ được đặt các trường còn lại.
+
+    Mặc định → `.env` ở gốc repo → cấu hình runtime → môi trường hệ điều hành → giá trị của lệnh
+    `load_settings` → `resolve_config` → `Settings`
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ class Settings:
     repo_root: Path
     runtime_root: Path
     runtime_config_path: Path
-    llm_timeout_seconds: int
     refiner_synthesis_timeout_seconds: int
     coverage_timeout_seconds: int
     requirement_contract_version: str
@@ -87,6 +87,7 @@ class Settings:
     hoc_ram_floor_percent: int = 4
     hoc_qa_copies: bool = True
     hoc_qa_ram_mode: str = "risky"
+    sync_enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -254,7 +255,6 @@ def load_settings(
         coverage_timeout_seconds=_int_value(
             merged["SDLC_PHASE1_COVERAGE_TIMEOUT_SECONDS"], default=300, minimum=1, maximum=1800,
         ),
-        llm_timeout_seconds=_int_value(merged.get("SDLC_LLM_TIMEOUT_SECONDS"), default=90, minimum=1),
         hoc_qa_enabled=bool(normalize_config_value(
             config_field_index()["SDLC_HOC_QA_ENABLED"], merged["SDLC_HOC_QA_ENABLED"],
         )),
@@ -308,6 +308,7 @@ def load_settings(
             merged.get("SDLC_IMPLEMENTATION_PLAN_STEP_REVIEW_OUTPUT_ENABLED"),
             default=True,
         ),
+        sync_enabled=_bool_value(merged.get("SDLC_SYNC_ENABLED"), default=True),
         sync_mode=sync_mode,
         atlassian_base_url=merged.get("ATLASSIAN_BASE_URL", "").rstrip("/"),
         atlassian_email=merged.get("ATLASSIAN_EMAIL", ""),

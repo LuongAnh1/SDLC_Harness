@@ -1,4 +1,11 @@
-"""Các read model an toàn cho HTTP API và Ops Dashboard hiện tại."""
+"""Chọn dữ liệu run, sự kiện và artifact để công bố qua HTTP và trang quản trị cũ.
+
+Chỉ mở artifact qua khóa đã công bố của run. Ảnh bằng chứng trình duyệt còn phải
+khớp bản ghi trong manifest. Dịch vụ lọc dữ liệu nội bộ trước khi trả kết quả đọc run.
+
+    `ApplicationReadService.get_run` → `ApplicationService.execute` → `_public_run`
+    `read_artifact` → `_resolve_public_artifact` → đọc nội dung
+    `read_browser_evidence_image` → `_resolve_public_artifact` → kiểm ảnh theo manifest"""
 
 from __future__ import annotations
 
@@ -16,7 +23,8 @@ from .action_specs import public_dashboard_schema
 from ..core.config import load_settings, repo_root as default_repo_root
 from ..core.errors import HarnessError
 from ..events import DEFAULT_EVENT_LIMIT, EventStore
-from ..profiles import profile_status_metadata, public_allowed_actions, public_run_summary
+from ..profiles import profile_status_metadata
+from ..workflows.retirement import public_allowed_actions, public_run_summary
 from ..storage.runtime import RuntimeStore, utc_now_iso
 from ..workflows.acceptance.lane import pending_checkpoint_view
 

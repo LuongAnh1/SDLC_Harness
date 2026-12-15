@@ -1,4 +1,11 @@
-"""Frozen source inputs shared by both requirement workflows."""
+"""Ghim đầu vào của Requirement để run có thể đọc lại đúng nội dung ban đầu.
+
+Bản JSON lưu văn bản cùng định danh, nguồn gốc và dấu kiểm nội dung. Khi đọc,
+Harness đối chiếu đường dẫn với thư mục artifact của run và tính lại dấu kiểm.
+
+    `write_source_snapshot_v2` → `write_json_immutable`
+    `load_source_snapshot_v2` → `_fingerprint` → `UseCaseSource`
+    `write_use_case_packet` → bản Markdown của use case để đối chiếu"""
 from __future__ import annotations
 
 import hashlib

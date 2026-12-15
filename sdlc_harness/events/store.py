@@ -1,4 +1,10 @@
-"""Kho event chỉ ghi nối, giới hạn dữ liệu riêng tư cho một workflow run."""
+"""Lưu lịch sử sự kiện theo thứ tự ghi cho từng run.
+
+Kho lọc các trường dữ liệu theo loại sự kiện và giới hạn kích thước trước khi ghi.
+Khóa của run bảo vệ việc cấp số thứ tự và ghi nối, kể cả khi đuôi file cũ bị dở.
+
+    `EventStore.append` → `_sanitize_data` → `_event_lock` → `_read_complete_records` → ghi sự kiện
+    `EventStore.read` → `_read_complete_records` → trả các bản ghi theo yêu cầu"""
 
 from __future__ import annotations
 

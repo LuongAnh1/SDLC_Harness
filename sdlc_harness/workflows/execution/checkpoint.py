@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import json
 
-from ...agents.execution import merge_queue as git
-from ...agents.execution import packets
+from .engine import merge_queue as git
+from ...agents.execution.scope import plan_task_files
 from ..acceptance import stage as acceptance
 from .report import execution_metrics
 from .engine.shared import _Stopped
@@ -66,7 +66,7 @@ class _CheckpointStage:
         tasks = {"base": ctx.plan["base"], **{group["group_id"]: group for group in ctx.plan["groups"]},
                  "integration": ctx.plan["integration"]}
         for task, item in tasks.items():
-            files = sorted(packets._task_files(item))
+            files = sorted(plan_task_files(item))
             diff_stat[task] = git._git(
                 self.h, "diff", "--stat", self.record["approval_commit"],
                 tip, "--", *(f":(literal){path}" for path in files),

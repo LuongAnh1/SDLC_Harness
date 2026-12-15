@@ -1,4 +1,11 @@
-"""Resolve TypeScript imports and barrel re-exports within the run worktree."""
+"""Lần theo import TypeScript và các lần xuất lại tên để tìm file trong worktree.
+
+Plan cần biết file nào thực sự định nghĩa một tên được nhập qua package hoặc module trung gian.
+Khi khóa test, Harness chỉ lần theo các import tương đối có đường dẫn viết trực tiếp.
+
+    `_resolve_specifier` → `_package_entry` hoặc `_resolve_file` để tìm module
+    `_defining_file` → lần theo các lần xuất lại tên → file định nghĩa
+    `relative_import_closure` → tập file phụ thuộc có mặt trong bản chụp"""
 
 from __future__ import annotations
 
@@ -8,7 +15,7 @@ import posixpath
 import re
 from collections.abc import Callable
 
-from .runtime_config import _workspaces
+from .manifests import package_workspaces
 
 _SOURCE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 _IMPORT = re.compile(r"""\bimport\s+(?!\()([^;"']*?)\s*from\s*["']([^"']+)["']""")
@@ -47,7 +54,7 @@ def _workspace_packages(root: Path) -> dict[str, str]:
 
     return {
         str(item["name"]): posixpath.dirname(str(item["manifest"]))
-        for item in _workspaces(root)
+        for item in package_workspaces(root)
         if item.get("name") and posixpath.dirname(str(item["manifest"]))
     }
 

@@ -15,14 +15,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from sdlc_harness.agents.execution.merge_queue import attributes_content
+from sdlc_harness.workflows.execution.engine.merge_queue import attributes_content
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.profiles import build_verification_stage_policy, get_project_profile
-from sdlc_harness.profiles.verification import BROWSER_STAGE_POLICY_VERSION, build_verification_stage_policy_version
+from sdlc_harness.verification.policy import build_verification_stage_policy
+from sdlc_harness.profiles import get_project_profile
+from sdlc_harness.verification.policy import BROWSER_STAGE_POLICY_VERSION, build_verification_stage_policy_version
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.verification import runner as verification
-from sdlc_harness.workspaces import agent_worktrees as agent_workspace
-from sdlc_harness.workspaces.agent_worktrees import AgentWorktrees, make_merge_gate
+from sdlc_harness.workflows.execution.engine import merge_gate
+from sdlc_harness.workflows.execution.engine.merge_gate import make_merge_gate
+from sdlc_harness.workspaces.agent_worktrees import AgentWorktrees
 from sdlc_harness.workspaces.manager import WORKSPACE_ARTIFACT
 from sdlc_harness.workspaces.model import RunWorkspaceRecord
 
@@ -228,7 +230,7 @@ def test_prepare_reuses_runner_fingerprints_for_dependencies_and_generated_sourc
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(verification.shutil, "which", lambda tool, **options: f"fake-{tool}")
-    monkeypatch.setattr(verification, "_run_bounded", run)
+    monkeypatch.setattr(verification, "run_bounded", run)
     policy = build_verification_stage_policy(project=PROJECT)
     assert [item.stage_id for item in worktrees.prepare(
         1, verification_policy=policy, preparation_ids=("dependency_setup",),
@@ -279,7 +281,7 @@ def test_gate_uses_only_pinned_stages_and_stores_the_log(tmp_path, monkeypatch, 
         return subprocess.CompletedProcess(argv, 0, f"ran {argv[2]}", "")
 
     monkeypatch.setattr(verification.shutil, "which", lambda tool, **options: f"fake-{tool}")
-    monkeypatch.setattr(verification, "_run_bounded", run)
+    monkeypatch.setattr(verification, "run_bounded", run)
     gate = make_merge_gate(store=store, run_id=RUN, verification_policy=policy, extra_stage_ids=extras)
     result = gate(root)
     assert result.ok and result.stage == "unit"
@@ -301,7 +303,7 @@ def test_gate_reports_failed_stage_and_rejects_unapproved_extras(tmp_path, monke
         return subprocess.CompletedProcess(argv, 1, "", "compiler error")
 
     monkeypatch.setattr(verification.shutil, "which", lambda tool, **options: f"fake-{tool}")
-    monkeypatch.setattr(verification, "_run_bounded", run)
+    monkeypatch.setattr(verification, "run_bounded", run)
     result = make_merge_gate(store=store, run_id=RUN, verification_policy=policy)(tmp_path)
     assert not result.ok and result.stage == "typecheck"
     log = json.loads((tmp_path / result.log_ref).read_text(encoding="utf-8"))
@@ -321,7 +323,7 @@ def test_typecheck_only_gate_keeps_the_compiler_log_without_running_unit(tmp_pat
         return subprocess.CompletedProcess(argv, int(not passed), "compiler output", "")
 
     monkeypatch.setattr(verification.shutil, "which", lambda tool, **options: f"fake-{tool}")
-    monkeypatch.setattr(verification, "_run_bounded", run)
+    monkeypatch.setattr(verification, "run_bounded", run)
     result = make_merge_gate(store=store, run_id=RUN, verification_policy=policy, typecheck_only=True)(tmp_path)
     assert result.ok is passed and result.stage == "typecheck"
     assert ("compiler output" in result.summary) == (not passed)
@@ -398,7 +400,7 @@ def test_unit_report_gate_distinguishes_expected_and_unexpected_failures(tmp_pat
         return subprocess.CompletedProcess(argv, int(status in {"failed", "unattributed"}), "", "")
 
     monkeypatch.setattr(verification.shutil, "which", lambda tool, **options: f"fake-{tool}")
-    monkeypatch.setattr(verification, "_run_bounded", run)
+    monkeypatch.setattr(verification, "run_bounded", run)
     options = {
         "allowed": {"allowed_red_unit_files": frozenset({file})},
         "unrelated": {"allowed_red_unit_files": frozenset({file})},
@@ -425,7 +427,7 @@ def test_unit_report_gate_distinguishes_expected_and_unexpected_failures(tmp_pat
 def test_unit_gate_without_result_report_uses_exit_code(tmp_path, monkeypatch):
     store = RuntimeStore(repo_root=tmp_path, runtime_root=tmp_path / "runtime")
     policy = build_verification_stage_policy(project=PROJECT)
-    specs = agent_workspace.resolve_verification_stage_specs
+    specs = merge_gate.resolve_verification_stage_specs
 
     def without_report(*args, **kwargs):
         return tuple(replace(spec, result_report=None) for spec in specs(*args, **kwargs))
@@ -435,9 +437,9 @@ def test_unit_gate_without_result_report_uses_exit_code(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     write(tmp_path, "package.json", json.dumps({"scripts": {"typecheck": "fake", "test:unit": "fake"}}))
-    monkeypatch.setattr(agent_workspace, "resolve_verification_stage_specs", without_report)
+    monkeypatch.setattr(merge_gate, "resolve_verification_stage_specs", without_report)
     monkeypatch.setattr(verification.shutil, "which", lambda tool, **options: f"fake-{tool}")
-    monkeypatch.setattr(verification, "_run_bounded", run)
+    monkeypatch.setattr(verification, "run_bounded", run)
     result = make_merge_gate(store=store, run_id=RUN, verification_policy=policy)(tmp_path)
     assert result.ok and result.unit_statuses is None
     with pytest.raises(HarnessError, match="no per-test result report"):
@@ -467,7 +469,7 @@ def test_selected_unit_gate_reports_load_error_but_whole_suite_rejects_it(tmp_pa
         return subprocess.CompletedProcess(argv, 1, "", "")
 
     monkeypatch.setattr(verification.shutil, "which", lambda tool, **options: f"fake-{tool}")
-    monkeypatch.setattr(verification, "_run_bounded", run)
+    monkeypatch.setattr(verification, "run_bounded", run)
     args = dict(store=store, run_id=RUN, verification_policy=policy)
     selected = make_merge_gate(**args, unit_file=path)(tmp_path)
     assert not selected.ok and selected.stage == "unit"

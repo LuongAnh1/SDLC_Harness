@@ -9,12 +9,12 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from sdlc_harness.profiles import CURRENT_CONTRACT_PINS
+from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS
 from sdlc_harness.application import ApplicationCommand, ApplicationService
 from sdlc_harness.core.config import load_settings
-from sdlc_harness.llm.phase_worker import pin_phase_worker
+from sdlc_harness.workers.phase import pin_phase_worker
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.interfaces.cli import _settings_from_args, build_parser, command_from_args
+from sdlc_harness.cli import _settings_from_args, build_parser, command_from_args
 from sdlc_harness.profiles import build_profile_snapshot
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.workflows.requirement.flow import ANSWERS_RECORD
@@ -87,6 +87,26 @@ class ApplicationCommandTests(unittest.TestCase):
         with patch.dict(os.environ, {"SDLC_SYNC_MODE": "real"}):
             settings = _settings_from_args(args)
         self.assertEqual(settings.sync_mode, "mock")
+
+    def test_cli_side_effect_commands_default_to_mock_even_when_env_is_real(self) -> None:
+        parser = build_parser()
+        with patch.dict(os.environ, {"SDLC_SYNC_MODE": "real"}):
+            default_args = parser.parse_args(
+                ["start-from-jira", "--issue-key", "SDLC-1", "--requested-by", "test"]
+            )
+            explicit_args = parser.parse_args(
+                [
+                    "start-from-jira",
+                    "--issue-key",
+                    "SDLC-1",
+                    "--requested-by",
+                    "test",
+                    "--sync-mode",
+                    "real",
+                ]
+            )
+            self.assertEqual(_settings_from_args(default_args).sync_mode, "mock")
+            self.assertEqual(_settings_from_args(explicit_args).sync_mode, "real")
 
     def test_cli_markdown_answers_reject_duplicate_or_malformed_question_arguments(self) -> None:
         argv = ["answer-markdown-questions", "--run-id", "run_1", "--answered-by", "owner"]
@@ -223,6 +243,7 @@ class ApplicationServiceTests(unittest.TestCase):
         self.assertEqual(after, before)
 
     def test_code_review_sync_is_retired_before_workspace_access(self) -> None:
+        self.service = ApplicationService(root=self.root, commands={"sync-run": Mock()})
         cases = [(True, "code_review_ready", "code_review"), (False, "code_review_ready", "code_review"),
                  (True, "publication_previewed", "code_review_publishing"), (True, "blocked", "code_review_syncing")]
         for profiled, status_name, phase in cases:
@@ -234,16 +255,47 @@ class ApplicationServiceTests(unittest.TestCase):
                 status = self.service.execute(self.command("get-status", {"run_id": "run_1"}))
                 self.assertNotIn("sync_run", status["allowed_next_actions"])
 
-    def test_sync_routes_non_code_review_state_to_phase_one(self) -> None:
+    def test_get_status_reads_requirement_loop_session_only_for_old_runs(self) -> None:
+        store = RuntimeStore(repo_root=self.root, runtime_root=self.runtime_root)
+        step_review = {"call_id": "draft"}
+        for hoc in (False, True):
+            with self.subTest(hoc=hoc):
+                self.write_state(hoc=hoc, requirement_execution={"step_review": step_review},
+                                 latest_artifacts={"requirement_loop_session": "old"})
+                path = store.artifact_path("run_1", "requirement_loop_session_v1.json")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("{}", encoding="utf-8")
+                status = self.service.execute(self.command("get-status", {"run_id": "run_1"}))
+                expected = {"step_review": step_review}
+                if not hoc:
+                    expected.update(schema_version="requirement_loop_session_v1", status="invalid")
+                self.assertEqual(status["requirement_execution"], expected)
+                self.assertNotIn("requirement_loop_session", status["latest_artifacts"])
+
+    def test_registered_sync_receives_pinned_settings_and_locked_state(self) -> None:
         self.write_state(hoc=False)
-        phase_one = Mock()
-        phase_one.store.read_state.return_value = {"status": "waiting_design_approval"}
-        phase_one.sync_run.return_value = {"ok": True, "status": "waiting_design_approval"}
-        with patch("sdlc_harness.application.service.HocRequirementWorkflow", return_value=phase_one):
+        store = RuntimeStore(repo_root=self.root, runtime_root=self.runtime_root)
+        expected_state = store.read_state("run_1")
+
+        def handle(settings, *, run_id, state):
+            with self.assertRaises(HarnessError) as error:
+                with store.run_lock(run_id):
+                    self.fail("Expected the registered command to hold the run lock")
+            self.assertEqual(error.exception.error_code, "run_action_locked")
+            return {"ok": True}
+
+        handler = Mock(side_effect=handle)
+        service = ApplicationService(root=self.root, commands={"sync-run": handler})
+        result = service.execute(self.command("sync-run", {"run_id": "run_1"}))
+        self.assertTrue(result["ok"])
+        settings = handler.call_args.args[0]
+        handler.assert_called_once_with(settings, run_id="run_1", state=expected_state)
+        self.assertEqual(settings.target_repo_remote, expected_state["profile_snapshot"]["target_remote"])
+
+    def test_unregistered_sync_is_unknown_to_engine(self) -> None:
+        with self.assertRaises(HarnessError) as error:
             self.service.execute(self.command("sync-run", {"run_id": "run_1"}))
-
-        phase_one.sync_run.assert_called_once_with(run_id="run_1")
-
+        self.assertEqual(error.exception.error_code, "unknown_command")
 
     def test_start_blank_profile_uses_typescript_default_before_dispatch(self) -> None:
         command = self.command(
@@ -303,16 +355,13 @@ class ApplicationServiceTests(unittest.TestCase):
 
     def test_legacy_non_code_review_sync_remains_available(self) -> None:
         self.write_state(profiled=False)
-        phase_one = Mock()
-        phase_one.store.read_state.return_value = {"status": "waiting_design_approval"}
-        phase_one.sync_run.return_value = {"ok": True}
+        handler = Mock(return_value={"ok": True})
+        service = ApplicationService(root=self.root, commands={"sync-run": handler})
+        command = self.command("sync-run", {"run_id": "run_1"})
+        state = RuntimeStore(repo_root=self.root, runtime_root=self.runtime_root).read_state("run_1")
 
-        with patch("sdlc_harness.application.service.HocRequirementWorkflow", return_value=phase_one):
-            result = self.service.execute(self.command("sync-run", {"run_id": "run_1"}))
-
-        self.assertTrue(result["ok"])
-        phase_one.sync_run.assert_called_once_with(run_id="run_1")
-
+        self.assertTrue(service.execute(command)["ok"])
+        handler.assert_called_once_with(service.settings_for(command), run_id="run_1", state=state)
 
     def test_legacy_cleanup_uses_persisted_workspace_identity(self) -> None:
         self.write_state(profiled=False, status="cancelled")
@@ -618,6 +667,7 @@ class ApplicationServiceTests(unittest.TestCase):
         self.assertIs(context.exception, failure)
 
     def test_run_mutations_share_runtime_lock(self) -> None:
+        self.service = ApplicationService(root=self.root, commands={"sync-run": Mock()})
         command = self.command("sync-run", {"run_id": "run_1"})
         settings = self.service.settings_for(command)
         store = RuntimeStore(repo_root=settings.repo_root, runtime_root=settings.runtime_root)

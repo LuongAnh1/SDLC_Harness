@@ -1,9 +1,10 @@
-"""Verification runner cho Phase 4.
+"""Chạy các bước chuẩn bị và kiểm chứng đã ghim cho run, rồi ghi kết quả vào báo cáo.
 
-Package này chỉ sở hữu việc chạy command compile/unit test của target repo và
-chuẩn hóa kết quả thành report máy đọc được. Nó không sinh test bằng LLM, không
-sửa source và không thay vai QA/Tester Agent ở tầng acceptance/system test.
-"""
+`policy.py` xác định định danh và thứ tự các stage theo profile của run.
+`registry.py` ánh xạ stage và bước chuẩn bị sang lệnh, thư mục, môi trường và thời gian chờ.
+`runner.py` chạy các bước đã ghim, gồm kiểm tra kiểu, unit test, database và end-to-end.
+`parallel_services.py` khai báo cách cấp dịch vụ riêng theo profile cho các nhóm QA chạy song song.
+`seed_spec.py` chạy một spec Playwright với dữ liệu riêng của từng case."""
 
 from .registry import (
     BROWSER_CAPTURE_SPEC_PATH,

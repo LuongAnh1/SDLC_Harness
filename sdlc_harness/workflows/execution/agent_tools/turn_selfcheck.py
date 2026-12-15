@@ -14,7 +14,12 @@ import json
 from pathlib import Path
 import sys
 
-from ....agents.execution import merge_queue as git, packets
+from ....agents.execution.answers import parse_turn_end
+from ....agents.execution.findings import parse_product_fixes, parse_rejected_findings
+from ....agents.execution.review import parse_dispute_review, parse_finding_recheck
+from ....agents.execution.scope import parse_out_of_scope
+from ....agents.execution.turn import parse_test_disputes, parse_test_first
+from ..engine import merge_queue as git
 from ....core.console import utf8_console
 from . import finding_edits as hoc_finding_edits
 
@@ -46,14 +51,14 @@ def stage(worktrees, agent, **context) -> str:
 
 def check(root: Path, data: dict, answer: str) -> None:
     if "dispute_context" in data:
-        packets.parse_dispute_review(answer, data["dispute_context"])
+        parse_dispute_review(answer, data["dispute_context"])
         return
     if "recheck_findings" in data:
-        packets.parse_finding_recheck(answer, data["recheck_findings"])
+        parse_finding_recheck(answer, data["recheck_findings"])
         return
 
     scope = set(data["scope"])
-    status = packets.parse_turn_end(answer)
+    status = parse_turn_end(answer)
     if status.status == "blocked":
         if status.path in scope:
             raise ValueError(f"G14 BLOCKED cited a path inside the turn scope: {status.path}")
@@ -67,7 +72,7 @@ def check(root: Path, data: dict, answer: str) -> None:
             raise ValueError("Only in-scope unit test files may change: " + ", ".join(sorted(outside)))
         if missing := [path for path in intent_files if not (root / path).is_file()]:
             raise ValueError("Missing intent files: " + ", ".join(missing))
-        packets.parse_test_first(answer, intent_files=intent_files, changed_tests=changed)
+        parse_test_first(answer, intent_files=intent_files, changed_tests=changed)
         return
 
     locks = data.get("locked_tests", {})
@@ -81,15 +86,15 @@ def check(root: Path, data: dict, answer: str) -> None:
         if regions:
             print("Shared edits with writer explanations, pending scope review: " + ", ".join(regions))
     if outside or any(line.strip() == "## Out of scope" for line in answer.splitlines()):
-        packets.parse_out_of_scope(answer, files=outside or None)
-    disputes = packets.parse_test_disputes(answer)
+        parse_out_of_scope(answer, files=outside or None)
+    disputes = parse_test_disputes(answer)
     for path, (_, blob) in edits.items():
         if not blob:
             raise ValueError(f"{path}: Keep the locked test as a regular file")
         if path not in disputes:
             raise ValueError(f"{path}: No Test disputes row for the locked test")
-    packets.parse_product_fixes(answer, data.get("units"))
-    packets.parse_rejected_findings(answer, data.get("findings", ()))
+    parse_product_fixes(answer, data.get("units"))
+    parse_rejected_findings(answer, data.get("findings", ()))
 
 
 def main(root: Path, data_ref: str, argv: list[str]) -> int:

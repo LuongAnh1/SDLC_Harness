@@ -20,13 +20,34 @@ import os
 from pathlib import Path, PurePosixPath
 from threading import Event
 
-from ....agents.execution import agent_state as states
-from ....agents.execution import merge_queue as git
-from ....agents.execution import packets
+from . import agent_state as states
+from . import merge_queue as git
+from ....agents.execution.answers import TurnEnd, parse_turn_end
+from ....agents.execution.findings import (
+    finding_case_name,
+    finding_line,
+    finding_selectors,
+    finding_tests_packet,
+    is_e2e_spec,
+    is_unit_test,
+    parse_finding_tests,
+    parse_product_fixes,
+    parse_rejected_findings,
+)
+from ....agents.execution.scope import (
+    classify_outside_files,
+    is_protected_path,
+    parse_out_of_scope,
+    parse_scope_review,
+    reasons_only_packet,
+    reviewer_scope_packet,
+    write_scope,
+)
+from ....agents.execution.turn import SEED_TEST_INSTRUCTIONS, turn_packet, turn_test_intents
 from ....core.errors import HarnessError
-from ....llm.codex import CodexMcp, CodexTurn
+from ....workers.codex import CodexMcp, CodexTurn
 from ....repo_context.plan_facts import package_of
-from ....repo_context.runtime_config import _workspaces
+from ....repo_context.manifests import package_workspaces
 from ....verification.registry import resolve_verification_preparation_specs
 from .e2e import e2e_command
 from ..agent_tools import finding_edits as hoc_finding_edits, turn_selfcheck as hoc_turn_selfcheck
@@ -49,7 +70,7 @@ class _Turns:
         trigger = next((spec.trigger_path for spec in specs if spec.preparation_id == "generated_source_setup"), None)
         if trigger is None:
             return [], None
-        dirs = [PurePosixPath(row["manifest"]).parent.as_posix() for row in _workspaces(self.h)]
+        dirs = [PurePosixPath(row["manifest"]).parent.as_posix() for row in package_workspaces(self.h)]
         package = package_of(trigger, dirs)
         return dirs, package if package or "." in dirs else None
 
@@ -250,11 +271,11 @@ class _Turns:
     def _scope(self, actor: _Actor, tasks: Collection[str]) -> tuple[frozenset[str], set[str]]:
         claims = self._claims()
         extensions = {path for path, owner in claims.items() if owner == actor.id
-                      and not packets.is_protected_path(path, self.protected_paths)}
+                      and not is_protected_path(path, self.protected_paths)}
         foreign = claims.keys() - extensions
-        scope = packets.write_scope(self.ctx.plan, list(tasks), barrels=self.barrels)
+        scope = write_scope(self.ctx.plan, list(tasks), barrels=self.barrels)
         allowed = (scope | extensions) - foreign - self._locked_tests()
-        return frozenset(path for path in allowed if not packets.is_protected_path(path, self.protected_paths)
+        return frozenset(path for path in allowed if not is_protected_path(path, self.protected_paths)
                          and not self._qa_reserved(path)), extensions
 
     def _qa_reserved(self, path):
@@ -272,7 +293,7 @@ class _Turns:
         return {"file": path, "cause": "parallel",
                 "detail": f"Tasks {', '.join(tasks) or 'none'} · agents {', '.join(agents)}"}
 
-    def _check_blocked(self, status: packets.TurnEnd, scope: Collection[str]) -> None:
+    def _check_blocked(self, status: TurnEnd, scope: Collection[str]) -> None:
         if status.status == "blocked":
             if status.path in scope:
                 raise _Stopped(f"G14 BLOCKED cited a path inside the turn scope: {status.path}")
@@ -280,7 +301,7 @@ class _Turns:
 
     def _review_scope(self, actor, tasks, root, files, answer, scope, parent, repair_requests, *,
                       region_files=(), finding_writer=False):
-        outside = packets.classify_outside_files(
+        outside = classify_outside_files(
             self.ctx.plan, files, mode=self.ctx.mode, agent_id=actor.id, barrels=self.barrels,
             claims=self._on_main(self._claims),
             concurrent=None if self.record.get("wave_prepared") else (),  # before the wave only the base works
@@ -293,7 +314,7 @@ class _Turns:
             return strict, {}
 
         def reasons(text):
-            entries = packets.parse_out_of_scope(text)
+            entries = parse_out_of_scope(text)
             if entries.keys() - outside.keys() <= set(region_files) and outside.keys() <= entries.keys():
                 return {path: entries[path] for path in outside}
             raise ValueError("Missing or unexpected Out of scope rows")
@@ -303,12 +324,12 @@ class _Turns:
         except ValueError:
             self_check = hoc_turn_selfcheck.stage(self.ctx.worktrees, actor.number, scope=sorted(scope),
                                                  outside_files=sorted(files))
-            report = self._call(actor, actor.id, root, "reasons", packets.reasons_only_packet(files) + self_check,
+            report = self._call(actor, actor.id, root, "reasons", reasons_only_packet(files) + self_check,
                                 format_only=True)
-            self._check_blocked(packets.parse_turn_end(report.completion.content), scope)
+            self._check_blocked(parse_turn_end(report.completion.content), scope)
             why = reasons(report.completion.content)
         diff = git.worktree_diff(root, files, against=parent or "HEAD")
-        task = packets.reviewer_scope_packet(self.ctx.plan, tasks, outside=outside, reasons=why, diff=diff,
+        task = reviewer_scope_packet(self.ctx.plan, tasks, outside=outside, reasons=why, diff=diff,
                                              repair_requests=repair_requests)
         if finding_writer:
             task += ("\nJudge the need for each outside test file and the impact of its diff on other tests or "
@@ -316,7 +337,7 @@ class _Turns:
                      "The final finding review assesses overall coverage.")
         _, verdicts = self._formatted(
             actor, f"reviewer-scope-{actor.id}", root, "reviewer-scope", task,
-            lambda text: packets.parse_scope_review(text, files), read_only=True,
+            lambda text: parse_scope_review(text, files), read_only=True,
         )
         rejected = tuple({"file": path, "cause": "review_rejected", "detail": item.reason}
                          for path, item in verdicts.items() if item.verdict == "reject")
@@ -355,7 +376,7 @@ class _Turns:
         return states.undelivered({"agent_id": actor.id, "delivered_version": after}, earlier)
 
     def _unit_intents(self, tasks):
-        return [row for row in packets.turn_test_intents(self.ctx.plan, tasks) if row["level"] == "unit"]
+        return [row for row in turn_test_intents(self.ctx.plan, tasks) if row["level"] == "unit"]
 
     def _start_code(self, actor, tasks, kind):
         if not self.ctx.test_first:
@@ -412,7 +433,7 @@ class _Turns:
         if repair_requests and outside_conflicts:
             locked_findings = self._on_main(self._locked_tests)
             outside_conflicts = {path for path in outside_conflicts if path in locked_findings or self._qa_reserved(path)
-                                 or packets.is_protected_path(path, self.protected_paths)
+                                 or is_protected_path(path, self.protected_paths)
                                  or path.casefold().startswith("docs/sdlc-local/")}
         if outside_conflicts:
             raise _Stopped("Merge conflicts outside total agent scope: " + ", ".join(sorted(outside_conflicts)))
@@ -431,7 +452,7 @@ class _Turns:
         test_first = next((row for row in reversed(self.events) if row["type"] == "TestFirstChecked"
                            and row["agent_id"] == actor.id and row["groups"] == tasks), None) if self.ctx.test_first else None
         required_tests = frozenset(row["path"] for row in test_first["files"]) if test_first else frozenset()
-        packet = packets.turn_packet(
+        packet = turn_packet(
             self.ctx.plan, tasks, mode=self.ctx.mode, role=actor.id, barrels=self.barrels,
             new_design_files=self.ctx.new_design_files, typecheck=self.commands["typecheck"], unit=self.commands["unit"],
             events=inbox, fix=fix, extensions=extensions, integration_pass=started.get("integration_pass"),
@@ -444,13 +465,13 @@ class _Turns:
         if locked and not finding_tests:
             packet += "\nFinding tests locked for the rest of the run: " + ", ".join(sorted(locked)) + "\n"
         if finding_tests:
-            packet += packets.finding_tests_packet(
+            packet += finding_tests_packet(
                 finding_tests["findings"], correction=finding_tests["correction"], locked=locked - authorized.keys(),
                 unit_dirs=self.unit_dirs, final_revision=finding_tests.get("final_revision", False),
             )
             if self.ctx.seed_test_session and self._runs_specs(actor.id, kind):
-                packet += packets.SEED_TEST_INSTRUCTIONS
-        declared = packets.write_scope(self.ctx.plan, tasks, barrels=self.barrels) | extensions
+                packet += SEED_TEST_INSTRUCTIONS
+        declared = write_scope(self.ctx.plan, tasks, barrels=self.barrels) | extensions
         if parent:
             packet += ("\nA Git merge is pending. Explain any necessary resolution outside these files for review.\n"
                        if repair_requests else "\nA Git merge is pending. Resolve it within your total agent scope.\n")
@@ -479,7 +500,7 @@ class _Turns:
         roots = self.test_rules.get("e2e_roots", ())
 
         def is_test(path):
-            return packets.is_e2e_spec(path, roots) or packets.is_unit_test(path, self.test_rules)
+            return is_e2e_spec(path, roots) or is_unit_test(path, self.test_rules)
 
         previous_selections = []
         if finding_tests and finding_tests["correction"]:
@@ -493,7 +514,7 @@ class _Turns:
         def parse(text):
             nonlocal regions, region_feedback
             case_moves.clear()
-            status = packets.parse_turn_end(text)
+            status = parse_turn_end(text)
             if not finding_tests or status.status == "blocked":
                 return status, None
             changed = {record[3:] for record in git._paths(git._status(root))}
@@ -508,7 +529,7 @@ class _Turns:
             if self.unit_dirs:
                 for path in turn_files:
                     file = root / path
-                    if (packets.is_unit_test(path, self.test_rules) and PurePosixPath(path).parent.as_posix() in self.unit_dirs
+                    if (is_unit_test(path, self.test_rules) and PurePosixPath(path).parent.as_posix() in self.unit_dirs
                             and file.is_file() and file.resolve() == file
                             and (path in previous_units or not git._git(root, "ls-tree", "-z", origin, "--",
                                                                        f":(literal){path}").stdout)):
@@ -518,7 +539,7 @@ class _Turns:
                 return status, None
             modified, removed, moves = result
             case_moves.update(moves)
-            selection = packets.parse_finding_tests(
+            selection = parse_finding_tests(
                 text, [item["finding_id"] for item in finding_tests["findings"]], scope | (changed - locked) | (locked & declared),
                 roots, new_unit_paths=new_unit_paths, changed_paths=turn_files, correction=finding_tests["correction"],
                 allow_untestable={item["finding_id"] for item in finding_tests["findings"]
@@ -534,14 +555,14 @@ class _Turns:
                         continue
                     choice = by_id[item["finding_id"]]
                     retained = set()
-                    for case in packets.finding_selectors(item):
-                        if packets.finding_case_name(case) not in removed:
-                            retained.add(packets.finding_case_name(hoc_finding_edits.relocate(case, moves)))
-                    new = {packets.finding_case_name(c) for c in packets.finding_selectors(choice)}
+                    for case in finding_selectors(item):
+                        if finding_case_name(case) not in removed:
+                            retained.add(finding_case_name(hoc_finding_edits.relocate(case, moves)))
+                    new = {finding_case_name(c) for c in finding_selectors(choice)}
                     targets = set(item["review_tests"])
                     if targets - {"new"} - modified or retained - new or (removed - retained).intersection(new):
                         raise ValueError(f"{item['finding_id']}: revise the specified cases and declare every retained case")
-                    additions = [c for c in packets.finding_selectors(choice) if packets.finding_case_name(c) not in retained]
+                    additions = [c for c in finding_selectors(choice) if finding_case_name(c) not in retained]
                     if item["dispute_decision"] == "repair_test" and (not new or
                             ("new" in targets and not any(c["path"] in turn_files for c in additions))):
                         raise ValueError(f"{item['finding_id']}: declare a corrected runnable test")
@@ -567,15 +588,15 @@ class _Turns:
             raise _Stopped("Test-first step C did not reuse the step T session")
         details = {"finding_tests": selection} if selection is not None else {}
         if regions and not region_feedback:
-            reasons = packets.parse_out_of_scope(answer)
+            reasons = parse_out_of_scope(answer)
             task = ("# reviewer-scope shared finding tests\nRead-only. Review the following shared-source changes "
                     "and their stated reasons. The diff omits the authorized test statements. Accept only changes "
                     "needed for these findings that preserve all other tests and their effective coverage. "
                     "Return one | File | Verdict | Reason | row per file, with accept or reject.\n" +
-                    "\n".join(packets._finding_line(item) for item in finding_tests["findings"]) + "\n" +
+                    "\n".join(finding_line(item) for item in finding_tests["findings"]) + "\n" +
                     "\n".join(f"File: {p}\nWriter's reason: {reasons[p]}\n{edit['diff']}" for p, edit in regions.items()))
             _, verdicts = self._formatted(actor, "reviewer-scope-integration", root, "reviewer-scope", task,
-                                          lambda text: packets.parse_scope_review(text, regions), read_only=True)
+                                          lambda text: parse_scope_review(text, regions), read_only=True)
             details["finding_region_review"] = {
                 p: {**regions[p], "why": reasons[p], "verdict": v.verdict, "reason": v.reason}
                 for p, v in verdicts.items()}
@@ -598,11 +619,11 @@ class _Turns:
         if test_first:
             details["test_first_turn"] = test_first["turn_version"]
         if ids is not None:
-            details["rejections"] = packets.parse_rejected_findings(answer, ids)
+            details["rejections"] = parse_rejected_findings(answer, ids)
         if actor.id == "integration" and route_id is None and (
             started.get("integration_pass") is not None or (started.get("step") or "").startswith("pipeline-repair-")
         ):
-            details["product_fixes"] = packets.parse_product_fixes(answer, self.unit_owners.keys())
+            details["product_fixes"] = parse_product_fixes(answer, self.unit_owners.keys())
         before = editable_head if actor.number is None and not finding_tests else None
         check = git.check_merge_resolution if parent else git.check_turn
         unit_files = frozenset(row["path"] for row in (selection or ()) if row["level"] == "unit")
@@ -620,7 +641,7 @@ class _Turns:
         lock_keys = {os.path.normcase(path) for path in locked}
         edits = self._on_main(self._test_first_edits, root, parent, None, required_tests) if self.ctx.test_first else {}
         reviewable = {path: edit for path, edit in edits.items()
-                      if os.path.normcase(path) not in lock_keys and not packets.is_protected_path(path, self.protected_paths)
+                      if os.path.normcase(path) not in lock_keys and not is_protected_path(path, self.protected_paths)
                       and not self._qa_reserved(path) and (not finding_tests or is_test(path))}
         reviewed, dispute_causes = self._review_test_disputes(actor, tasks, root, answer, reviewable)
         dispute_causes += tuple(self._test_first_rejection(path, "Another scope rule protects the locked test")
@@ -651,7 +672,7 @@ class _Turns:
             allowed, _ = self._on_main(self._scope, actor, scope_tasks)
             allowed = {path for path in allowed.union(unit_files, reviewed, repair_files, authorized)
                        if (os.path.normcase(path) not in lock_keys or path in authorized)
-                       and not packets.is_protected_path(path, self.protected_paths) and not self._qa_reserved(path)
+                       and not is_protected_path(path, self.protected_paths) and not self._qa_reserved(path)
                        and (not finding_tests or is_test(path))}
             if not self.ctx.test_first:
                 return check(root, scope=allowed, barrels=(), gate=gate, message=message), ()
@@ -667,7 +688,7 @@ class _Turns:
             causes += tuple({"file": path, "cause": "finding_test_locked", "detail": "Reproduced a final-review finding"}
                            for path in result.files if os.path.normcase(path) in lock_keys)
             causes += tuple({"file": path, "cause": "protected_path", "detail": "Protected by the run's project profile"}
-                            for path in result.files if packets.is_protected_path(path, self.protected_paths))
+                            for path in result.files if is_protected_path(path, self.protected_paths))
             causes += tuple({"file": path, "cause": "qa_journey_scope", "detail": "Reserved for the SQ QA role"}
                             for path in result.files if self._qa_reserved(path))
             if finding_tests:

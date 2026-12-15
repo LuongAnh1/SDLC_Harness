@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const source = readFileSync("sdlc_harness/ops/templates/dashboard.js", "utf8");
+const source = readFileSync("sdlc_server/dashboard/templates/dashboard.js", "utf8");
 const dashboard = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 
 test("maps workflow phases to stable dashboard nodes", () => {

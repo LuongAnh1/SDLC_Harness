@@ -47,7 +47,8 @@ CONTRACT = ("U-2", ["packages/contracts/src/api.ts"], [])
 
 class EdgeTypeTests(unittest.TestCase):
     def test_test_only_design_unit_assigns_its_tests_without_joining_product_groups(self) -> None:
-        from sdlc_harness.agents.execution import packets
+        from sdlc_harness.agents.execution.scope import write_scope
+        from sdlc_harness.agents.execution.turn import turn_test_intents
         from sdlc_harness.agents.plan import planner
 
         path = "apps/api/src/feed.test.ts"
@@ -68,9 +69,9 @@ class EdgeTypeTests(unittest.TestCase):
         plan = pg.build_plan_graph(design, repo, k=3, test_owners=parsed["test_owners"],
                                    test_intents=[{"path": path, "level": "unit", "new": False}])
         task = next(g["group_id"] for g in plan["groups"] if "U-1" in g["units"])
-        self.assertIn(path, packets.write_scope(plan, [task], barrels=[]))
-        self.assertEqual([i["path"] for i in packets.turn_test_intents(plan, [task])], [path])
-        self.assertEqual(packets.write_scope(plan, ["integration"], barrels=[]), {spec})
+        self.assertIn(path, write_scope(plan, [task], barrels=[]))
+        self.assertEqual([i["path"] for i in turn_test_intents(plan, [task])], [path])
+        self.assertEqual(write_scope(plan, ["integration"], barrels=[]), {spec})
         self.assertEqual(plan["checks"]["issues"], [])
 
     def test_types_come_from_packages_and_facts(self) -> None:

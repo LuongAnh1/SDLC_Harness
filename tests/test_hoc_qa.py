@@ -15,12 +15,29 @@ from types import SimpleNamespace
 import pytest
 
 from sdlc_harness.workflows import ASSETS
-from sdlc_harness.agents.execution import qa_packets as packets
+from sdlc_harness.agents.execution.qa import (
+    QA_CONFIG,
+    QA_DENIED_NAMES,
+    QA_LOCAL,
+    QA_SELF_CHECK,
+    QA_VERDICTS,
+    QaProtocolError,
+    REQUIREMENT_FIRST,
+    REVIEW_REQUIREMENT_FIRST,
+    WEB_END_STATE,
+    answer_draft,
+    parse_qa_answer,
+    parse_qa_review,
+    qa_output,
+    qa_packet,
+    review_check_name,
+    review_packet,
+)
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.llm.codex import forbidden_command
+from sdlc_harness.workers.codex import forbidden_command
 from sdlc_harness.workflows.execution.qa import evidence as qa, runtime as runtime
 from sdlc_harness.workflows.execution import flow
-from sdlc_harness.workflows.execution.engine import journal, turns
+from sdlc_harness.workflows.execution.engine import journal
 from sdlc_harness.workflows.execution.qa import stage as qa_stage
 from tests import test_hoc_execution_flow as early
 from tests import test_hoc_execution_flow_late as late
@@ -113,7 +130,7 @@ def test_data_required_ignores_database_units_outside_scenario_path():
 ])
 def test_evidence_checks_layer_step_ids_and_attachments(tmp_path, omit, wrong, codes):
     planned, _ = qa.build_scenarios(REQ, DESIGN, MARKDOWN)
-    choices = packets.parse_qa_answer(answer(), ["SC-1"], {"U-1", "U-2"})["results"]
+    choices = parse_qa_answer(answer(), ["SC-1"], {"U-1", "U-2"})["results"]
     data, code = report(tmp_path, omit=omit, wrong_ref=wrong)
     proof = qa.build_evidence(data, exit_code=code, head="abc", packets=planned, choices=choices,
                               root=tmp_path, output=tmp_path / runtime.OUTPUT, directory=tmp_path / "attachments",
@@ -132,7 +149,7 @@ def test_evidence_checks_layer_step_ids_and_attachments(tmp_path, omit, wrong, c
 @pytest.mark.parametrize("problem", [None, "missing", "ux-error"])
 def test_ux_evidence_copies_measurements_and_reports_capture_errors(tmp_path, problem):
     planned, _ = qa.build_scenarios(REQ, DESIGN, MARKDOWN)
-    choices = packets.parse_qa_answer(answer(), ["SC-1"], {"U-1", "U-2"})["results"]
+    choices = parse_qa_answer(answer(), ["SC-1"], {"U-1", "U-2"})["results"]
     data, code = report(tmp_path)
     attachments = data["suites"][0]["specs"][0]["tests"][0]["results"][0]["attachments"]
     url = "http://localhost/#/editor/draft"
@@ -175,7 +192,7 @@ def test_a_web_step_cites_one_ac(tmp_path):
                                                   {"id": "AC-2", "covers": ["UC-1"], "text": "t", "web": "w"}]}
     design = {**DESIGN, "scenario_paths": [{**DESIGN["scenario_paths"][0], "acs": ["AC-1", "AC-2"]}]}
     planned, _ = qa.build_scenarios(requirement, design, MARKDOWN)
-    choices = packets.parse_qa_answer(answer(), ["SC-1"], {"U-1", "U-2"})["results"]
+    choices = parse_qa_answer(answer(), ["SC-1"], {"U-1", "U-2"})["results"]
     data, code = report(tmp_path)
     data["suites"][0]["specs"][0]["tests"][0]["results"][0]["steps"][0]["title"] = "[AC-1,AC-2] web · two at once"
     proof = qa.build_evidence(data, exit_code=code, head="abc", packets=planned, choices=choices,
@@ -205,7 +222,7 @@ def test_parallel_sq_runs_groups_at_once_and_commits_each_group_alone(workspace)
 
     def group_of(root, role):
         name = f"sc-packets-{role}.json" if role.startswith("qa") else f"review-scenarios-{role.rsplit('-', 1)[1]}.json"
-        facts = json.loads((root / packets.QA_LOCAL / name).read_bytes())
+        facts = json.loads((root / QA_LOCAL / name).read_bytes())
         return sorted(facts.get("scenarios", facts), key=lambda sc: int(sc.split("-")[1]))
 
     def worker(role, root, packet, read_only):
@@ -276,7 +293,7 @@ def _two_groups(workspace, worker, *, scs=4, **extra):
 
 
 def _journeys(root, packet_name, ok_result):
-    facts = json.loads((root / packets.QA_LOCAL / packet_name).read_bytes())
+    facts = json.loads((root / QA_LOCAL / packet_name).read_bytes())
     group = sorted(facts["scenarios"], key=lambda sc: int(sc.split("-")[1]))
     for sc in group:
         early.WRITE(root, f"tests/qa/sc-{sc[3:]}.qa.ts", f"journey {sc}\n")
@@ -312,7 +329,7 @@ def test_reseed_control_runs_the_profile_seed_on_the_sessions_database_behind_a_
     fixture = (ASSETS / "hoc_qa_fixture.ts.txt").read_text(encoding="utf-8")
     checker = (ASSETS / "hoc_qa_source.cjs").read_text(encoding="utf-8")
     assert "export async function reseed()" in fixture and '"reseed"' in checker
-    assert "await reseed()" in packets.qa_packet(["SC-1"], "facts.json", "npx playwright test")
+    assert "await reseed()" in qa_packet(["SC-1"], "facts.json", "npx playwright test")
 
 
 def test_a_design_deviation_that_meets_the_ac_is_listed_not_routed():
@@ -320,10 +337,10 @@ def test_a_design_deviation_that_meets_the_ac_is_listed_not_routed():
     IDs, no product fix is required, and the evidence page lists it."""
 
     row = RESULT + f"| SC-1 | {SPEC} | design_deviation | U-24 requires author while Design omits it; AC-5 holds |\nDONE"
-    parsed = packets.parse_qa_answer(row, ["SC-1"], {"U-1"})
+    parsed = parse_qa_answer(row, ["SC-1"], {"U-1"})
     assert parsed["results"]["SC-1"]["status"] == "design_deviation" and parsed["product_fixes"] == []
-    with pytest.raises(packets.QaProtocolError, match="Design ID"):
-        packets.parse_qa_answer(RESULT + f"| SC-1 | {SPEC} | design_deviation | differs from the design |\nDONE",
+    with pytest.raises(QaProtocolError, match="Design ID"):
+        parse_qa_answer(RESULT + f"| SC-1 | {SPEC} | design_deviation | differs from the design |\nDONE",
                                 ["SC-1"], {"U-1"})
     planned, _ = qa.build_scenarios(REQ, DESIGN, MARKDOWN)
     evidence = {"head": "h", "scenarios": {"SC-1": {**planned["SC-1"], "tests": [], "choice": parsed["results"]["SC-1"]}}}
@@ -346,7 +363,7 @@ def test_parallel_qa_groups_each_get_their_own_app_copy_env(workspace):
     def worker(role, root, packet, read_only):
         kind = base_role(role)
         if kind == "reviewer-qa":
-            facts = json.loads((root / packets.QA_LOCAL / f"review-scenarios-{role.rsplit('-', 1)[1]}.json").read_bytes())
+            facts = json.loads((root / QA_LOCAL / f"review-scenarios-{role.rsplit('-', 1)[1]}.json").read_bytes())
             return REVIEW + "".join(f"| {sc} | AC-{sc[3:]} | satisfied | {sc}-T1-S1 | |\n" for sc in facts)
         return _journeys(root, f"sc-packets-{role}.json", RESULT) if kind == "qa" else None
 
@@ -392,7 +409,7 @@ def _calibrator(calls, browser_mb=700, exit_code=0):
 def _review_or_journeys(role, root):
     kind = base_role(role)
     if kind == "reviewer-qa":
-        facts = json.loads((root / packets.QA_LOCAL / f"review-scenarios-{role.rsplit('-', 1)[1]}.json").read_bytes())
+        facts = json.loads((root / QA_LOCAL / f"review-scenarios-{role.rsplit('-', 1)[1]}.json").read_bytes())
         return REVIEW + "".join(f"| {sc} | AC-{sc[3:]} | satisfied | {sc}-T1-S1 | |\n" for sc in facts)
     return _journeys(root, f"sc-packets-{role}.json", RESULT) if kind == "qa" else None
 
@@ -410,7 +427,7 @@ def test_a_product_fix_repairs_only_the_group_that_asked_for_it(workspace):
         calls.append(role)
         text = _journeys(root, f"sc-packets-{role}.json", RESULT)
         if role == "qa-g2" and calls.count(role) == 1:
-            sc = min(json.loads((root / packets.QA_LOCAL / f"sc-packets-{role}.json").read_bytes())["scenarios"],
+            sc = min(json.loads((root / QA_LOCAL / f"sc-packets-{role}.json").read_bytes())["scenarios"],
                      key=lambda name: int(name.split("-")[1]))
             row = f"| {sc} | tests/qa/sc-{sc[3:]}.qa.ts | "
             text = text.replace(row + "pass |", row + "product_defect |").replace(
@@ -522,7 +539,7 @@ def _paused_once(memory, recovered):
     def worker(role, root, packet, read_only):
         kind = base_role(role)
         if kind == "reviewer-qa":
-            facts = json.loads((root / packets.QA_LOCAL / f"review-scenarios-{role.rsplit('-', 1)[1]}.json").read_bytes())
+            facts = json.loads((root / QA_LOCAL / f"review-scenarios-{role.rsplit('-', 1)[1]}.json").read_bytes())
             return REVIEW + "".join(f"| {sc} | AC-{sc[3:]} | satisfied | {sc}-T1-S1 | |\n" for sc in facts)
         if kind != "qa":
             return None
@@ -563,6 +580,8 @@ def test_the_only_running_group_is_paused_too_and_resumes_once_ram_is_steady(wor
 def test_a_paused_turn_stops_the_run_when_free_ram_never_comes_back(workspace, monkeypatch):
     """Owner 2026-11-30: a paused turn waits at most `_MEMORY_WAIT_SAMPLES` samples (30 min), then the run stops for
     the owner (resume-execution once RAM is free) instead of running on a machine without memory."""
+
+    from sdlc_harness.workflows.execution.engine import turns
 
     monkeypatch.setattr(turns, "_MEMORY_WAIT_SAMPLES", 10)
     monkeypatch.setattr(qa_stage, "_MEMORY_WAIT_SAMPLES", 10)
@@ -612,7 +631,7 @@ def test_calibration_measures_the_free_ram_drop_of_one_browser_visit_and_cleans_
     memory, seen = {"free": 5000}, {}
 
     def command(argv, *, cwd, timeout, env):
-        local = tmp_path / packets.QA_LOCAL
+        local = tmp_path / QA_LOCAL
         seen["files"] = sorted(path.name for path in local.iterdir())
         seen["argv"], seen["web"] = argv, env["SDLC_QA_WEB_URL"]
         for free in (4400, 4100, 4600):  # the browser starts, peaks, then settles
@@ -620,15 +639,15 @@ def test_calibration_measures_the_free_ram_drop_of_one_browser_visit_and_cleans_
             time.sleep(0.1)
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(runtime, "_run_bounded", command)
+    monkeypatch.setattr(runtime, "run_bounded", command)
     monkeypatch.setattr(runtime, "_npx", lambda _failure: "npx")
-    (tmp_path / packets.QA_LOCAL).mkdir(parents=True)
+    (tmp_path / QA_LOCAL).mkdir(parents=True)
     result = runtime.calibrate_browser(tmp_path, {"SDLC_QA_WEB_URL": "http://127.0.0.1:42001"},
                                        probe=lambda: memory["free"], interval=0.02)
     assert result["browser_mb"] == 900 and result["exit_code"] == 0 and result["free_before_mb"] == 5000
     assert seen["files"] == ["calibrate.harness.ts", "playwright.calibrate.config.ts"]
     assert "docs/sdlc-local/qa/playwright.calibrate.config.ts" in seen["argv"] and seen["web"] == "http://127.0.0.1:42001"
-    assert not list((tmp_path / packets.QA_LOCAL).iterdir())  # nothing of the calibration stays in H
+    assert not list((tmp_path / QA_LOCAL).iterdir())  # nothing of the calibration stays in H
 
 
 def test_qa_group_session_gives_each_copy_its_own_read_only_role(tmp_path, monkeypatch):
@@ -657,12 +676,12 @@ def test_qa_group_session_gives_each_copy_its_own_read_only_role(tmp_path, monke
 
     monkeypatch.setattr(copies_module, "app_copies", app_copies)
     monkeypatch.setattr(runtime, "_node", lambda: "fake-node")
-    monkeypatch.setattr(runtime, "_run_bounded", command)
+    monkeypatch.setattr(runtime, "run_bounded", command)
     from sdlc_harness.workflows.execution.qa.resources import BrowserQueue
 
     with runtime.qa_group_session(tmp_path, ["qa-g1", "qa-g2"], store=None, run_id="run",
                                   verification_policy=None, browser_gate=BrowserQueue(probe=lambda: 9000)) as envs:
-        assert (tmp_path / packets.QA_CONFIG).is_file() and (tmp_path / packets.QA_SELF_CHECK).is_file()
+        assert (tmp_path / QA_CONFIG).is_file() and (tmp_path / QA_SELF_CHECK).is_file()
         assert (tmp_path / runtime.QA_BROWSER_SLOT).is_file()  # the QA config's globalSetup takes a browser slot
         assert all(env["SDLC_QA_BROWSER_QUEUE"] == "1" and env["SDLC_QA_CONTROL_URL"] for env in envs.values())
         assert envs["qa-g1"]["SDLC_QA_WEB_URL"] == "http://127.0.0.1:42000"
@@ -674,7 +693,7 @@ def test_qa_group_session_gives_each_copy_its_own_read_only_role(tmp_path, monke
         assert added["DATABASE_URL"].endswith("/run_qa_g3") and added["SDLC_QA_API_URL"] == "http://127.0.0.1:41002"
     assert calls == [("create", "run_qa_g1"), ("create", "run_qa_g2"), ("create", "run_qa_g3"),
                      ("drop", "run_qa_g3"), ("drop", "run_qa_g2"), ("drop", "run_qa_g1")]
-    assert not (tmp_path / packets.QA_CONFIG).exists()
+    assert not (tmp_path / QA_CONFIG).exists()
 
 
 def test_turn_alerts_flag_r4_epoch_3s_slow_groups_and_time_limits():
@@ -896,7 +915,7 @@ def test_qa_evidence_rejects_output_outside_h(tmp_path):
 def test_observability_exemption_only_covers_named_layers(tmp_path):
     planned, _ = qa.build_scenarios(REQ, DESIGN, MARKDOWN)
     declared = RESULT + f"| SC-1 | {SPEC} | not_observable | api: no API observation |\nDONE"
-    choices = packets.parse_qa_answer(declared, ["SC-1"], {"U-1"})["results"]
+    choices = parse_qa_answer(declared, ["SC-1"], {"U-1"})["results"]
     result = {"config": {"rootDir": str(tmp_path / "tests/qa")}, "errors": [], "suites": []}
     proof = qa.build_evidence(result, exit_code=0, head="head", packets=planned, choices=choices,
                               root=tmp_path, output=tmp_path / runtime.OUTPUT, directory=tmp_path / "attachments",
@@ -957,7 +976,7 @@ def test_self_check_accepts_a_failing_journey_of_a_product_defect_sc(tmp_path, m
     from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     planned, _ = qa.build_scenarios(REQ, DESIGN, MARKDOWN)
-    local = tmp_path / packets.QA_LOCAL
+    local = tmp_path / QA_LOCAL
     local.mkdir(parents=True)
     (local / "sc-packets-qa-g1.json").write_text(json.dumps({"scenarios": planned, "unit_ids": ["U-1", "U-2"]}))
     (tmp_path / "tests/qa").mkdir(parents=True)
@@ -973,7 +992,7 @@ def test_self_check_accepts_a_failing_journey_of_a_product_defect_sc(tmp_path, m
 
     monkeypatch.setattr(selfcheck, "_changed", lambda root: [SPEC])
     monkeypatch.setattr(selfcheck, "check_sources", lambda root, files: {file: [] for file in files})
-    monkeypatch.setattr(selfcheck, "_run_bounded", run)
+    monkeypatch.setattr(selfcheck, "run_bounded", run)
     monkeypatch.setattr(selfcheck, "_npx", lambda failure: "npx")
     notes = []
     assert selfcheck.check(tmp_path, "qa-g1", answer=draft, notes=notes) == []
@@ -993,7 +1012,7 @@ def test_self_check_reports_exactly_the_gate_issues(tmp_path, monkeypatch, case)
     from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     planned, _ = qa.build_scenarios(REQ, DESIGN, MARKDOWN)
-    local = tmp_path / packets.QA_LOCAL
+    local = tmp_path / QA_LOCAL
     local.mkdir(parents=True)
     (local / "sc-packets-qa-g1.json").write_text(json.dumps({"scenarios": planned, "unit_ids": ["U-1", "U-2"]}))
     (tmp_path / "tests/qa").mkdir(parents=True)
@@ -1004,7 +1023,7 @@ def test_self_check_reports_exactly_the_gate_issues(tmp_path, monkeypatch, case)
 
     def run(argv, *, cwd, timeout, env):
         runs.append(argv)
-        assert "--config" in argv and packets.QA_CONFIG in argv and any(a.startswith("--output=") for a in argv)
+        assert "--config" in argv and QA_CONFIG in argv and any(a.startswith("--output=") for a in argv)
         body, code = report(tmp_path, omit=("api",) if case == "coverage" else ())
         Path(env["PLAYWRIGHT_JSON_OUTPUT_FILE"]).write_text(json.dumps(body))
         return SimpleNamespace(returncode=code, stdout="", stderr="")
@@ -1013,7 +1032,7 @@ def test_self_check_reports_exactly_the_gate_issues(tmp_path, monkeypatch, case)
     monkeypatch.setattr(selfcheck, "check_sources", lambda root, files: {
         file: [{"code": "QA2", "detail": "`global` is a Node.js global name (line 4)"}] if case == "static" else []
         for file in files})
-    monkeypatch.setattr(selfcheck, "_run_bounded", run)
+    monkeypatch.setattr(selfcheck, "run_bounded", run)
     monkeypatch.setattr(selfcheck, "_npx", lambda failure: "npx")
     issues = selfcheck.check(tmp_path, "qa-g1", answer=draft)
     expected = {"ok": [], "scope": ["QA1 src/a.ts"], "answer": ["QA8 answer"], "coverage": ["QA4 SC-1"],
@@ -1025,52 +1044,52 @@ def test_self_check_reports_exactly_the_gate_issues(tmp_path, monkeypatch, case)
 def test_qa_prompt_names_the_gate_rules_and_the_self_check_tool():
     checker = (ASSETS / "hoc_qa_source.cjs").read_text(encoding="utf-8")
     deny = re.search(r"const deny = new Set\(\[(.*?)\]\)", checker).group(1)
-    assert tuple(re.findall(r'"([^"]+)"', deny)) == packets.QA_DENIED_NAMES
-    packet = packets.qa_packet(["SC-1"], "facts.json", "npx playwright test", role="qa-g2")
-    assert f"python {packets.QA_SELF_CHECK} qa-g2 --answer {packets.answer_draft('qa-g2')}" in packet
-    assert all(name in packet for name in packets.QA_DENIED_NAMES) and "test.step" in packet
-    review = packets.review_packet(["SC-1"], "e.json", "f.json", [SPEC], [])
-    assert packets.REQUIREMENT_FIRST in packet and packets.WEB_END_STATE in packet  # owner 2026-11-30
+    assert tuple(re.findall(r'"([^"]+)"', deny)) == QA_DENIED_NAMES
+    packet = qa_packet(["SC-1"], "facts.json", "npx playwright test", role="qa-g2")
+    assert f"python {QA_SELF_CHECK} qa-g2 --answer {answer_draft('qa-g2')}" in packet
+    assert all(name in packet for name in QA_DENIED_NAMES) and "test.step" in packet
+    review = review_packet(["SC-1"], "e.json", "f.json", [SPEC], [])
+    assert REQUIREMENT_FIRST in packet and WEB_END_STATE in packet  # owner 2026-11-30
     # the reviewer gets its own words: the QA writers' statuses must not read as verdicts (r4 epoch 4)
-    assert packets.REVIEW_REQUIREMENT_FIRST in review and "product_defect" not in review
-    assert all(verdict in review for verdict in packets.QA_VERDICTS)
+    assert REVIEW_REQUIREMENT_FIRST in review and "product_defect" not in review
+    assert all(verdict in review for verdict in QA_VERDICTS)
     # the self-check call in the form that passes G15 (r4 epoch 5: `python -c "import subprocess"` was stopped)
     assert "\n@'\n| SC | AC | Verdict | Steps | Problem |" in review
-    assert f"\n'@ | python {packets.QA_SELF_CHECK} reviewer-qa --review -\n" in review
+    assert f"\n'@ | python {QA_SELF_CHECK} reviewer-qa --review -\n" in review
     shell = '"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '
-    piped = (shell + f"\"@'\n| SC-1 | AC-1 | satisfied | SC-1-T1-S1 | |\n'@ | python {packets.QA_SELF_CHECK} "
+    piped = (shell + f"\"@'\n| SC-1 | AC-1 | satisfied | SC-1-T1-S1 | |\n'@ | python {QA_SELF_CHECK} "
              "reviewer-qa-g1 --review -\"")
     assert forbidden_command(piped) is None  # how Codex records a reviewer's command (sessions without qa)
     assert forbidden_command(shell + '"python -c \\"import subprocess; subprocess.run([\'python\'])\\""') is not None
 
 
 @pytest.mark.parametrize("command,allowed", [
-    (f"npx.cmd playwright test {SPEC} --config {packets.QA_CONFIG}", True),
-    (f"npx.cmd playwright test {SPEC} --config {packets.QA_CONFIG} --list", False),
+    (f"npx.cmd playwright test {SPEC} --config {QA_CONFIG}", True),
+    (f"npx.cmd playwright test {SPEC} --config {QA_CONFIG} --list", False),
     (f"npx.cmd playwright test {SPEC} --config other.ts", False),
-    (f"npx.cmd playwright test tests/e2e/other.spec.ts --config {packets.QA_CONFIG}", False),
+    (f"npx.cmd playwright test tests/e2e/other.spec.ts --config {QA_CONFIG}", False),
     # each command of a chain on its own (owner 2026-11-29): the browser-test part exact, the rest meets the deny rules
-    (f"npx.cmd playwright test {SPEC} --config {packets.QA_CONFIG} && echo later", True),
+    (f"npx.cmd playwright test {SPEC} --config {QA_CONFIG} && echo later", True),
     ('"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rtk proxy python -c \\"import re; '
-     "print(1)\\\"; rtk proxy npx.cmd playwright test " + f'{SPEC} --config {packets.QA_CONFIG}"', True),
+     "print(1)\\\"; rtk proxy npx.cmd playwright test " + f'{SPEC} --config {QA_CONFIG}"', True),
     (f"python -c \"print(1)\"; npx.cmd playwright test {SPEC} --config other.ts", False),
-    (f"npx.cmd playwright test {SPEC} --config {packets.QA_CONFIG}; npx.cmd playwright test tests/e2e/a.spec.ts "
-     f"--config {packets.QA_CONFIG}", False),
-    (f"npx.cmd playwright test {SPEC} --config {packets.QA_CONFIG}; docker ps", False),
+    (f"npx.cmd playwright test {SPEC} --config {QA_CONFIG}; npx.cmd playwright test tests/e2e/a.spec.ts "
+     f"--config {QA_CONFIG}", False),
+    (f"npx.cmd playwright test {SPEC} --config {QA_CONFIG}; docker ps", False),
     # harmless flags (owner 2026-11-29: qa-g5's `--reporter=list` was blocked)
-    (f"npx.cmd playwright test {SPEC} --config {packets.QA_CONFIG} --reporter=list", True),
-    (f'npx.cmd playwright test {SPEC} --config={packets.QA_CONFIG} -g "drafts" -x --workers=1 --timeout 60000', True),
-    (f"npx.cmd playwright test {SPEC} --config {packets.QA_CONFIG} --output=test-results/hoc-qa-qa-g1", True),
-    (f"npx.cmd playwright test {SPEC} --config {packets.QA_CONFIG} --reporter=html", False),
-    (f"npx.cmd playwright test {SPEC} --config {packets.QA_CONFIG} --ui", False),
-    (f"npx.cmd playwright test {SPEC} --config {packets.QA_CONFIG} --debug", False),
-    (f"npx.cmd playwright test {SPEC} --config {packets.QA_CONFIG} --workers=4", False),
-    (f"npx.cmd playwright test {SPEC} --config {packets.QA_CONFIG} --output=elsewhere", False),
+    (f"npx.cmd playwright test {SPEC} --config {QA_CONFIG} --reporter=list", True),
+    (f'npx.cmd playwright test {SPEC} --config={QA_CONFIG} -g "drafts" -x --workers=1 --timeout 60000', True),
+    (f"npx.cmd playwright test {SPEC} --config {QA_CONFIG} --output=test-results/hoc-qa-qa-g1", True),
+    (f"npx.cmd playwright test {SPEC} --config {QA_CONFIG} --reporter=html", False),
+    (f"npx.cmd playwright test {SPEC} --config {QA_CONFIG} --ui", False),
+    (f"npx.cmd playwright test {SPEC} --config {QA_CONFIG} --debug", False),
+    (f"npx.cmd playwright test {SPEC} --config {QA_CONFIG} --workers=4", False),
+    (f"npx.cmd playwright test {SPEC} --config {QA_CONFIG} --output=elsewhere", False),
 ])
 def test_qa_g15_command_is_exact(command, allowed):
     if os.name != "nt":
         command = command.replace("npx.cmd", "npx")
-    assert (forbidden_command(command, e2e_config=packets.QA_CONFIG, qa=True) is None) == allowed
+    assert (forbidden_command(command, e2e_config=QA_CONFIG, qa=True) is None) == allowed
 
 
 def test_qa_session_stages_readonly_fixture_and_drops_role(tmp_path, monkeypatch):
@@ -1091,28 +1110,28 @@ def test_qa_session_stages_readonly_fixture_and_drops_role(tmp_path, monkeypatch
 
     monkeypatch.setattr(runtime, "integration_e2e_session", services)
     monkeypatch.setattr(runtime, "_node", lambda: "fake-node")
-    monkeypatch.setattr(runtime, "_run_bounded", command)
+    monkeypatch.setattr(runtime, "run_bounded", command)
     with runtime.qa_session(tmp_path, store=None, run_id="run", verification_policy=None) as env:
-        contents = (tmp_path / packets.QA_LOCAL / "harness.ts").read_text(encoding="utf-8")
+        contents = (tmp_path / QA_LOCAL / "harness.ts").read_text(encoding="utf-8")
         assert 'pg.types.setTypeParser(1114, v => new Date(v.replace(" ", "T") + "Z"))' in contents
         assert '"BEGIN READ ONLY"' in contents and '"COMMIT"' in contents
         assert env["DATABASE_URL"] == env["SDLC_QA_DATABASE_URL"]
         assert env["DATABASE_URL"].startswith("postgresql://sdlc_qa_") and "secret" not in env.values()
-        config = (tmp_path / packets.QA_CONFIG).read_text(encoding="utf-8")
+        config = (tmp_path / QA_CONFIG).read_text(encoding="utf-8")
         assert 'trace: "on"' in config and "webServer: undefined" in config
-        tool = (tmp_path / packets.QA_SELF_CHECK).read_text(encoding="utf-8")  # the gates, as a tool in the session
+        tool = (tmp_path / QA_SELF_CHECK).read_text(encoding="utf-8")  # the gates, as a tool in the session
         assert "from sdlc_harness.workflows.execution.qa.self_check import main" in tool
         assert repr(os.path.abspath(sys.executable)) in tool  # re-runs itself with the Harness's Python
     assert calls == ["create", "drop"]
-    assert not list((tmp_path / packets.QA_LOCAL).iterdir())
+    assert not list((tmp_path / QA_LOCAL).iterdir())
 
     # A killed run left the Harness's own files: identical text is reused, edited text still stops the session.
     fixture = (ASSETS / "hoc_qa_fixture.ts.txt").read_text(encoding="utf-8")
-    (tmp_path / packets.QA_LOCAL / "harness.ts").write_text(fixture, encoding="utf-8")
+    (tmp_path / QA_LOCAL / "harness.ts").write_text(fixture, encoding="utf-8")
     with runtime.qa_session(tmp_path, store=None, run_id="run", verification_policy=None):
         pass
-    assert not (tmp_path / packets.QA_LOCAL / "harness.ts").exists()
-    (tmp_path / packets.QA_LOCAL / "harness.ts").write_text(fixture + "\n// planted\n", encoding="utf-8")
+    assert not (tmp_path / QA_LOCAL / "harness.ts").exists()
+    (tmp_path / QA_LOCAL / "harness.ts").write_text(fixture + "\n// planted\n", encoding="utf-8")
     with pytest.raises(HarnessError, match="Unexpected existing QA fixture or config"):
         with runtime.qa_session(tmp_path, store=None, run_id="run", verification_policy=None):
             pass
@@ -1184,7 +1203,7 @@ def test_precommit_qa_gates_request_fix(workspace, failure):
     "Summary first.\n|SC|Spec|Status|Evidence|\n|---|---|---|---|\n|SC-1|`tests\\qa\\sc-1.qa.ts`|pass|e|\nDONE",
 ])
 def test_qa_answer_frame_is_light_and_normalised(text):
-    parsed = packets.parse_qa_answer(text, ["SC-1"], ["U-1"])
+    parsed = parse_qa_answer(text, ["SC-1"], ["U-1"])
     assert parsed["results"]["SC-1"]["spec"] == SPEC and parsed["product_fixes"] == []
 
 
@@ -1195,15 +1214,15 @@ def test_qa_answer_frame_is_light_and_normalised(text):
     ("| SC | Spec | Status | Evidence |\n| --- | --- | --- | --- |\n| SC-1 | tests/qa/sc-2.qa.ts | pass | e |\nDONE", "QA3"),
 ])
 def test_qa_answer_rows_stay_strict(text, code):
-    with pytest.raises(packets.QaProtocolError) as error:
-        packets.parse_qa_answer(text, ["SC-1"], ["U-1"])
+    with pytest.raises(QaProtocolError) as error:
+        parse_qa_answer(text, ["SC-1"], ["U-1"])
     assert error.value.code == code
 
 
 def test_qa_review_table_may_sit_among_other_lines():
     steps = {"SC-1": {"SC-1-T1-S1": "passed"}}
     text = "## Verdicts\n\n" + REVIEW + "| SC-1 | AC-1 | satisfied | SC-1-T1-S1 | |\n\nAll checked.\n"
-    assert packets.parse_qa_review(text, {("SC-1", "AC-1")}, steps)[0]["verdict"] == "satisfied"
+    assert parse_qa_review(text, {("SC-1", "AC-1")}, steps)[0]["verdict"] == "satisfied"
 
 
 def test_qa_review_errors_name_the_row_and_the_allowed_verdicts():
@@ -1211,9 +1230,9 @@ def test_qa_review_errors_name_the_row_and_the_allowed_verdicts():
     with pytest.raises(ValueError, match=re.escape(
             "SC-1 AC-1: Verdict 'product_defect' is not allowed; use exactly one of satisfied, not_satisfied, "
             "weak_evidence")):
-        packets.parse_qa_review(REVIEW + "| SC-1 | AC-1 | product_defect | SC-1-T1-S1 | tags shown |\n", pairs, steps)
+        parse_qa_review(REVIEW + "| SC-1 | AC-1 | product_defect | SC-1-T1-S1 | tags shown |\n", pairs, steps)
     with pytest.raises(ValueError, match="SC-1 AC-1: a weak_evidence row must state the problem"):
-        packets.parse_qa_review(REVIEW + "| SC-1 | AC-1 | weak_evidence | SC-1-T1-S1 | |\n", pairs, steps)
+        parse_qa_review(REVIEW + "| SC-1 | AC-1 | weak_evidence | SC-1-T1-S1 | |\n", pairs, steps)
 
 
 def test_a_qa_reviewer_retry_names_what_was_unreadable(workspace, monkeypatch):
@@ -1232,8 +1251,8 @@ def test_a_qa_reviewer_retry_names_what_was_unreadable(workspace, monkeypatch):
         if role == "reviewer-qa":
             reviews.append(packet)
             # the reviewer's own self-check is staged for the batch and reads the table like the gate
-            assert (root / packets.QA_SELF_CHECK).is_file()
-            assert f"python {packets.QA_SELF_CHECK} reviewer-qa-g1 --review -" in packet
+            assert (root / QA_SELF_CHECK).is_file()
+            assert f"python {QA_SELF_CHECK} reviewer-qa-g1 --review -" in packet
             assert selfcheck.check_review(root, "reviewer-qa-g1", review()) == []
             assert selfcheck.check_review(root, "reviewer-qa-g1", review("product_defect")) == [
                 "review: SC-1 AC-1: Verdict 'product_defect' is not allowed; use exactly one of satisfied, "
@@ -1245,7 +1264,7 @@ def test_a_qa_reviewer_retry_names_what_was_unreadable(workspace, monkeypatch):
     late.advance(ctx, "base_done", "wave_done", "integration_done", "final_review_done", "execution_review_pending")
     assert len(reviews) == 2 and reviews[1].startswith("Format-only retry")
     assert "The Harness could not read your answer: SC-1 AC-1: Verdict 'product_defect' is not allowed" in reviews[1]
-    assert not (workspace[2] / packets.QA_SELF_CHECK).exists()  # gone with the batch
+    assert not (workspace[2] / QA_SELF_CHECK).exists()  # gone with the batch
     # the reviewer's copy of each image carries its step (owner 2026-11-30: r4 epoch 4 reviewer g2 mixed up images)
     assert ("qa-0-initial-SC-1-T1-S1-screenshot.png", "SC-1-T1-S1 | screenshot at the end of the step") in labels
 
@@ -1299,9 +1318,9 @@ def test_reviewer_self_check_reads_the_table_from_standard_input(tmp_path, monke
     import io
     from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
-    local = tmp_path / packets.QA_LOCAL
+    local = tmp_path / QA_LOCAL
     local.mkdir(parents=True)
-    (local / packets.review_check_name("reviewer-qa-g2")).write_text(json.dumps(
+    (local / review_check_name("reviewer-qa-g2")).write_text(json.dumps(
         {"pairs": [["SC-1", "AC-1"]], "steps": {"SC-1": {"SC-1-T1-S1": "passed"}}, "exemptions": []}))
     monkeypatch.chdir(tmp_path)
     for table, code, said in [(review(), 0, "OK: the Harness gates pass for reviewer-qa-g2\n"),
@@ -1315,7 +1334,7 @@ def test_reviewer_self_check_reads_the_table_from_standard_input(tmp_path, monke
 @pytest.mark.parametrize("mode", ["--ux-review", "--ux-recheck"])
 def test_ux_self_check_reviewer_reads_staged_facts_and_stdin(tmp_path, monkeypatch, capsys, mode):
     import io
-    from sdlc_harness.agents.execution.ux_packets import UX_CHECK
+    from sdlc_harness.agents.execution.ux import UX_CHECK
     from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     check = tmp_path / UX_CHECK
@@ -1342,7 +1361,7 @@ def test_ux_self_check_reviewer_reads_staged_facts_and_stdin(tmp_path, monkeypat
 
 
 def test_ux_self_check_fixes_reads_draft_and_runs_scope_gate_on_changed_files(tmp_path, monkeypatch, capsys):
-    from sdlc_harness.agents.execution.ux_packets import UX_CHECK
+    from sdlc_harness.agents.execution.ux import UX_CHECK
     from sdlc_harness.workflows.execution.qa import self_check as selfcheck
 
     check = tmp_path / UX_CHECK
@@ -1403,7 +1422,7 @@ def test_sq_reviews_and_routes_product_fixes(workspace, verdict):
         if role == "qa":
             counts[role] += 1
             assert "\n## Product fixes\n" in packet
-            facts = json.loads((root / packets.QA_LOCAL / "sc-packets-qa-g1.json").read_bytes())
+            facts = json.loads((root / QA_LOCAL / "sc-packets-qa-g1.json").read_bytes())
             assert facts["scenarios"]["SC-1"]["data_units"] == ["U-1"]
             if verdict != "flaky" or counts[role] == 1:
                 early.WRITE(root, SPEC, f"journey {counts[role]}\n")
@@ -1413,9 +1432,9 @@ def test_sq_reviews_and_routes_product_fixes(workspace, verdict):
         if role == "reviewer-qa":
             assert read_only
             counts[role] += 1
-            facts = json.loads((root / packets.QA_LOCAL / "review-scenarios-g1.json").read_bytes())
+            facts = json.loads((root / QA_LOCAL / "review-scenarios-g1.json").read_bytes())
             assert facts["SC-1"]["data_units"] == ["U-1"]
-            evidence = json.loads((root / packets.QA_LOCAL / "review-evidence-g1.json").read_bytes())
+            evidence = json.loads((root / QA_LOCAL / "review-evidence-g1.json").read_bytes())
             image = evidence["SC-1"]["tests"][0]["steps"][0]["attachments"]["screenshot"]
             assert (root / image).is_file()
             first = {"flaky": "weak_evidence", "failed_journey": "satisfied"}.get(verdict, verdict)
@@ -1482,7 +1501,7 @@ def test_a_non_budget_stop_resumes_in_place_and_the_reviewer_gets_a_readable_vie
             early.WRITE(root, SPEC, "journey\n")
             return answer()
         if role == "reviewer-qa":
-            readable = (root / packets.QA_LOCAL / "review-evidence-g1.md").read_text(encoding="utf-8")
+            readable = (root / QA_LOCAL / "review-evidence-g1.md").read_text(encoding="utf-8")
             assert "## SC-1" in readable and "SC-1-T1-S1" in readable and "review-evidence-g1.md" in packet
             if len(stopped) < 3:  # G15 hands a turn back twice; the third block stops the run
                 stopped.append(True)
@@ -1549,7 +1568,7 @@ def test_a_g15_block_hands_the_turn_back_to_the_agent_twice_then_stops(workspace
     checked = [row for row in early.events(ctx) if row["type"] == "QaTurnChecked"]
     assert [row["status"] for row in checked] == ["accepted"]  # a G15 block is not a gate rejection
     assert all(packet.startswith("G15: the Harness stopped") and "leave Docker" in packet for packet in turns[1:])
-    assert f"--output={packets.qa_output('qa-g1')}" in turns[0]  # each group runs into its own output directory
+    assert f"--output={qa_output('qa-g1')}" in turns[0]  # each group runs into its own output directory
     sent = [note for role, note in ctx.worker.continuations if base_role(role) == "qa"]
     assert sent[0] is None and all(note.startswith("G15: the Harness stopped") for note in sent[1:])
     measured = [row for row in early.events(ctx) if row["type"] == "TurnMeasured" and base_role(row["role"]) == "qa"]

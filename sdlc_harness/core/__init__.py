@@ -1,30 +1,18 @@
-﻿"""Kiểu cấu hình và lỗi nền tảng dùng chung toàn Harness.
+"""Cung cấp `HarnessError` và các tiện ích nền của Harness.
 
-Core chỉ chứa primitive ít phụ thuộc như Settings, schema cấu hình và
-``HarnessError``. Import cấu hình được lazy-load để tránh vòng phụ thuộc với
-``profiles``; logic workflow hoặc adapter bên ngoài không thuộc package này.
+    `errors.py` định nghĩa lỗi nghiệp vụ dùng chung cho CLI và HTTP.
+    `coerce.py` đọc đối tượng và danh sách từ dữ liệu JSON.
+    `console.py` đặt mã hóa đầu ra cho công cụ tự kiểm.
+    `run_state.py` quản lý phiên bản trạng thái và các khóa ghim của Phase 4.
+    `process.py` chạy lệnh có thời hạn và dừng cây tiến trình.
+    `config.py` xác định cấu hình có hiệu lực cho mỗi lời gọi.
+    `config_schema.py` khai báo và kiểm giá trị từng trường cấu hình.
+    `runtime_config.py` đọc và ghi các giá trị cấu hình riêng của runtime.
+
+Năm module đầu chỉ dùng thư viện chuẩn hoặc module cùng package.
+Nhóm cấu hình dùng `profiles` để kiểm profile.
 """
-
-from typing import TYPE_CHECKING, Any
 
 from .errors import HarnessError
 
-if TYPE_CHECKING:
-    from .config import Settings
-
-__all__ = ["Settings", "load_settings", "repo_root", "HarnessError"]
-
-
-def __getattr__(name: str) -> Any:
-    """Giữ public import cũ mà không tạo vòng core.config -> profiles -> core."""
-
-    if name in {"Settings", "load_settings", "repo_root"}:
-        from .config import Settings, load_settings, repo_root
-
-        exports = {
-            "Settings": Settings,
-            "load_settings": load_settings,
-            "repo_root": repo_root,
-        }
-        return exports[name]
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__all__ = ["HarnessError"]

@@ -1,4 +1,4 @@
-"""Console output for the self-check tools agents run in their sessions."""
+"""Đặt đầu ra chuẩn và đầu lỗi về UTF-8 để agent đọc được kết quả tự kiểm trên Windows."""
 
 from __future__ import annotations
 

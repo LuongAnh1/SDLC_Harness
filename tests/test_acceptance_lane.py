@@ -19,13 +19,14 @@ import pytest
 from sdlc_harness.application import ApplicationCommand, ApplicationReadService, ApplicationService
 from sdlc_harness.application.action_specs import ACTION_SPECS
 from sdlc_harness.core.config import load_settings
-from sdlc_harness.llm.phase_worker import pin_phase_worker
+from sdlc_harness.workers.phase import pin_phase_worker
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore, emit_current
-from sdlc_harness.interfaces.cli import build_parser, command_from_args
-from sdlc_harness.llm.types import LlmCompletion
-from sdlc_harness.llm.codex import CodexTurn
-from sdlc_harness.profiles import CURRENT_CONTRACT_PINS, build_profile_snapshot
+from sdlc_harness.cli import build_parser, command_from_args
+from sdlc_harness.workers.answers import LlmCompletion
+from sdlc_harness.workers.codex import CodexTurn
+from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS
+from sdlc_harness.profiles import build_profile_snapshot
 from sdlc_harness.storage import RuntimeStore
 from sdlc_harness.workflows.acceptance import lane as lane
 from sdlc_harness.workflows.design import flow as design
@@ -278,7 +279,7 @@ def test_collect_baseline_facts_uses_pinned_tree_and_seeded_database_without_api
     monkeypatch.setattr(acceptance_runtime, "verification_stage_policy_from_snapshot", lambda *a, **kw: policy)
     monkeypatch.setattr(acceptance_runtime, "resolve_verification_stage_specs", lambda *a, **kw: [ready, seed])
     monkeypatch.setattr(acceptance_runtime, "seed_argv", lambda *a, **kw: ["seed"])
-    monkeypatch.setattr(acceptance_runtime, "_run_scoped_env", lambda run_id: {"DATABASE_URL": admin_url})
+    monkeypatch.setattr(acceptance_runtime, "run_scoped_env", lambda run_id: {"DATABASE_URL": admin_url})
     monkeypatch.setattr(acceptance_runtime, "_baseline_worktree", worktree)
     monkeypatch.setattr(acceptance_runtime, "_database", lambda root, url, action, template, name: actions.append((action, name)))
     monkeypatch.setattr(acceptance_runtime, "_must_run", record_stage)
@@ -774,7 +775,7 @@ def test_design_approval_starts_the_lane_before_design_only_when_enabled(rig, mo
 
 def test_spawn_uses_detached_cli_and_a_lane_log(rig, monkeypatch):
     def launch(argv, **kwargs):
-        assert argv[1:4] == ["-m", "sdlc_harness.interfaces.cli", "acceptance-lane"]
+        assert argv[1:4] == ["-m", "sdlc_harness.cli", "acceptance-lane"]
         assert argv[4:] == ["--run-id", RUN, "--runtime-root", str(rig.store.runtime_root)]
         assert kwargs["cwd"] == rig.store.repo_root
         assert kwargs.get("start_new_session") or kwargs.get("creationflags")

@@ -14,9 +14,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from ...agents.execution import agent_state as states
-from ...agents.execution import merge_queue as git
-from ...agents.execution import packets
+from .engine import agent_state as states
+from .engine import merge_queue as git
+from ...agents.execution.review import (
+    parse_base_review,
+    parse_finding_recheck,
+    reviewer_base_packet,
+    reviewer_base_recheck_packet,
+)
 from .agent_tools import turn_selfcheck as hoc_turn_selfcheck
 from .engine.shared import _Actor, _S5_SCOPE_REVIEW_LIMIT, _Stopped, _TestFirstChecked, _now
 
@@ -87,8 +92,8 @@ class _BaseStage:
             units = actor.units["base"]
             _, findings = self._formatted(
                 actor, "reviewer-base", self.h, "reviewer-base",
-                packets.reviewer_base_packet(units, ref, test_first_ref=self._stage_test_first(base=True)),
-                lambda text: packets.parse_base_review(text, units, self.ctx.known_ids), read_only=True,
+                reviewer_base_packet(units, ref, test_first_ref=self._stage_test_first(base=True)),
+                lambda text: parse_base_review(text, units, self.ctx.known_ids), read_only=True,
             )
             self._save(base_findings=findings)
         disposition = self.record.get("base_disposition")
@@ -135,8 +140,8 @@ class _BaseStage:
         self_check = hoc_turn_selfcheck.stage(self.ctx.worktrees, actor.number, recheck_findings=ids)
         _, verdicts = self._formatted(
             actor, "reviewer-base", self.h, "base_recheck",
-            packets.reviewer_base_recheck_packet(findings, before=before, head=head, diff_ref=ref) + self_check,
-            lambda text: packets.parse_finding_recheck(text, ids), read_only=True,
+            reviewer_base_recheck_packet(findings, before=before, head=head, diff_ref=ref) + self_check,
+            lambda text: parse_finding_recheck(text, ids), read_only=True,
         )
         if git._clean_head(self.h) != head:
             raise _Stopped("The read-only base recheck changed H")

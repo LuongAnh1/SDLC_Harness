@@ -12,7 +12,14 @@ from urllib.parse import unquote
 
 import pytest
 
-from sdlc_harness.agents.execution import ux_packets as packets
+from sdlc_harness.agents.execution.qa import QA_CONFIG, parse_qa_answer
+from sdlc_harness.agents.execution.ux import (
+    OUTSIDE_WEB,
+    TEST_CHANGES,
+    UX_CHECK,
+    UX_FINDINGS_WITH_KIND,
+    check_ux_files,
+)
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.workflows.acceptance import lane as lane
@@ -42,8 +49,8 @@ AX = {"id": "listitem", "impact": "serious", "help": "Use a list", "helpUrl": "h
 def test_sa_keeps_sq_journeys_out_of_the_su_write_scope():
     files = ["tests/qa/sc-1.qa.ts", "tests/e2e/editor.spec.ts"]
     rows = [{"files": files, "status": "fixed"}]
-    assert not packets.check_ux_files(files, rows, web_package=WEB)
-    issues = packets.check_ux_files(files, rows, web_package=WEB, acceptance=True)
+    assert not check_ux_files(files, rows, web_package=WEB)
+    issues = check_ux_files(files, rows, web_package=WEB, acceptance=True)
     assert [(issue["file"], issue["code"]) for issue in issues] == [(files[0], "UX1")]
 
 
@@ -123,8 +130,8 @@ def make_su(workspace, monkeypatch):
                 return original.turn(role=role, task=task, read_only=read_only, **kwargs)
             state.calls.append((role, task, read_only, mcp))
             state.turns.append({"role": role, "env": kwargs.get("env"), "timeout": kwargs.get("timeout"),
-                                "qa_config": (root / sq.packets.QA_CONFIG).is_file()})
-            data = json.loads((root / packets.UX_CHECK).read_bytes())
+                                "qa_config": (root / QA_CONFIG).is_file()})
+            data = json.loads((root / UX_CHECK).read_bytes())
             rechecking = "## Recheck: round " in task
             assert read_only == (role == "reviewer-ux")
             if rechecking:
@@ -141,7 +148,7 @@ def make_su(workspace, monkeypatch):
                 verdict = next(state.verdicts, "resolved")
                 result = answers.recheck(*((ident, verdict, "comparison") for ident in data["ux_ids"]))
                 if data["test_files"]:
-                    result += "\n\n" + answers.table("Test changes", packets.TEST_CHANGES,
+                    result += "\n\n" + answers.table("Test changes", TEST_CHANGES,
                                                       *((file, "kept", "") for file in data["test_files"]))
             else:
                 result = answers.review(answers.FINDING)
@@ -168,7 +175,7 @@ def make_su(workspace, monkeypatch):
             execution._stage_start("SQ")
             execution._stage_finish("SQ")
             planned, _ = hoc_qa.build_scenarios(sq.REQ, DESIGN, sq.MARKDOWN)
-            choices = sq.packets.parse_qa_answer(sq.answer(), ["SC-1"], {"U-1", "U-2"})["results"]
+            choices = parse_qa_answer(sq.answer(), ["SC-1"], {"U-1", "U-2"})["results"]
             raw, code = sq.report(root)
             evidence = hoc_qa.build_evidence(raw, exit_code=code, head=head, packets=planned, choices=choices,
                                              root=root, output=root / QA_OUTPUT, directory=execution.dir / "sq",
@@ -260,7 +267,7 @@ def _seed_acceptance(rig, monkeypatch, route):
     acceptance._append("StepFinished", sha=acceptance._head())
 
     planned, _ = hoc_qa.build_scenarios(sq.REQ, DESIGN, sq.MARKDOWN)
-    choices = sq.packets.parse_qa_answer(sq.answer(), ["SC-1"], {"U-1", "U-2"})["results"]
+    choices = parse_qa_answer(sq.answer(), ["SC-1"], {"U-1", "U-2"})["results"]
 
     def run_suite(where, test_root, checks, *, head, directory, extra_env, **kwargs):
         assert test_root == acceptance.root and checks[0]["id"] == "AC-1.1"
@@ -297,7 +304,7 @@ def test_su_lane_separates_owner_findings_and_routes_acceptance_repairs(make_su,
             return None
         if "## Recheck:" in prompt:
             return answers.recheck(("UX-1", "resolved", "Both views passed")) + "\n\n" + answers.table(
-                "UX findings", packets.UX_FINDINGS_WITH_KIND,
+                "UX findings", UX_FINDINGS_WITH_KIND,
                 ("UX-3", "behavior", next(iter(data["pages"])), next(iter(data["steps"].values()))[0], "desktop", "Owner decision", "Change navigation"),
             )
         page = next(iter(data["pages"]))
@@ -305,8 +312,8 @@ def test_su_lane_separates_owner_findings_and_routes_acceptance_repairs(make_su,
         findings = [("UX-2", "behavior", page, step, "desktop", "Publish behavior", behavior)]
         if route != "behavior_only":
             findings.insert(0, ("UX-1", "presentation", page, step, "phone", "Narrow form", "Adjust spacing"))
-        return answers.table("UX findings", packets.UX_FINDINGS_WITH_KIND, *findings) + "\n\n" + answers.table(
-            "Outside web", packets.OUTSIDE_WEB,
+        return answers.table("UX findings", UX_FINDINGS_WITH_KIND, *findings) + "\n\n" + answers.table(
+            "Outside web", OUTSIDE_WEB,
         )
 
     reports = [(False, False)] if route == "behavior_only" else [(False, False), (False, True), (False, False)]
@@ -506,7 +513,7 @@ def test_a_weakened_web_test_reopens_its_finding_even_after_a_resolved_verdict(m
             return answers.fixes(("UX-1", "fixed", f"{FILE}, {WEB_TEST}", "updated UI"))
         if "## Recheck: round 1" in packet:
             return (answers.recheck(("UX-1", "resolved", "")) + "\n\n"
-                    + answers.table("Test changes", packets.TEST_CHANGES, (WEB_TEST, "weakened", "lost a check")))
+                    + answers.table("Test changes", TEST_CHANGES, (WEB_TEST, "weakened", "lost a check")))
         return None
 
     rig = make_su(callback=worker)

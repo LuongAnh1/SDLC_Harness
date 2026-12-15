@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from sdlc_harness.workflows.run_intake import RunIntake
+from sdlc_sync.command import sync_run
 
 
 def saved_checkpoint(settings, checkpoint):
@@ -22,4 +23,4 @@ def saved_checkpoint(settings, checkpoint):
              "current_phase": status, "allowed_next_actions": ["get_status", "sync_run"],
              "pending_checkpoint": {"type": checkpoint}, "latest_artifacts": artifacts}
     intake.store.write_state(state)
-    return intake.sync_run(run_id=run_id)
+    return sync_run(settings, run_id=run_id, state=state)

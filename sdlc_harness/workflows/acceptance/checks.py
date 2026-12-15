@@ -13,7 +13,7 @@ dung check và cách phân loại lỗi."""
 from collections.abc import Collection
 import re
 
-from ...agents.execution.qa_packets import _cells, find_table
+from ...agents.execution.qa import _cells, find_table
 
 AC_ID = re.compile(r"AC-[1-9]\d*")
 _CHECK_ID = r"(?P<ac_id>AC-[1-9]\d*)\.[1-9]\d*"

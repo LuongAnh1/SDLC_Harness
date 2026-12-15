@@ -1,4 +1,11 @@
-"""Application service đọc và cập nhật cấu hình runtime an toàn."""
+"""Cung cấp cho API thao tác đọc, cập nhật và đặt lại cấu hình runtime.
+
+Bản hiển thị cho biết giá trị có hiệu lực và nguồn của nó. Khi ghi, dịch vụ kiểm
+quyền sửa của từng trường rồi đọc lại cấu hình để trả kết quả.
+
+    `ConfigurationService.snapshot` → `resolve_config`
+    `ConfigurationService.update` → `_require_editable` → `normalize_config_value` → `RuntimeConfigStore.update`
+    `ConfigurationService.reset` → `RuntimeConfigStore.reset` → `_mutation_snapshot`"""
 
 from __future__ import annotations
 

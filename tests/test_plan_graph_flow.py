@@ -14,9 +14,9 @@ from unittest.mock import patch
 
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.llm.types import LlmCompletion
-from sdlc_harness.llm.phase_worker import phase_worker, pin_phase_worker
-from sdlc_harness.llm.step_review import LlmStepReviewRequired
+from sdlc_harness.workers.answers import LlmCompletion
+from sdlc_harness.workers.phase import phase_worker, pin_phase_worker
+from sdlc_harness.workers.step_review import LlmStepReviewRequired
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.repo_context.plan_facts import RepoFacts
 from sdlc_harness.workflows.plan import flow as flow

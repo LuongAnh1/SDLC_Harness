@@ -1,4 +1,5 @@
-"""Mô hình command dùng chung cho các transport của SDLC Harness."""
+"""Đóng gói lệnh từ CLI và HTTP để chuyển cho `ApplicationService`.
+`ApplicationCommand` giữ tên lệnh, đối số, cấu hình ghi đè và thư mục runtime của lần gọi."""
 
 from __future__ import annotations
 

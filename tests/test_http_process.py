@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from sdlc_harness.interfaces.http import main
+from sdlc_server.http import main
 
 
 class HttpProcessEntrypointTests(unittest.TestCase):
@@ -23,8 +23,8 @@ class HttpProcessEntrypointTests(unittest.TestCase):
                 "SDLC_API_TOKEN": "process-token",
             },
             clear=False,
-        ), patch("sdlc_harness.interfaces.http.create_server", return_value=sentinel) as create_server, patch(
-            "sdlc_harness.interfaces.http.serve_forever",
+        ), patch("sdlc_server.http.create_server", return_value=sentinel) as create_server, patch(
+            "sdlc_server.http.serve_forever",
             return_value=0,
         ) as serve_forever:
             exit_code = main(

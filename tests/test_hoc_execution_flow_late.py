@@ -399,8 +399,8 @@ def test_s5_scope_limit_counts_four_verdicts_across_resume(workspace):
 
 
 def test_pipeline_repair_keeps_existing_smoke_assertions_and_routes_product_defect(workspace):
-    from sdlc_harness.profiles import build_verification_stage_policy_version
-    from sdlc_harness.profiles.verification import BROWSER_STAGE_POLICY_VERSION
+    from sdlc_harness.verification.policy import build_verification_stage_policy_version
+    from sdlc_harness.verification.policy import BROWSER_STAGE_POLICY_VERSION
 
     _, _, h, _ = workspace
     smoke = "packages/db/src/smoke.ts"

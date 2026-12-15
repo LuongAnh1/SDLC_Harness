@@ -1,13 +1,15 @@
-"""H-OC Phase 3: the repository facts the Plan graph needs, read mechanically from the worktree and the profile.
+"""Đọc dữ kiện từ worktree và profile đã ghim để Phase 3 phân loại các cạnh trong Plan.
 
-The Plan graph (`agents/plan/task_graph.py`) types every Design `Uses` edge from these facts, never from unit
-names: which package a file belongs to and which packages its code may import (workspace `package.json`), which files a
-verification stage runs as a whole-system check (stage commands followed through npm scripts, plus the e2e component),
-which files feed a code generator and who compiles against the output (the profile's generated-source preparation),
-which files are pure re-export barrels, and which middleware a unit's code is mounted in front of (candidates for a
-`reliance` edge the Planner keeps or drops).
+`agents/plan/task_graph.py` phân loại quan hệ `Uses` của Design theo bằng chứng trong repo. Dữ kiện gồm
+package sở hữu file, các phụ thuộc trong `package.json`, file chạy kiểm toàn hệ (kể cả e2e),
+đầu vào sinh mã và package dùng kết quả, cùng các module chỉ xuất lại tên từ nơi khác.
+Thứ tự middleware cho biết cạnh `reliance` nào cần Planner quyết định giữ hoặc bỏ.
 
-Plan `docs/maintenance/2026-11-27-h-oc-phase3-plan-graph.md` sections 2.2, 2.3 and 10.1-10.2.
+    `repo_facts_for_profile` → `build_repo_facts` → `RepoFacts`
+    `stage_entry_files` → lần theo script npm để tìm file được chạy
+    `reliance_candidates` → `after_mount_middleware` → các cạnh đề xuất cho Planner
+
+Xem các mục 2.2, 2.3 và 10.1–10.2 trong `docs/maintenance/2026-11-27-h-oc-phase3-plan-graph.md`.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ import shlex
 
 from .landscape import after_mount_middleware
 from .providers import _IMPORT, _REEXPORT, _defining_file, _imported_names, _resolve_specifier, _workspace_packages
-from .runtime_config import _workspaces
+from .manifests import package_workspaces
 
 PLAN_FACTS_SCHEMA_VERSION = "plan_repo_facts_v1"
 CHECK_COMPONENT_IDS = ("e2e",)
@@ -143,7 +145,7 @@ def build_repo_facts(
     root = target_path.resolve()
     files_by_unit = {unit: [clean_path(path) for path in paths] for unit, paths in unit_files.items()}
     all_files = sorted({path for paths in files_by_unit.values() for path in paths})
-    workspaces = _workspaces(root)
+    workspaces = package_workspaces(root)
     dirs = sorted({posixpath.dirname(str(item["manifest"])) for item in workspaces})
     names = {str(item["name"]): posixpath.dirname(str(item["manifest"])) for item in workspaces if item.get("name")}
     imports = {
@@ -196,8 +198,8 @@ def repo_facts_for_profile(
 ) -> RepoFacts:
     """`build_repo_facts` fed from the pinned project profile and its verification registry."""
 
-    from ..profiles import build_verification_stage_policy
-    from ..profiles.planning import DATABASE_SCHEMA_ROOT, DATABASE_SCHEMA_SUFFIXES
+    from ..verification.policy import build_verification_stage_policy
+    from ..profiles.registry import DATABASE_SCHEMA_ROOT, DATABASE_SCHEMA_SUFFIXES
     from ..profiles.registry import get_language_profile, get_project_profile
     from ..verification.registry import resolve_verification_preparation_specs, resolve_verification_stage_specs
 

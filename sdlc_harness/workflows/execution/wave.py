@@ -16,8 +16,8 @@ from contextvars import copy_context
 from dataclasses import asdict
 from queue import Empty
 
-from ...agents.execution import agent_state as states
-from ...agents.execution import merge_queue as git
+from .engine import agent_state as states
+from .engine import merge_queue as git
 from .engine.journal import _counts, _set_aside
 from .engine.shared import _Actor, _Checked, _FIX_BUDGET, _S5_SCOPE_REVIEW_LIMIT, _Stopped, _TestFirstChecked, _now
 

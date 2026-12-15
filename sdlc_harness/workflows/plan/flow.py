@@ -22,9 +22,9 @@ from ...agents.plan import task_graph as pg
 from ...agents.plan import planner as pp
 from ...core.config import Settings
 from ...core.errors import HarnessError
-from ...llm.types import LlmCompletion
-from ...llm.phase_worker import phase_worker
-from ...llm.step_review import ReviewableLlmClient
+from ...workers.answers import LlmCompletion
+from ...workers.phase import phase_worker
+from ...workers.step_review import ReviewableLlmClient
 from ...repo_context.plan_facts import RepoFacts, repo_facts_for_profile
 from ...storage.runtime import RuntimeStore
 from .. import phase_self_check

@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ...llm.phase_worker import require_phase_worker_pin
+from ...workers.phase import require_phase_worker_pin
 from ...core.errors import HarnessError
 from ...storage.runtime import utc_now_iso
 from ..run_intake import ALLOWED_REQUIREMENT_DRAFTING_ACTIONS, RunIntake

@@ -1,10 +1,9 @@
-"""How one more copy of a target app runs next to the main one, per project profile (owner 2026-11-29).
+"""Khai báo cách chạy bản sao ứng dụng theo profile cho các nhóm QA song song (quyết định ngày 29-11-2026).
 
-Parallel QA groups must not share what they write (database rows, API state), so each group gets its own database
-copy, API and web build. Which environment variables set a port, the CORS origin, the API address of a web build or
-the database is repository knowledge: it belongs to the profile, never to the Harness code. The values below are the
-`typescript_fullstack_v1` conventions shared by the SDLC_Target_TypeScript skeleton and the repositories built on it
-(API: `API_HOST` / `API_PORT` / `WEB_ORIGIN` / `DATABASE_URL`; web: Vite, `VITE_API_BASE_URL` at build time).
+Mỗi nhóm dùng DB, API và bản dựng web riêng để dữ liệu ghi của các nhóm độc lập.
+Các tên biến do profile quy định. Profile `typescript_fullstack_v1` theo quy ước
+của SDLC_Target_TypeScript và các repo xây từ đó: `API_HOST`, `API_PORT`, `WEB_ORIGIN`,
+`DATABASE_URL` cho API và `VITE_API_BASE_URL` lúc Vite dựng web.
 """
 
 from __future__ import annotations

@@ -22,10 +22,10 @@ import time
 from urllib.request import urlopen
 from uuid import uuid4
 
-from ....agents.execution.qa_packets import QA_LOCAL
+from ....agents.execution.qa import QA_LOCAL
 from ....core.errors import HarnessError
-from ....llm.codex import CodexMcp
-from ....verification.runner import _run_bounded
+from ....workers.codex import CodexMcp
+from ....core.process import run_bounded
 from ..engine.e2e import integration_e2e_session
 from ..qa.control import control_server, seed_argv
 from ..qa.copies import _stop, _wait_up, pick_ports
@@ -69,7 +69,7 @@ def _chrome(root: Path, node: Path, run_id: str) -> Path:
             return path
 
     try:
-        result = _run_bounded([str(node), "-e", "console.log(require('@playwright/test').chromium.executablePath())"],
+        result = run_bounded([str(node), "-e", "console.log(require('@playwright/test').chromium.executablePath())"],
                               cwd=str(root), env=dict(os.environ), timeout=30)
         if not result.returncode and result.stdout.strip():
             path = Path(result.stdout.strip())

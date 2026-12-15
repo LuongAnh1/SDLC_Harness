@@ -7,8 +7,13 @@ import json
 import unittest
 
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.profiles import (
+from sdlc_harness.workflows.retirement import (
     CURRENT_CONTRACT_PINS,
+    public_allowed_actions,
+    public_run_summary,
+    retired_contract_pins,
+)
+from sdlc_harness.profiles import (
     ComponentProfile,
     LanguageProfile,
     PROFILE_SNAPSHOT_VERSION,
@@ -16,16 +21,13 @@ from sdlc_harness.profiles import (
     ProfileSnapshotV1,
     ProjectProfile,
     build_profile_snapshot,
-    build_verification_stage_policy,
     get_language_profile,
     get_project_profile,
     list_project_profile_ids,
     profile_status_metadata,
-    public_allowed_actions,
-    public_run_summary,
     read_profile_snapshot,
-    retired_contract_pins,
 )
+from sdlc_harness.verification.policy import build_verification_stage_policy
 
 
 def _language() -> LanguageProfile:

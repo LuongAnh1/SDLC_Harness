@@ -1,4 +1,4 @@
-"""Lenient readers for JSON-shaped values: wrong types become empty, never an error."""
+"""Đọc đối tượng hoặc danh sách đối tượng từ dữ liệu JSON, trả về giá trị rỗng tương ứng khi sai kiểu."""
 
 from __future__ import annotations
 
@@ -15,12 +15,6 @@ def dict_copies(value: object) -> list[dict[str, Any]]:
     """Shallow copies of the dict elements of a list; anything else is []."""
 
     return [dict(item) for item in value if isinstance(item, dict)] if isinstance(value, list) else []
-
-
-def string_items(value: object) -> list[str]:
-    """The non-blank elements of a list as stripped strings; anything else is []."""
-
-    return [str(item).strip() for item in value if str(item).strip()] if isinstance(value, list) else []
 
 
 def dict_value(value: object) -> dict[str, Any]:

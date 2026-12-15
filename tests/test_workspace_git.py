@@ -223,7 +223,7 @@ class WorkspaceGitTests(unittest.TestCase):
         with (
             patch("sdlc_harness.workflows.run_intake.load_use_case", return_value=source),
             patch.object(RunWorkspaceManager, "create_for_run", side_effect=HarnessError("workspace_fetch_failed", "offline")),
-            patch("sdlc_harness.llm.codex.CodexWorker.turn") as codex_turn,
+            patch("sdlc_harness.workers.codex.CodexWorker.turn") as codex_turn,
         ):
             paused = workflow.start_or_get_run(dataset="eTour", use_case="UC1", requested_by="test")
         self.assertEqual(paused["status"], "requirement_paused")

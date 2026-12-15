@@ -6,28 +6,26 @@ from pathlib import Path
 
 import pytest
 
-from sdlc_harness.agents.execution.agent_state import project_agent, undelivered
-from sdlc_harness.agents.execution.packets import (
-    OutsideFile,
-    ScopeVerdict,
-    TurnEnd,
-    classify_outside_files,
-    parse_existing_check_review,
-    parse_finding_tests,
+from sdlc_harness.workflows.execution.engine.agent_state import project_agent, undelivered
+from sdlc_harness.agents.execution.answers import TurnEnd, parse_turn_end
+from sdlc_harness.agents.execution.findings import parse_finding_tests, parse_product_fixes
+from sdlc_harness.agents.execution.review import (
     parse_dispute_review,
-    parse_out_of_scope,
-    parse_product_fixes,
-    parse_scope_review,
-    parse_test_disputes,
-    parse_test_first,
-    parse_turn_end,
-    reasons_only_packet,
     reviewer_base_packet,
     reviewer_final_packet,
+)
+from sdlc_harness.agents.execution.scope import (
+    OutsideFile,
+    ScopeVerdict,
+    classify_outside_files,
+    parse_existing_check_review,
+    parse_out_of_scope,
+    parse_scope_review,
+    reasons_only_packet,
     reviewer_scope_packet,
-    turn_packet,
     write_scope,
 )
+from sdlc_harness.agents.execution.turn import parse_test_disputes, parse_test_first, turn_packet
 
 
 def test_disputed_red_requires_an_action_and_an_assigned_target():
@@ -398,7 +396,7 @@ def test_reviewers_check_test_first_evidence_only_when_supplied(render, args):
 
 
 def test_a_base_review_finding_outside_the_agents_files_is_answered_not_blocked():
-    from sdlc_harness.agents.execution.packets import _fix_lines
+    from sdlc_harness.agents.execution.turn import _fix_lines
 
     lines = "\n".join(_fix_lines({"kind": "reviewer", "findings": [
         {"finding_id": "F-1", "units": ["U-1"], "refs": ["AC-1"], "problem": "Proves is too broad", "evidence": "x"}]}))

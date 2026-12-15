@@ -1,4 +1,11 @@
-"""Execute the verification stages and preparations pinned for an H-OC run."""
+"""Chuẩn bị worktree và chạy các bước kiểm chứng đã ghim cho run H-OC.
+
+Bộ chạy lấy lệnh từ danh mục đã duyệt, kiểm thư mục chạy và thu kết quả từng bước.
+Các bước cần cơ sở dữ liệu riêng nhận biến môi trường theo mã run. Bước chuẩn bị
+có thể dùng lại kết quả khi dấu kiểm đầu vào còn khớp.
+
+    `VerificationRunner.prepare_worktree` → `_run_preparations` → `_run_profiled_preparation`
+    `VerificationRunner.run_harness_stages` → `_run_profiled_stages` → `VerificationResult`"""
 
 from __future__ import annotations
 
@@ -12,20 +19,21 @@ from pathlib import Path
 import posixpath
 import re
 import shutil
-import signal
 import subprocess
 import tempfile
 import time
-from typing import Any, Callable
+from typing import Any
 
 from ..core.errors import HarnessError
-from ..profiles import VerificationStagePolicy
+from ..core.process import run_bounded
+from .policy import VerificationStagePolicy
 from .registry import (
     VerificationPreparationSpec,
     VerificationStageSpec,
     resolve_verification_preparation_specs,
     resolve_verification_stage_specs,
 )
+from .seed_spec import seed_spec_environment
 
 MAX_OUTPUT_CHARS = 20000
 # Run-scoped database identity; Compose creates it and DATABASE_URL points at it.
@@ -381,9 +389,8 @@ class VerificationRunner:
                 for _, step_argv in command_steps:
                     portable = (spec.stage_id == "browser_e2e" and seed_test_env
                                 and any((target_root / "tests/e2e").rglob("*.seed.spec.ts")))
-                    from ..workflows.execution.agent_tools.seed_spec import seed_spec_environment
                     with (seed_spec_environment(seed_test_env) if portable else nullcontext({})) as case:
-                        completed_step = _run_bounded(
+                        completed_step = run_bounded(
                             step_argv, cwd=str(stage_cwd), env={**env, **case}, timeout=spec.timeout_seconds,
                         )
                     completed_steps.append(completed_step)
@@ -604,11 +611,11 @@ def _profiled_verification_env(
     env.update(dict(spec.fixed_env))
     env.update(extra_env or {})
     if run_id and getattr(spec, "stage_id", "") in _RUN_SCOPED_STAGE_IDS:
-        env.update(_run_scoped_env(run_id))
+        env.update(run_scoped_env(run_id))
     return env
 
 
-def _run_scoped_env(run_id: str) -> dict[str, str]:
+def run_scoped_env(run_id: str) -> dict[str, str]:
     """Per-run database isolation for the run-scoped stages."""
 
     digest = hashlib.sha256(run_id.encode("utf-8")).hexdigest()
@@ -641,7 +648,7 @@ def _stage_env_keys(
         "inherited": sorted(key for key in os.environ if key.casefold() in allowed),
         "fixed": dict(spec.fixed_env),
         "run_scoped": (
-            sorted(_run_scoped_env(run_id)) if run_id and spec.stage_id in _RUN_SCOPED_STAGE_IDS else []
+            sorted(run_scoped_env(run_id)) if run_id and spec.stage_id in _RUN_SCOPED_STAGE_IDS else []
         ),
         "harness": sorted(extra_env),
         "harness_constants": {},
@@ -781,7 +788,7 @@ def _run_profiled_preparation(
 
     started = time.monotonic()
     try:
-        completed = _run_bounded(
+        completed = run_bounded(
             [executable, *spec.argv[1:]],
             cwd=str(stage_cwd),
             env=env,
@@ -942,80 +949,6 @@ def _truncate_output(value: str) -> str:
     if len(value) <= MAX_OUTPUT_CHARS:
         return value
     return value[:MAX_OUTPUT_CHARS].rstrip() + "\n... truncated ..."
-
-
-_KILL_GRACE_SECONDS = 10
-
-
-def _run_bounded(
-    argv: list[str],
-    *,
-    cwd: str,
-    env: dict[str, str],
-    timeout: int,
-    on_start: Callable[[int], None] | None = None,
-) -> subprocess.CompletedProcess[str]:
-    """``subprocess.run`` whose timeout also ends the command's descendants.
-
-    npm starts the real tool (Playwright, its webServers, Prisma) as a grandchild. Killing only
-    npm leaves that grandchild holding the output pipes, and ``subprocess.run`` then waits for
-    them forever after its own kill. Raises ``TimeoutExpired`` with the output read so far.
-    """
-
-    process = subprocess.Popen(
-        argv,
-        cwd=cwd,
-        env=env,
-        shell=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        # POSIX: own process group so the whole tree can be signalled at once.
-        start_new_session=os.name != "nt",
-    )
-    try:
-        if on_start is not None:
-            on_start(process.pid)
-        stdout, stderr = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_process_tree(process)
-        try:
-            stdout, stderr = process.communicate(timeout=_KILL_GRACE_SECONDS)
-        except subprocess.TimeoutExpired:
-            # A descendant outlived the tree kill and still holds the pipes; give up on the output
-            # rather than wait: the stage is already over.
-            stdout, stderr = "", ""
-        raise subprocess.TimeoutExpired(argv, timeout, output=stdout, stderr=stderr) from None
-    except BaseException:
-        _kill_process_tree(process)
-        raise
-    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
-
-
-def _kill_process_tree(process: subprocess.Popen[str]) -> None:
-    if os.name == "nt":
-        # shortcut: taskkill /T follows parent PIDs, so a descendant whose parent already exited
-        # escapes it; use a Job Object if verification ever leaks such processes.
-        try:
-            subprocess.run(
-                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                capture_output=True,
-                timeout=_KILL_GRACE_SECONDS,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    else:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except OSError:
-            pass
-    try:
-        process.kill()
-    except OSError:
-        pass
 
 
 def _decode_timeout_output(value: Any) -> str:

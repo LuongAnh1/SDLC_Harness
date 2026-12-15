@@ -22,8 +22,9 @@ from queue import Queue
 from threading import Condition, Event, Lock, get_ident
 from time import sleep
 
-from ...agents.execution import merge_queue as git
-from ...agents.execution import packets
+from .engine import merge_queue as git
+from ...agents.execution.findings import is_unit_test
+from ...agents.execution.scope import plan_barrel_paths, plan_tasks
 from ...core.errors import HarnessError
 from ...profiles import get_project_profile
 from ...verification.registry import resolve_verification_stage_specs
@@ -96,7 +97,7 @@ class _Execution(_BaseStage, _WaveStage, _IntegrationStage, _FinalReviewStage, _
             if name != f"agent-{number}" or number < 1 or name in self.actors:
                 raise ValueError(f"Invalid H-OC agent identity {name!r}")
             turns = tuple(tuple(turn) for turn in row["turns"])
-            units = {task: packets._tasks(ctx.plan, [task])[0]["units"] for turn in turns for task in turn}
+            units = {task: plan_tasks(ctx.plan, [task])[0]["units"] for turn in turns for task in turn}
             self.actors[name] = _Actor(name, number, f"{workspace.branch}-{name}", turns, units)
         self.unit_owners = {}
         for actor in self.actors.values():
@@ -105,7 +106,7 @@ class _Execution(_BaseStage, _WaveStage, _IntegrationStage, _FinalReviewStage, _
                     if unit in self.unit_owners and self.unit_owners[unit] != (actor.id, task):
                         raise ValueError(f"Ambiguous H-OC ownership for unit {unit!r}")
                     self.unit_owners[unit] = (actor.id, task)
-        self.barrels = packets._barrel_paths(ctx.plan, ctx.barrels)
+        self.barrels = plan_barrel_paths(ctx.plan, ctx.barrels)
         self.attributes = self.dir / "attributes"
         self.events = self._read_events()
         self.record = self._read_record()
@@ -117,7 +118,7 @@ class _Execution(_BaseStage, _WaveStage, _IntegrationStage, _FinalReviewStage, _
         self.protected_paths = get_project_profile(ctx.verification_policy.project_profile_id).protected_paths
         self.unit_dirs = {
             PurePosixPath(item["path"]).parent.as_posix()
-            for item in ctx.plan.get("tests", ()) if item.get("units") and packets.is_unit_test(item["path"], self.test_rules)
+            for item in ctx.plan.get("tests", ()) if item.get("units") and is_unit_test(item["path"], self.test_rules)
         } if any(spec.stage_id == "unit" and spec.result_report for spec in specs) else set()
 
     def _result(self, status: str) -> HocExecutionResult:
