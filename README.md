@@ -95,21 +95,57 @@ adapter và test đã kiểm). `rerun-qa` mở một epoch SA mới. Tiến đ�
 
 ## Cấu trúc package
 
-| Thư mục | Vai trò |
-| --- | --- |
-| `sdlc_harness/workflows/` | Chia theo phase, bản đồ và sơ đồ trạng thái ở `workflows/__init__.py`. Dùng chung: `graph.py` (trạng thái và lệnh hợp lệ), `run_intake.py` (tạo run, `get-status`), `retirement.py` (lệnh còn cho run cũ), `phase_self_check.py`, `workspace_cleanup.py`. Mỗi phase `requirement/`, `design/`, `plan/`, `execution/` có `workflow.py` (lệnh owner, checkpoint) và `flow.py` (vòng gọi agent). `execution/flow.py` ghép S0-S6 từ các file theo stage: `base.py` (S0-S2), `wave.py` (S3), `integration.py` (S4), `final_review.py` (S5), `qa/stage.py` (SQ), `ux/stage.py` (SU), `checkpoint.py` (S6), `report.py`; `execution/qa/` (SQ), `execution/ux/` (SU), `execution/engine/` (máy dùng chung: kiểu, journal, gọi agent và gate, khóa test, e2e, merge queue, trạng thái agent dựng từ journal), `execution/agent_tools/` (công cụ Harness đưa cho agent); `acceptance/` (luồng nghiệm thu, SA); `assets/` (script `.ts.txt`, `.cjs` chép vào H) |
-| `sdlc_harness/agents/` | Chia theo phase, mỗi phase phục vụ các vai của nó: `requirement/` (`trace.py`, `source_tools.py`, `answers.py`, prompt Refiner/Reviewer), `design/` (`trace.py`, `self_check.py`, prompt Designer/Reviewer), `plan/` (`task_graph.py`, `planner.py`, prompt Planner), `execution/` (lượt viết code `turn.py`, phạm vi file `scope.py`, reviewer `review.py`, test theo finding `findings.py`, đọc bảng trả lời `answers.py`, QA `qa.py`, UX `ux.py`) |
-| `sdlc_harness/workers/` | `codex.py` (Codex worker), `command_rules.py` (G15: lệnh agent không được chạy), `phase.py` (ghim worker Phase 1–3 theo run), `step_review.py`, `answers.py` (kiểu kết quả, đọc JSON từ câu trả lời) |
-| `sdlc_harness/repo_context/` | Sự thật về repo: `plan_facts.py` (package, barrel, test có sẵn, schema), `providers.py`, `landscape.py`, `codegraph.py`, `manifests.py` (npm workspace) |
-| `sdlc_harness/verification/` | Chạy các stage của profile (typecheck, unit, DB, build, e2e...) ngoài sandbox; `policy.py` (stage nào chạy, theo profile đã ghim); `seed_spec.py` chạy spec Playwright cần dữ liệu riêng |
-| `sdlc_harness/workspaces/` | Worktree theo run (`manager.py`), worktree theo agent (`agent_worktrees.py`), đọc pull request khi dọn workspace (`github.py`); gate của merge queue ở `workflows/execution/engine/merge_gate.py` |
-| `sdlc_harness/profiles/` | Profile repo `typescript_fullstack_v1`: khai báo (`registry.py`), manifest của target, snapshot ghim vào run |
-| `sdlc_harness/application/`, `cli.py` | Command model dùng chung (`action_specs.py`), CLI (`python -m sdlc_harness.cli`) |
-| `sdlc_harness/storage/`, `events/` | `state.json`, artifact, khóa (`locks.py`), event log |
-| `sdlc_server/` | Dùng `sdlc_harness` để thực thi và đăng ký lệnh đồng bộ từ `sdlc_sync`: `http.py` (HTTP API `/api/v1` cho Niko, `python -m sdlc_server`), `operations/` (operation bền vững cho HTTP), `dashboard/` (trang ops cũ, sẽ viết lại cho H-OC) |
-| `sdlc_harness/core/` | Lỗi, cấu hình, `run_state`, `process.py` (chạy lệnh con có giới hạn, dừng cả cây tiến trình) |
-| `sdlc_harness/sources/` | Nạp use case từ fixture `conduit`, `eTour` hoặc issue Jira |
-| `sdlc_sync/` | Đồng bộ checkpoint Requirement, Design và Plan của run H-API cũ lên Jira/Confluence. Chạy `python -m sdlc_sync sync-run --run-id R`. Đặt `SDLC_SYNC_ENABLED=0` để tắt cả CLI và action HTTP `sync_run`. |
+```text
+SDLC_Harness/
+├── sdlc_harness/                engine: state, phase, gate, điều khiển agent
+│   ├── core/                    lỗi, cấu hình, run_state, chạy lệnh con có giới hạn (process.py)
+│   ├── profiles/                profile repo đích (typescript_fullstack_v1), manifest, snapshot ghim vào run
+│   ├── storage/                 state.json, artifact, khóa (locks.py)
+│   ├── events/                  event log của run (events.jsonl)
+│   ├── sources/                 nạp use case từ fixture conduit, eTour hoặc issue Jira
+│   ├── verification/            chạy stage typecheck, unit, DB, build, e2e ngoài sandbox
+│   │   ├── registry.py          danh mục lệnh đã duyệt
+│   │   ├── policy.py            stage nào chạy, theo profile đã ghim
+│   │   └── seed_spec.py         chạy spec Playwright cần dữ liệu riêng
+│   ├── workspaces/              worktree theo run và theo agent, đọc pull request khi dọn workspace
+│   ├── repo_context/            đọc code repo đích (TypeScript/npm): package, barrel, test có sẵn, route
+│   ├── workers/                 Codex worker, G15 (command_rules.py), ghim worker Phase 1–3
+│   ├── agents/                  giao việc và đọc câu trả lời của từng vai, chia theo phase
+│   │   ├── requirement/         trace, công cụ đọc nguồn, prompt Refiner/Reviewer
+│   │   ├── design/              trace, tự kiểm, prompt Designer/Reviewer
+│   │   ├── plan/                task_graph.py (DAG task, lịch LPT), planner.py, prompt Planner
+│   │   └── execution/           turn, scope, review, findings, answers, qa, ux
+│   ├── workflows/               trạng thái và vòng gọi agent, chia theo phase (bản đồ ở __init__.py)
+│   │   ├── graph.py             trạng thái và lệnh hợp lệ
+│   │   ├── run_intake.py        tạo run, get-status
+│   │   ├── retirement.py        lệnh còn cho run cũ
+│   │   ├── requirement/         workflow.py (lệnh owner, checkpoint) + flow.py (vòng gọi agent)
+│   │   ├── design/              như trên
+│   │   ├── plan/                như trên
+│   │   ├── execution/           Phase 4, flow.py ghép các stage:
+│   │   │   ├── base.py          S0–S2
+│   │   │   ├── wave.py          S3: k agent, merge queue
+│   │   │   ├── integration.py   S4
+│   │   │   ├── final_review.py  S5
+│   │   │   ├── qa/              SQ
+│   │   │   ├── ux/              SU
+│   │   │   ├── checkpoint.py    S6
+│   │   │   ├── engine/          máy dùng chung: journal, gọi agent, gate, khóa test, e2e, merge queue
+│   │   │   └── agent_tools/     công cụ Harness đưa cho agent
+│   │   ├── acceptance/          luồng nghiệm thu (SA)
+│   │   └── assets/              script .ts.txt, .cjs chép vào H
+│   ├── application/             command, settings, dispatch dùng chung cho CLI và HTTP
+│   └── cli.py                   python -m sdlc_harness.cli
+├── sdlc_sync/                   đồng bộ checkpoint lên Jira/Confluence (python -m sdlc_sync)
+├── sdlc_server/                 dịch vụ HTTP, dùng sdlc_harness
+│   ├── http.py                  API /api/v1 cho Niko (python -m sdlc_server)
+│   ├── operations/              hàng đợi operation bền vững
+│   └── dashboard/               trang ops cũ, sẽ viết lại cho H-OC
+├── tests/                       test theo package và phase: core/, …, execution/, server/, sync/
+└── fixtures/                    nội dung use case (conduit/, etour/)
+```
+
+Phụ thuộc một chiều: `sdlc_server` → `sdlc_sync` → `sdlc_harness`; engine không import hai package kia (`tests/test_import_contracts.py` kiểm luật tầng). `sdlc_sync` chỉ hiểu artifact của run H-API cũ; đặt `SDLC_SYNC_ENABLED=0` để tắt cả CLI và action HTTP `sync_run`.
 
 ## Chạy một run
 
@@ -161,13 +197,13 @@ Worker và model Phase 1-3 được ghim vào run lúc tạo run; config Phase 4
 Chỉ chạy các test phủ phần vừa sửa. Bộ test đầy đủ khoảng 1.300 test, mất khoảng 25 phút.
 
 ```bash
-python -m pytest tests/test_hoc_*.py tests/test_plan_graph_v1.py tests/test_plan_graph_flow.py \
-  tests/test_plan_facts.py tests/test_design_trace_v1.py tests/test_design_markdown_flow.py \
-  tests/test_requirement_markdown_flow.py tests/test_codex_worker.py tests/test_import_contracts.py -q
+python -m pytest tests/execution tests/workflows/test_fake_chain.py tests/plan/test_task_graph.py \
+  tests/plan/test_flow.py tests/repo_context/test_plan_facts.py tests/design \
+  tests/requirement/test_flow.py tests/workers/test_codex.py tests/test_import_contracts.py -q
 ```
 
-`tests/test_hoc_fake_chain.py` chạy một run H-OC giả qua các lệnh công khai tới `hoc_execution_approved`;
-`tests/test_import_contracts.py` báo lỗi nếu lối vào H-OC nạp lại module đã khai tử.
+`tests/workflows/test_fake_chain.py` chạy một run H-OC giả qua các lệnh công khai tới `hoc_execution_approved`;
+ở gốc `tests/`, `test_import_contracts.py` báo lỗi nếu lối vào H-OC nạp lại module đã khai tử.
 
 Trước khi commit: `docs/maintenance/a-d-tools/clean_check.sh <tests>` (tài liệu local) chạy trong một worktree sạch.
 

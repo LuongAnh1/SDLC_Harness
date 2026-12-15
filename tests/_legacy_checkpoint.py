@@ -1,17 +1,18 @@
 """Minimal persisted checkpoints for exercising sync after the legacy writers were retired."""
 
 import json
-from pathlib import Path
 
 from sdlc_harness.workflows.run_intake import RunIntake
 from sdlc_sync.command import sync_run
+
+from tests._support import FIXTURES
 
 
 def saved_checkpoint(settings, checkpoint):
     intake = RunIntake(settings)
     run_id = "run_legacy_checkpoint"
     artifacts = {}
-    fixture = Path(__file__).parent / "fixtures" / "legacy_sync.json"
+    fixture = FIXTURES / "legacy_sync.json"
     for key, content in json.loads(fixture.read_text(encoding="utf-8")).items():
         path = intake.store.artifact_path(run_id, key + (".md" if isinstance(content, str) else ".json"))
         path.parent.mkdir(parents=True, exist_ok=True)
