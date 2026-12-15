@@ -4,7 +4,7 @@
     `jira.py` đóng gói nội dung issue theo cùng kiểu dữ liệu.
     `snapshot.py` ghim nguồn vào run để Requirement đọc lại đúng đầu vào.
 
-Workflow phụ trách xử lý Requirement, còn `sync` gửi kết quả ra công cụ cộng tác.
+Workflow phụ trách xử lý Requirement, còn dịch vụ đồng bộ gửi kết quả ra công cụ cộng tác.
 """
 
 from .fixtures import UseCaseSource, load_use_case, source_provenance_entry, source_ref_for

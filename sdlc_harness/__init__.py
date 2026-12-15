@@ -1,7 +1,7 @@
 """Điều khiển các phase của một run SDLC, từ nạp use case đến kiểm chứng mã nguồn.
 
 Niko dùng HTTP để tạo run, đọc trạng thái và gửi lệnh. Người vận hành dùng `cli.py`.
-Harness nạp nguồn, xử lý Requirement, lưu artifact và đồng bộ kết quả.
+Harness nạp nguồn, xử lý Requirement và lưu artifact.
 
     `cli.py` (CLI) → `application` (lệnh và truy vấn) → `workflows` (điều phối run)
     `workflows` → `agents` (công việc của từng vai), `workers` (chạy Codex)
@@ -10,7 +10,6 @@ Harness nạp nguồn, xử lý Requirement, lưu artifact và đồng bộ kế
         `workspaces` tạo và dọn worktree của run và agent.
         `repo_context` đọc dữ kiện mã nguồn từ worktree.
         `profiles` mô tả ngôn ngữ, dự án đích và bản ghim của run.
-        `sync` gửi kết quả ra công cụ cộng tác.
         `sources` nạp use case từ dataset hoặc Jira.
     Tầng lưu trữ và quan sát: `storage` (trạng thái, artifact), `events` (lịch sử sự kiện) → `core`.
 

@@ -13,9 +13,9 @@ Với `both`, Harness ghi bản mô phỏng trước, rồi trả báo cáo củ
 
 from __future__ import annotations
 
-from ..core.config import Settings
-from ..events import emit_current
-from ..storage.runtime import RuntimeStore
+from sdlc_harness.core.config import Settings
+from sdlc_harness.events import emit_current
+from sdlc_harness.storage.runtime import RuntimeStore
 from .atlassian import (
     real_sync_design_checkpoint,
     real_sync_implementation_plan_checkpoint,

@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ..storage.runtime import RuntimeStore, utc_now_iso
+from sdlc_harness.storage.runtime import RuntimeStore, utc_now_iso
 from .design_review import HUMAN_DESIGN_REVIEW_VERSION, build_human_design_review
 
 

@@ -9,6 +9,7 @@ lấy theo bản ghim trong trạng thái.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -44,8 +45,9 @@ from ..workflows.workspace_cleanup import WorkspaceCleanupWorkflow
 class ApplicationService:
     """Dựng settings và dispatch command tới workflow sở hữu nghiệp vụ."""
 
-    def __init__(self, *, root: Path | None = None):
+    def __init__(self, *, root: Path | None = None, commands: Mapping[str, Callable] | None = None):
         self.root = (root or default_repo_root()).resolve()
+        self.commands = dict(commands or {})
 
     def settings_for(self, command: ApplicationCommand) -> Settings:
         """Dựng Settings theo precedence hiện hành với override của transport."""
@@ -98,8 +100,7 @@ class ApplicationService:
                     response = HocRequirementWorkflow(settings).get_status(run_id=active_run_id)
                     return self._project_run_response(state=active_state, response=response)
                 return self._execute_unlocked(command, settings=settings)
-        if name in {
-            "sync-run",
+        if name in self.commands or name in {
             "continue-run",
             "restart-plan",
             "restart-execution",
@@ -263,12 +264,11 @@ class ApplicationService:
                             reason=self._optional_text(command, "reason"),
                             restart_step=command.arguments.get("restart_step"),
                             restart_baseline=command.arguments.get("restart_baseline", False))
-        if name == "sync-run":
+        if name in self.commands:
             run_id = self._required_text(command, "run_id")
-            intake = HocRequirementWorkflow(settings)
             if state is None:
-                state = intake.store.read_state(run_id)
-            return intake.sync_run(run_id=run_id)
+                state = RuntimeStore(repo_root=settings.repo_root, runtime_root=settings.runtime_root).read_state(run_id)
+            return self.commands[name](settings, run_id=run_id, state=state)
         if name == "continue-run":
             run_id = self._required_text(command, "run_id")
             store = RuntimeStore(repo_root=settings.repo_root, runtime_root=settings.runtime_root)

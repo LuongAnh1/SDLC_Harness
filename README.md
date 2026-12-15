@@ -16,7 +16,7 @@ Target repo   = repo sản phẩm mà run sửa, mỗi run có worktree riêng (
 
 Repo chỉ còn **H-OC**: Harness điều khiển, Codex CLI làm việc. Hệ cũ **H-API** (Harness tự chạy vòng tool-call qua
 DeepSeek API) và worker OpenCode đã khai tử ngày 13-12-2026, code của chúng còn trong lịch sử git. Run H-API cũ chỉ còn
-`get-status`, `sync-run`, `cleanup-run-workspace`; lệnh khác trả `h_api_run_retired`.
+`get-status`, `python -m sdlc_sync sync-run --run-id R` và `cleanup-run-workspace`; lệnh khác trả `h_api_run_retired`.
 
 ## Luồng
 
@@ -97,18 +97,19 @@ adapter và test đã kiểm). `rerun-qa` mở một epoch SA mới. Tiến đ�
 
 | Thư mục | Vai trò |
 | --- | --- |
-| `sdlc_harness/workflows/` | Chia theo phase, bản đồ và sơ đồ trạng thái ở `workflows/__init__.py`. Dùng chung: `graph.py` (trạng thái và lệnh hợp lệ), `run_intake.py` (tạo run, `get-status`, `sync-run`), `retirement.py` (lệnh còn cho run cũ), `phase_self_check.py`, `workspace_cleanup.py`. Mỗi phase `requirement/`, `design/`, `plan/`, `execution/` có `workflow.py` (lệnh owner, checkpoint) và `flow.py` (vòng gọi agent). `execution/flow.py` ghép S0-S6 từ các file theo stage: `base.py` (S0-S2), `wave.py` (S3), `integration.py` (S4), `final_review.py` (S5), `qa/stage.py` (SQ), `ux/stage.py` (SU), `checkpoint.py` (S6), `report.py`; `execution/qa/` (SQ), `execution/ux/` (SU), `execution/engine/` (máy dùng chung: kiểu, journal, gọi agent và gate, khóa test, e2e, merge queue, trạng thái agent dựng từ journal), `execution/agent_tools/` (công cụ Harness đưa cho agent); `acceptance/` (luồng nghiệm thu, SA); `assets/` (script `.ts.txt`, `.cjs` chép vào H) |
+| `sdlc_harness/workflows/` | Chia theo phase, bản đồ và sơ đồ trạng thái ở `workflows/__init__.py`. Dùng chung: `graph.py` (trạng thái và lệnh hợp lệ), `run_intake.py` (tạo run, `get-status`), `retirement.py` (lệnh còn cho run cũ), `phase_self_check.py`, `workspace_cleanup.py`. Mỗi phase `requirement/`, `design/`, `plan/`, `execution/` có `workflow.py` (lệnh owner, checkpoint) và `flow.py` (vòng gọi agent). `execution/flow.py` ghép S0-S6 từ các file theo stage: `base.py` (S0-S2), `wave.py` (S3), `integration.py` (S4), `final_review.py` (S5), `qa/stage.py` (SQ), `ux/stage.py` (SU), `checkpoint.py` (S6), `report.py`; `execution/qa/` (SQ), `execution/ux/` (SU), `execution/engine/` (máy dùng chung: kiểu, journal, gọi agent và gate, khóa test, e2e, merge queue, trạng thái agent dựng từ journal), `execution/agent_tools/` (công cụ Harness đưa cho agent); `acceptance/` (luồng nghiệm thu, SA); `assets/` (script `.ts.txt`, `.cjs` chép vào H) |
 | `sdlc_harness/agents/` | Chia theo phase, mỗi phase phục vụ các vai của nó: `requirement/` (`trace.py`, `source_tools.py`, `answers.py`, prompt Refiner/Reviewer), `design/` (`trace.py`, `self_check.py`, prompt Designer/Reviewer), `plan/` (`task_graph.py`, `planner.py`, prompt Planner), `execution/` (lượt viết code `turn.py`, phạm vi file `scope.py`, reviewer `review.py`, test theo finding `findings.py`, đọc bảng trả lời `answers.py`, QA `qa.py`, UX `ux.py`) |
 | `sdlc_harness/workers/` | `codex.py` (Codex worker), `command_rules.py` (G15: lệnh agent không được chạy), `phase.py` (ghim worker Phase 1–3 theo run), `step_review.py`, `answers.py` (kiểu kết quả, đọc JSON từ câu trả lời) |
 | `sdlc_harness/repo_context/` | Sự thật về repo: `plan_facts.py` (package, barrel, test có sẵn, schema), `providers.py`, `landscape.py`, `codegraph.py`, `manifests.py` (npm workspace) |
 | `sdlc_harness/verification/` | Chạy các stage của profile (typecheck, unit, DB, build, e2e...) ngoài sandbox; `policy.py` (stage nào chạy, theo profile đã ghim); `seed_spec.py` chạy spec Playwright cần dữ liệu riêng |
-| `sdlc_harness/workspaces/` | Worktree theo run (`manager.py`), worktree theo agent (`agent_worktrees.py`); gate của merge queue ở `workflows/execution/engine/merge_gate.py` |
+| `sdlc_harness/workspaces/` | Worktree theo run (`manager.py`), worktree theo agent (`agent_worktrees.py`), đọc pull request khi dọn workspace (`github.py`); gate của merge queue ở `workflows/execution/engine/merge_gate.py` |
 | `sdlc_harness/profiles/` | Profile repo `typescript_fullstack_v1`: khai báo (`registry.py`), manifest của target, snapshot ghim vào run |
 | `sdlc_harness/application/`, `cli.py` | Command model dùng chung (`action_specs.py`), CLI (`python -m sdlc_harness.cli`) |
 | `sdlc_harness/storage/`, `events/` | `state.json`, artifact, khóa (`locks.py`), event log |
-| `sdlc_server/` | Package riêng cùng repo, chỉ import `sdlc_harness` (chiều ngược bị cấm, `tests/test_import_contracts.py` kiểm luật tầng): `http.py` (HTTP API `/api/v1` cho Niko, `python -m sdlc_server`), `operations/` (operation bền vững cho HTTP), `dashboard/` (trang ops cũ, sẽ viết lại cho H-OC) |
+| `sdlc_server/` | Dùng `sdlc_harness` để thực thi và đăng ký lệnh đồng bộ từ `sdlc_sync`: `http.py` (HTTP API `/api/v1` cho Niko, `python -m sdlc_server`), `operations/` (operation bền vững cho HTTP), `dashboard/` (trang ops cũ, sẽ viết lại cho H-OC) |
 | `sdlc_harness/core/` | Lỗi, cấu hình, `run_state`, `process.py` (chạy lệnh con có giới hạn, dừng cả cây tiến trình) |
-| `sdlc_harness/sources/`, `sync/` | Nạp use case (fixture `conduit`, `eTour`, Jira); sync Jira/Confluence/GitHub (H-OC hiện dùng `mock`) |
+| `sdlc_harness/sources/` | Nạp use case từ fixture `conduit`, `eTour` hoặc issue Jira |
+| `sdlc_sync/` | Đồng bộ checkpoint Requirement, Design và Plan của run H-API cũ lên Jira/Confluence. Chạy `python -m sdlc_sync sync-run --run-id R`. Đặt `SDLC_SYNC_ENABLED=0` để tắt cả CLI và action HTTP `sync_run`. |
 
 ## Chạy một run
 

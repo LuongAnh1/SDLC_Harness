@@ -9,7 +9,7 @@ import unittest
 
 import pytest
 
-from sdlc_harness.sync.github import GitHubPullRequestReader
+from sdlc_harness.workspaces.github import GitHubPullRequestReader
 
 
 pytestmark = pytest.mark.integration

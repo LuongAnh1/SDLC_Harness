@@ -6,7 +6,8 @@
     `atlassian_rendering.py` soạn nội dung bình luận Jira và trang Confluence.
     `atlassian_transport.py` tìm lại đích đồng bộ và gửi yêu cầu HTTP.
     `design_review.py` tóm tắt thiết kế để người duyệt đọc trên trang.
-    `github.py` đọc thông tin pull request khi dọn workspace.
+    `command.py` đăng ký lệnh `sync-run` qua `COMMANDS` cho CLI và HTTP.
+    `__main__.py` nhận đối số của CLI đồng bộ.
 
 Các bộ đồng bộ checkpoint đọc bộ artifact chỉ còn cho run H-API cũ."""
 
@@ -15,6 +16,7 @@ from .atlassian import (
     real_sync_implementation_plan_checkpoint,
     real_sync_requirement_checkpoint,
 )
+from .command import COMMANDS
 from .mock import (
     mock_sync_design_checkpoint,
     mock_sync_implementation_plan_checkpoint,
@@ -27,6 +29,7 @@ from .runner import (
 )
 
 __all__ = [
+    "COMMANDS",
     "mock_sync_design_checkpoint",
     "mock_sync_implementation_plan_checkpoint",
     "mock_sync_requirement_checkpoint",

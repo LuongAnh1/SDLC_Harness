@@ -16,8 +16,8 @@ from __future__ import annotations
 import json
 from typing import Any, Callable
 
-from ..core.config import Settings
-from ..storage.runtime import RuntimeStore, utc_now_iso
+from sdlc_harness.core.config import Settings
+from sdlc_harness.storage.runtime import RuntimeStore, utc_now_iso
 from .atlassian_rendering import (
     _artifact_ref,
     _design_artifact_refs,

@@ -2,6 +2,7 @@
 
     `model.py` đặt tên nhánh và biểu diễn thông tin nhận diện workspace.
     `manager.py` giữ khóa khi tạo, xác minh và dọn worktree của run.
+    `github.py` đọc thông tin pull request khi dọn workspace.
     `agent_worktrees.py` quản lý các worktree của từng agent trong Phase 4.
 
 Workflow và agent quyết định nội dung sửa. Việc hợp nhất pull request thuộc người quản lý repo.

@@ -18,8 +18,10 @@ from sdlc_harness.profiles import build_profile_snapshot
 from sdlc_harness.sources.fixtures import UseCaseSource, load_use_case
 from sdlc_harness.sources.jira import load_jira_issue_source
 from sdlc_harness.storage.runtime import RuntimeStore
-from sdlc_harness.sync.atlassian import real_sync_requirement_checkpoint
+from sdlc_sync.atlassian import real_sync_requirement_checkpoint
 from sdlc_harness.workflows.requirement.workflow import HocRequirementWorkflow
+from sdlc_sync.__main__ import main as sync_cli_main
+from sdlc_sync.command import sync_run
 from tests._legacy_checkpoint import saved_checkpoint
 from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS
 
@@ -257,10 +259,29 @@ class PhaseOneTest(unittest.TestCase):
     def test_sync_run_updates_existing_run_with_mock_report(self) -> None:
         workflow = HocRequirementWorkflow(self.settings)
         created = saved_checkpoint(self.settings, "requirement_approval")
-        synced = workflow.sync_run(run_id=str(created["run_id"]))
+        run_id = str(created["run_id"])
+        state = workflow.store.read_state(run_id)
+        synced = sync_run(self.settings, run_id=run_id, state=state)
 
         self.assertEqual(synced["run_id"], created["run_id"])
         self.assertEqual(synced["last_sync"]["status"], "mock_synced")
+
+    def test_disabled_sync_leaves_checkpoint_state_untouched(self) -> None:
+        created = saved_checkpoint(self.settings, "requirement_approval")
+        run_id = str(created["run_id"])
+        store = RuntimeStore(repo_root=self.repo_root, runtime_root=self.runtime_root)
+        before = store.state_path(run_id).read_bytes()
+        with patch.dict(os.environ, {"SDLC_SYNC_ENABLED": "0"}), patch.object(RuntimeStore, "write_state") as write:
+            for mode in ("mock", "real", "both"):
+                with self.subTest(mode=mode):
+                    settings = load_settings(root=self.repo_root, runtime_root=self.runtime_root,
+                                             overrides={"SDLC_SYNC_MODE": mode})
+                    with self.assertRaises(HarnessError) as error:
+                        sync_run(settings, run_id=run_id, state=store.read_state(run_id))
+                    self.assertEqual(error.exception.error_code, "sync_disabled")
+                    self.assertEqual(error.exception.run_id, run_id)
+            write.assert_not_called()
+        self.assertEqual(store.state_path(run_id).read_bytes(), before)
 
     def test_start_or_get_run_is_idempotent_for_active_source_ref(self) -> None:
         workflow = HocRequirementWorkflow(self.settings)
@@ -599,7 +620,7 @@ class PhaseOneTest(unittest.TestCase):
         created = saved_checkpoint(self.settings, "requirement_approval")
         stdout = io.StringIO()
         with patch.dict(os.environ, {"SDLC_SYNC_MODE": "mock"}), contextlib.redirect_stdout(stdout):
-            code = cli_main([
+            code = sync_cli_main([
                 "sync-run",
                 "--run-id",
                 str(created["run_id"]),

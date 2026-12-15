@@ -24,6 +24,7 @@ from threading import Thread
 from typing import Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
+import sdlc_sync
 from sdlc_harness import __version__
 from sdlc_harness.application import (
     ApplicationCommand,
@@ -644,7 +645,7 @@ def create_server(
     service = read_service or ApplicationReadService(root=root_path, runtime_root=settings.runtime_root)
     manager = operation_manager or OperationManager(
         store=OperationStore(runtime_root=settings.runtime_root),
-        application_service=ApplicationService(root=root_path),
+        application_service=ApplicationService(root=root_path, commands=sdlc_sync.COMMANDS),
         queue_limit=server_config.queue_limit,
         public_value=service.public_value,
     )

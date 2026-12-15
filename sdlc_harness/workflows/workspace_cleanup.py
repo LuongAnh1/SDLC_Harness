@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..core.config import Settings
-from ..sync.github import GitHubPullRequestReader, github_repository_from_remote
+from ..workspaces.github import GitHubPullRequestReader, github_repository_from_remote
 from ..workspaces import RunWorkspaceManager, RunWorkspaceRecord
 
 

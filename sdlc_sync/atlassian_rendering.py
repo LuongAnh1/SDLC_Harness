@@ -15,8 +15,8 @@ import json
 import re
 from uuid import uuid4
 
-from ..sources.jira import HARNESS_CHECKPOINT_MARKER
-from ..storage.runtime import RuntimeStore
+from sdlc_harness.sources.jira import HARNESS_CHECKPOINT_MARKER
+from sdlc_harness.storage.runtime import RuntimeStore
 from .design_review import HUMAN_DESIGN_REVIEW_VERSION, build_human_design_review
 
 _DESIGN_ARTIFACT_KEYS = {

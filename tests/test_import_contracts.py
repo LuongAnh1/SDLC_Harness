@@ -18,12 +18,12 @@ _LAYERS = (
     ("verification",),
     ("workspaces",),
     ("repo_context",),
-    ("sync",),
     ("workers",),
     ("agents",),
     ("workflows",),
     ("application",),
     ("cli",),
+    ("sdlc_sync",),
     ("sdlc_server",),
 )
 _ALLOWED_UPWARD = {
@@ -64,18 +64,18 @@ class ImportContractTests(unittest.TestCase):
         levels["sdlc_harness"] = -1  # File __init__.py ở gốc engine.
         violations = set()
 
-        for top in ("sdlc_harness", "sdlc_server"):
+        for top in ("sdlc_harness", "sdlc_sync", "sdlc_server"):
             for path in (root / top).rglob("*.py"):
                 relative = path.relative_to(root)
                 parts = relative.with_suffix("").parts
-                source = top if top == "sdlc_server" or parts[1] == "__init__" else parts[1]
+                source = top if top != "sdlc_harness" or parts[1] == "__init__" else parts[1]
                 if source not in levels:
                     violations.add(f"{relative.as_posix()} → {source} (chưa xếp tầng)")
                 package = ".".join(parts[:-1])
                 tree = ast.parse(path.read_text(encoding="utf-8-sig"))
                 for module in _imported_modules(tree, package):
                     base, _, child = module.partition(".")
-                    if base not in {"sdlc_harness", "sdlc_server"}:
+                    if base not in {"sdlc_harness", "sdlc_sync", "sdlc_server"}:
                         continue
                     target = child.split(".")[0] if base == "sdlc_harness" and child else base
                     if (relative.as_posix(), target) in _ALLOWED_UPWARD:

@@ -9,7 +9,7 @@ này chỉ còn cho run H-API cũ.
 from __future__ import annotations
 
 from collections import Counter
-from ..core.coerce import dict_copies as _dicts
+from sdlc_harness.core.coerce import dict_copies as _dicts
 
 
 HUMAN_DESIGN_REVIEW_VERSION = "human_design_review_v1"

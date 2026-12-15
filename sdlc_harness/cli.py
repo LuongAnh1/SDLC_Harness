@@ -8,6 +8,7 @@ Luồng nghiệm thu chạy `python -m sdlc_harness.cli acceptance-lane` để t
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import json
 from pathlib import Path
 import sys
@@ -46,11 +47,6 @@ def build_parser() -> argparse.ArgumentParser:
                             help="Restore the step 1 tests and rerun the old-code control with the accepted adapter")
     acceptance.add_argument("--reason")
     acceptance.add_argument("--runtime-root", default=None)
-
-    sync = subparsers.add_parser("sync-run")
-    sync.add_argument("--run-id", required=True)
-    _add_sync_mode_argument(sync)
-    sync.add_argument("--runtime-root", default=None)
 
     continue_run = subparsers.add_parser("continue-run")
     continue_run.add_argument("--run-id", required=True)
@@ -133,7 +129,6 @@ _COMMAND_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "start-from-jira": ("issue_key", "requested_by"),
     "get-status": ("run_id",),
     "acceptance-lane": ("run_id", "resume", "reason", "restart_step", "restart_baseline"),
-    "sync-run": ("run_id",),
     "continue-run": (
         "run_id",
         "step_review",
@@ -202,13 +197,17 @@ def run(args: argparse.Namespace) -> dict[str, object]:
     return ApplicationService(root=repo_root()).execute(command_from_args(args))
 
 
-def main(argv: list[str] | None = None) -> int:
+def run_cli(
+    parser: argparse.ArgumentParser,
+    run_command: Callable[[argparse.Namespace], dict[str, object]],
+    argv: list[str] | None,
+) -> int:
+    """Chạy lệnh CLI và in kết quả hoặc lỗi dưới dạng JSON UTF-8."""
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        payload = run(args)
+        payload = run_command(args)
         exit_code = 0
     except HarnessError as exc:
         payload = exc.to_response()
@@ -218,6 +217,10 @@ def main(argv: list[str] | None = None) -> int:
         exit_code = 1
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return exit_code
+
+
+def main(argv: list[str] | None = None) -> int:
+    return run_cli(build_parser(), run, argv)
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -6,7 +6,8 @@ from pathlib import Path
 import tempfile
 import unittest
 from sdlc_harness.core.config import load_settings
-from sdlc_harness.sync.atlassian import real_sync_implementation_plan_checkpoint
+from sdlc_sync.atlassian import real_sync_implementation_plan_checkpoint
+from sdlc_sync.command import sync_run
 from tests._legacy_checkpoint import saved_checkpoint
 from sdlc_harness.workflows.run_intake import RunIntake
 
@@ -28,7 +29,9 @@ class CheckpointSyncTests(unittest.TestCase):
     def test_sync_run_resyncs_implementation_plan_checkpoint(self) -> None:
         phase3 = saved_checkpoint(self.settings, "implementation_plan_review")
 
-        synced = RunIntake(self.settings).sync_run(run_id=str(phase3["run_id"]))
+        run_id = str(phase3["run_id"])
+        state = RunIntake(self.settings).store.read_state(run_id)
+        synced = sync_run(self.settings, run_id=run_id, state=state)
 
         self.assertEqual(synced["run_id"], phase3["run_id"])
         self.assertEqual(synced["last_sync"]["phase"], "implementation_plan_review")

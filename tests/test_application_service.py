@@ -243,6 +243,7 @@ class ApplicationServiceTests(unittest.TestCase):
         self.assertEqual(after, before)
 
     def test_code_review_sync_is_retired_before_workspace_access(self) -> None:
+        self.service = ApplicationService(root=self.root, commands={"sync-run": Mock()})
         cases = [(True, "code_review_ready", "code_review"), (False, "code_review_ready", "code_review"),
                  (True, "publication_previewed", "code_review_publishing"), (True, "blocked", "code_review_syncing")]
         for profiled, status_name, phase in cases:
@@ -271,16 +272,30 @@ class ApplicationServiceTests(unittest.TestCase):
                 self.assertEqual(status["requirement_execution"], expected)
                 self.assertNotIn("requirement_loop_session", status["latest_artifacts"])
 
-    def test_sync_routes_non_code_review_state_to_phase_one(self) -> None:
+    def test_registered_sync_receives_pinned_settings_and_locked_state(self) -> None:
         self.write_state(hoc=False)
-        phase_one = Mock()
-        phase_one.store.read_state.return_value = {"status": "waiting_design_approval"}
-        phase_one.sync_run.return_value = {"ok": True, "status": "waiting_design_approval"}
-        with patch("sdlc_harness.application.service.HocRequirementWorkflow", return_value=phase_one):
+        store = RuntimeStore(repo_root=self.root, runtime_root=self.runtime_root)
+        expected_state = store.read_state("run_1")
+
+        def handle(settings, *, run_id, state):
+            with self.assertRaises(HarnessError) as error:
+                with store.run_lock(run_id):
+                    self.fail("Expected the registered command to hold the run lock")
+            self.assertEqual(error.exception.error_code, "run_action_locked")
+            return {"ok": True}
+
+        handler = Mock(side_effect=handle)
+        service = ApplicationService(root=self.root, commands={"sync-run": handler})
+        result = service.execute(self.command("sync-run", {"run_id": "run_1"}))
+        self.assertTrue(result["ok"])
+        settings = handler.call_args.args[0]
+        handler.assert_called_once_with(settings, run_id="run_1", state=expected_state)
+        self.assertEqual(settings.target_repo_remote, expected_state["profile_snapshot"]["target_remote"])
+
+    def test_unregistered_sync_is_unknown_to_engine(self) -> None:
+        with self.assertRaises(HarnessError) as error:
             self.service.execute(self.command("sync-run", {"run_id": "run_1"}))
-
-        phase_one.sync_run.assert_called_once_with(run_id="run_1")
-
+        self.assertEqual(error.exception.error_code, "unknown_command")
 
     def test_start_blank_profile_uses_typescript_default_before_dispatch(self) -> None:
         command = self.command(
@@ -340,16 +355,13 @@ class ApplicationServiceTests(unittest.TestCase):
 
     def test_legacy_non_code_review_sync_remains_available(self) -> None:
         self.write_state(profiled=False)
-        phase_one = Mock()
-        phase_one.store.read_state.return_value = {"status": "waiting_design_approval"}
-        phase_one.sync_run.return_value = {"ok": True}
+        handler = Mock(return_value={"ok": True})
+        service = ApplicationService(root=self.root, commands={"sync-run": handler})
+        command = self.command("sync-run", {"run_id": "run_1"})
+        state = RuntimeStore(repo_root=self.root, runtime_root=self.runtime_root).read_state("run_1")
 
-        with patch("sdlc_harness.application.service.HocRequirementWorkflow", return_value=phase_one):
-            result = self.service.execute(self.command("sync-run", {"run_id": "run_1"}))
-
-        self.assertTrue(result["ok"])
-        phase_one.sync_run.assert_called_once_with(run_id="run_1")
-
+        self.assertTrue(service.execute(command)["ok"])
+        handler.assert_called_once_with(service.settings_for(command), run_id="run_1", state=state)
 
     def test_legacy_cleanup_uses_persisted_workspace_identity(self) -> None:
         self.write_state(profiled=False, status="cancelled")
@@ -655,6 +667,7 @@ class ApplicationServiceTests(unittest.TestCase):
         self.assertIs(context.exception, failure)
 
     def test_run_mutations_share_runtime_lock(self) -> None:
+        self.service = ApplicationService(root=self.root, commands={"sync-run": Mock()})
         command = self.command("sync-run", {"run_id": "run_1"})
         settings = self.service.settings_for(command)
         store = RuntimeStore(repo_root=settings.repo_root, runtime_root=settings.runtime_root)

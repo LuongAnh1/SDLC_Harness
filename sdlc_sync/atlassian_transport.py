@@ -18,9 +18,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from ..core.config import Settings
-from ..core.errors import HarnessError
-from ..storage.runtime import RuntimeStore
+from sdlc_harness.core.config import Settings
+from sdlc_harness.core.errors import HarnessError
+from sdlc_harness.storage.runtime import RuntimeStore
 from .atlassian_rendering import (
     _checkpoint_marker,
     _checkpoint_title,

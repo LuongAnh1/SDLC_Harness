@@ -87,6 +87,7 @@ class Settings:
     hoc_ram_floor_percent: int = 4
     hoc_qa_copies: bool = True
     hoc_qa_ram_mode: str = "risky"
+    sync_enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -307,6 +308,7 @@ def load_settings(
             merged.get("SDLC_IMPLEMENTATION_PLAN_STEP_REVIEW_OUTPUT_ENABLED"),
             default=True,
         ),
+        sync_enabled=_bool_value(merged.get("SDLC_SYNC_ENABLED"), default=True),
         sync_mode=sync_mode,
         atlassian_base_url=merged.get("ATLASSIAN_BASE_URL", "").rstrip("/"),
         atlassian_email=merged.get("ATLASSIAN_EMAIL", ""),

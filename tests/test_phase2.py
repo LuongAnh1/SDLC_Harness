@@ -7,8 +7,9 @@ import tempfile
 import unittest
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.sync.atlassian_transport import _find_remote_confluence_checkpoint
-from sdlc_harness.sync.atlassian import real_sync_design_checkpoint
+from sdlc_sync.atlassian_transport import _find_remote_confluence_checkpoint
+from sdlc_sync.atlassian import real_sync_design_checkpoint
+from sdlc_sync.command import sync_run
 from tests._legacy_checkpoint import saved_checkpoint
 from sdlc_harness.workflows.run_intake import RunIntake
 
@@ -32,7 +33,9 @@ class CheckpointSyncTests(unittest.TestCase):
 
         self.assertIn("sync_run", approved["allowed_next_actions"])
 
-        synced = RunIntake(self.settings).sync_run(run_id=str(approved["run_id"]))
+        run_id = str(approved["run_id"])
+        state = RunIntake(self.settings).store.read_state(run_id)
+        synced = sync_run(self.settings, run_id=run_id, state=state)
 
         self.assertEqual(synced["run_id"], approved["run_id"])
         self.assertEqual(synced["last_sync"]["phase"], "design_checkpoint")

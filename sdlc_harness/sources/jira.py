@@ -1,7 +1,7 @@
 """Nạp nội dung issue Jira làm đầu vào cho phase Requirement.
 
 Bộ nạp loại bình luận mang dấu checkpoint của Harness, kể cả tiêu đề kiểu cũ,
-để lần nạp sau chỉ đọc trao đổi nguồn. Chiều gửi kết quả về Jira thuộc `sync`.
+để lần nạp sau chỉ đọc trao đổi nguồn. Dịch vụ đồng bộ phụ trách gửi kết quả về Jira.
 
     `load_jira_issue_source` → `_extract_comments` → `_is_harness_generated_comment`
     `_build_source_text` → `UseCaseSource` với định danh từ `jira_source_ref_for`
