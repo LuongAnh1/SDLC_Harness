@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 
-from .packets import _unique_rows, parse_turn_end
+from .answers import parse_turn_end, unique_rows
 
 LAYERS = ("web", "api", "data")
 JOURNEY = re.compile(r"tests/qa/sc-([1-9][0-9]*)\.qa\.ts")
@@ -186,7 +186,7 @@ def parse_qa_answer(answer, group, units):
     if parse_turn_end(answer).status != "done":
         raise QaProtocolError("QA8", "Expected DONE")
     try:
-        rows = _unique_rows(find_table(answer, QA_RESULT, allow_empty_cells=True), "SC")
+        rows = unique_rows(find_table(answer, QA_RESULT, allow_empty_cells=True), "SC")
     except QaProtocolError:
         raise
     except ValueError as exc:

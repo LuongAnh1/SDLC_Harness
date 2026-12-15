@@ -24,7 +24,7 @@ import sys
 import tempfile
 from time import monotonic
 
-from ...agents.execution import merge_queue as git
+from ..execution.engine import merge_queue as git
 from ...core.config import Settings
 from ...core.errors import HarnessError
 from ...events import event_scope, update_current_state
@@ -119,7 +119,7 @@ def spawn_lane(store: RuntimeStore, run_id: str) -> int:
               if os.name == "nt" else {"start_new_session": True})
     with _lane_file(root, "lane.log").open("ab") as log:
         process = subprocess.Popen(
-            [sys.executable, "-m", "sdlc_harness.interfaces.cli", "acceptance-lane", "--run-id", run_id,
+            [sys.executable, "-m", "sdlc_harness.cli", "acceptance-lane", "--run-id", run_id,
              "--runtime-root", str(store.runtime_root)],
             cwd=store.repo_root, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **detach,
         )

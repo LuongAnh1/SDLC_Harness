@@ -4,7 +4,7 @@ import json
 import pytest
 
 from sdlc_harness.workflows import ASSETS
-from sdlc_harness.agents.execution.qa_packets import QA_LOCAL
+from sdlc_harness.agents.execution.qa import QA_LOCAL
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.workflows.execution.qa import evidence as hoc_qa
 from sdlc_harness.workflows.execution.ux import dossier as ux

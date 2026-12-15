@@ -23,7 +23,6 @@ _LAYERS = (
     ("agents",),
     ("workflows",),
     ("application",),
-    ("interfaces",),
     ("cli",),
     ("sdlc_server",),
 )

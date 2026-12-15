@@ -5,8 +5,8 @@ from threading import Barrier
 
 import pytest
 
-from sdlc_harness.agents.execution import packets
-from sdlc_harness.agents.execution.merge_queue import GateResult
+from sdlc_harness.agents.execution.turn import turn_packet
+from sdlc_harness.workflows.execution.engine.merge_queue import GateResult
 from sdlc_harness.workflows.execution import flow
 from sdlc_harness.workflows.execution.engine import shared
 from tests import test_hoc_execution_flow as early
@@ -383,7 +383,7 @@ def test_feature_off_keeps_legacy_packet_and_event_protocol(workspace):
     commands = flow._Execution(ctx).commands
     work_packet, _, self_check = base_packet.partition("\n\n## Check your draft answer")
     assert "turn_check.py -" in self_check
-    assert work_packet == packets.turn_packet(ctx.plan, ["base"], mode="a", role="base", barrels=ctx.barrels,
+    assert work_packet == turn_packet(ctx.plan, ["base"], mode="a", role="base", barrels=ctx.barrels,
                                               new_design_files=ctx.new_design_files, typecheck=commands["typecheck"],
                                               unit=commands["unit"])
     assert all(not row["type"].startswith("Test") for row in early.events(ctx))

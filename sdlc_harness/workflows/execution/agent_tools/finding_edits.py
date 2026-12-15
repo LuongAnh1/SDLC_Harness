@@ -14,7 +14,9 @@ import json
 import subprocess
 
 from ... import ASSETS
-from ....agents.execution import merge_queue as git, packets
+from ....agents.execution.findings import finding_case_name, finding_selectors
+from ....agents.execution.scope import parse_out_of_scope
+from ..engine import merge_queue as git
 
 
 def targets(findings):
@@ -22,9 +24,9 @@ def targets(findings):
     for item in findings:
         selected = item.get("review_tests", ())
         if item.get("dispute_decision") is None and item.get("coverage_evidence"):
-            selected = [packets.finding_case_name(c) for c in packets.finding_selectors(item)]
-        for case in packets.finding_selectors(item):
-            if packets.finding_case_name(case) in selected:
+            selected = [finding_case_name(c) for c in finding_selectors(item)]
+        for case in finding_selectors(item):
+            if finding_case_name(case) in selected:
                 paths.setdefault(case["path"], set()).add(case["line"])
     return paths
 
@@ -89,7 +91,7 @@ def assess(root, base, targets, answer):
         return None, regions, {exc.path: str(exc)}
     if regions:
         try:
-            reasons = packets.parse_out_of_scope(answer)
+            reasons = parse_out_of_scope(answer)
         except ValueError:
             reasons = {}
         for path, edit in regions.items():
@@ -101,9 +103,9 @@ def assess(root, base, targets, answer):
 
 def relocate(row, moved):
     """Project saved selectors onto an accepted revision, keeping the original evidence intact."""
-    cases = packets.finding_selectors(row)
+    cases = finding_selectors(row)
     if not any(str(c["line"]) in moved.get(c["path"], {}) for c in cases):
         return row
     cases = [{**c, "line": moved.get(c["path"], {}).get(str(c["line"]), c["line"])} for c in cases]
-    return {**row, **cases[0], "test": "; ".join(map(packets.finding_case_name, cases)),
+    return {**row, **cases[0], "test": "; ".join(map(finding_case_name, cases)),
             **({"selectors": cases} if "selectors" in row else {})}

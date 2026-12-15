@@ -16,8 +16,19 @@ from collections.abc import Collection, Mapping
 import json
 from pathlib import PurePosixPath
 
-from ....agents.execution import merge_queue as git
-from ....agents.execution import packets
+from . import merge_queue as git
+from ....agents.execution.answers import parse_turn_end
+from ....agents.execution.findings import finding_paths, is_e2e_spec, is_unit_test
+from ....agents.execution.scope import (
+    OutsideFile,
+    is_protected_path,
+    parse_existing_check_review,
+    parse_scope_review,
+    plan_tasks,
+    reviewer_existing_checks_packet,
+    reviewer_scope_packet,
+)
+from ....agents.execution.turn import parse_test_disputes, parse_test_first, turn_packet
 from ....repo_context.plan_facts import stage_entry_files
 from ....repo_context.providers import relative_import_closure
 from ....verification.registry import resolve_verification_stage_specs
@@ -68,17 +79,17 @@ class _LockedTests:
             return git._git(self.h, "cat-file", "blob", oid).stdout.decode("utf-8-sig")
 
         paths = relative_import_closure(self.h, path, read_text=read_text, is_file=blobs.__contains__)
-        paths.update(file for file in blobs if packets.is_protected_path(file, self.protected_paths))
+        paths.update(file for file in blobs if is_protected_path(file, self.protected_paths))
         for file in sorted(paths):
             if blobs[file][0] == "120000":
                 raise _Stopped(f"Finding test {path} depends on a symlink: {file}")
         return {file: blobs[file][1] for file in sorted(paths)}
 
     def _selection_locks(self, selection, blobs):
-        return {file: oid for path in packets.finding_paths(selection) for file, oid in self._finding_locks(path, blobs).items()}
+        return {file: oid for path in finding_paths(selection) for file, oid in self._finding_locks(path, blobs).items()}
 
     def _recorded_locks(self, red: Mapping[str, object]) -> dict[str, str]:
-        paths = set(packets.finding_paths(red))
+        paths = set(finding_paths(red))
         if "locked_files" in red:
             locked = dict(red["locked_files"])
         else:
@@ -184,9 +195,9 @@ class _LockedTests:
         tasks, version = started["groups"], started["version"]
         scope, extensions = self._on_main(self._scope, actor, tasks)
         intents = self._unit_intents(tasks)
-        test_scope = {path for path in scope if packets.is_unit_test(path, self.test_rules)}
+        test_scope = {path for path in scope if is_unit_test(path, self.test_rules)}
         intent_files = {row["path"] for row in intents}
-        attached = {path for task in packets._tasks(self.ctx.plan, tasks) for path in task["tests"]}
+        attached = {path for task in plan_tasks(self.ctx.plan, tasks) for path in task["tests"]}
         existing = sorted(test_scope & (attached | extensions))
         corrections = self._on_main(self._actor_events, actor, "TestFirstCorrection")
         prior = next((row for row in corrections if row["turn_version"] == version), None)
@@ -197,7 +208,7 @@ class _LockedTests:
         while True:
             if self._head(root) != started["start_head"] or self._merge_head(root):
                 raise _Stopped("Test-first turn changed the Harness-owned Git state")
-            packet = packets.turn_packet(
+            packet = turn_packet(
                 self.ctx.plan, tasks, mode=self.ctx.mode, role=actor.id, barrels=self.barrels,
                 new_design_files=self.ctx.new_design_files, typecheck=self.commands["typecheck"],
                 unit=self.commands["unit"], events=inbox, extensions=extensions, protected_paths=self.protected_paths,
@@ -232,8 +243,8 @@ class _LockedTests:
         if problems:
             return [], problems
         try:
-            self._check_blocked(packets.parse_turn_end(answer), scope)
-            tests = packets.parse_test_first(answer, intent_files=intent_files, changed_tests=changed)
+            self._check_blocked(parse_turn_end(answer), scope)
+            tests = parse_test_first(answer, intent_files=intent_files, changed_tests=changed)
         except ValueError as exc:
             return [], [{"file": "Test-first table", "problem": str(exc)}]
         locks = self._on_main(self._test_first_locks)
@@ -295,7 +306,7 @@ class _LockedTests:
         if not edits:
             return {}, ()
         try:
-            why = packets.parse_test_disputes(answer)
+            why = parse_test_disputes(answer)
         except ValueError as exc:
             return {}, tuple(self._test_first_rejection(path, str(exc)) for path in edits)
         rejected = []
@@ -308,7 +319,7 @@ class _LockedTests:
                 disputed[path] = (lock, new)
         if not disputed:
             return {}, tuple(rejected)
-        outside = {path: packets.OutsideFile("test_first_locked", tuple(lock["groups"]))
+        outside = {path: OutsideFile("test_first_locked", tuple(lock["groups"]))
                    for path, (lock, _) in disputed.items()}
         evidence = {path: {key: lock[key] for key in ("expect", "log_ref", "why")}
                     for path, (lock, _) in disputed.items()}
@@ -316,11 +327,11 @@ class _LockedTests:
             f"{path}\n" + git._git(root, "diff", "--no-ext-diff", lock["blob"], new, "--").stdout.decode("utf-8", "replace")
             for path, (lock, new) in disputed.items()
         )
-        packet = packets.reviewer_scope_packet(self.ctx.plan, tasks, outside=outside,
+        packet = reviewer_scope_packet(self.ctx.plan, tasks, outside=outside,
                                                reasons={path: why[path] for path in disputed}, diff=diff,
                                                test_first_evidence=evidence)
         _, verdicts = self._formatted(actor, f"reviewer-scope-{actor.id}", root, "reviewer-scope", packet,
-                                      lambda text: packets.parse_scope_review(text, disputed), read_only=True)
+                                      lambda text: parse_scope_review(text, disputed), read_only=True)
         accepted = {}
         for path, verdict in verdicts.items():
             lock, new = disputed[path]
@@ -367,19 +378,19 @@ class _LockedTests:
         suffixes = tuple(self.test_rules.get("test_suffixes", ()))
         roots = self.test_rules.get("e2e_roots", ())
         return {path for path in existing if path in entries or path in planned or path.endswith(suffixes)
-                or packets.is_e2e_spec(path, roots)}
+                or is_e2e_spec(path, roots)}
 
     def _review_existing_integration_checks(self, actor, root, answer, *, excluded):
         changed = {row[3:] for row in git._paths(git._status(root))}
         files = self._existing_integration_checks(root, changed - excluded)
         if not files:
             return {}
-        reasons = packets.parse_test_disputes(answer)
+        reasons = parse_test_disputes(answer)
         diff = git.worktree_diff(root, sorted(files))
-        task = packets.reviewer_existing_checks_packet(files, reasons=reasons, diff=diff)
+        task = reviewer_existing_checks_packet(files, reasons=reasons, diff=diff)
         _, verdicts = self._formatted(
             actor, "reviewer-scope-integration", root, "reviewer-scope", task,
-            lambda text: packets.parse_existing_check_review(text, files, reasons=reasons, known_ids=self.ctx.known_ids),
+            lambda text: parse_existing_check_review(text, files, reasons=reasons, known_ids=self.ctx.known_ids),
             read_only=True,
         )
         return verdicts

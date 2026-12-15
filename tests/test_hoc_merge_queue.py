@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from sdlc_harness.agents.execution.merge_queue import (
+from sdlc_harness.workflows.execution.engine.merge_queue import (
     Commit,
     GateResult,
     MergeQueue,

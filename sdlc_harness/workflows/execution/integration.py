@@ -16,8 +16,9 @@ from contextlib import nullcontext
 import json
 import re
 
-from ...agents.execution import merge_queue as git
-from ...agents.execution import packets
+from .engine import merge_queue as git
+from ...agents.execution.answers import is_repo_path
+from ...agents.execution.findings import is_e2e_spec
 from ...verification.runner import HARNESS_LANE_STAGES, MAX_OUTPUT_CHARS, VerificationRunner
 from .engine.e2e import fresh_run_database
 from .engine.shared import _Stopped, _now
@@ -60,7 +61,7 @@ class _IntegrationStage:
                 return []
             project, path, line, column, title = match.groups()
             path = path.replace("\\", "/")
-            if not packets._is_repo_path(path) or not packets.is_e2e_spec(path, roots):
+            if not is_repo_path(path) or not is_e2e_spec(path, roots):
                 return []
             approval, head = self.record["approval_commit"], failure["head"]
             if git._git(self.h, "cat-file", "-t", f"{head}:{path}", check=False).stdout.strip() != b"blob":

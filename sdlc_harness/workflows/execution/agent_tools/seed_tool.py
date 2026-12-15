@@ -17,7 +17,7 @@ from threading import Thread
 from uuid import uuid4
 
 from ... import ASSETS
-from ....agents.execution import merge_queue as git
+from ..engine import merge_queue as git
 from ....verification import seed_spec
 from ..qa.control import control_server
 from ..qa.runtime import database_role

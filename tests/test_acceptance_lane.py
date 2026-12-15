@@ -22,7 +22,7 @@ from sdlc_harness.core.config import load_settings
 from sdlc_harness.workers.phase import pin_phase_worker
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore, emit_current
-from sdlc_harness.interfaces.cli import build_parser, command_from_args
+from sdlc_harness.cli import build_parser, command_from_args
 from sdlc_harness.workers.answers import LlmCompletion
 from sdlc_harness.workers.codex import CodexTurn
 from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS
@@ -775,7 +775,7 @@ def test_design_approval_starts_the_lane_before_design_only_when_enabled(rig, mo
 
 def test_spawn_uses_detached_cli_and_a_lane_log(rig, monkeypatch):
     def launch(argv, **kwargs):
-        assert argv[1:4] == ["-m", "sdlc_harness.interfaces.cli", "acceptance-lane"]
+        assert argv[1:4] == ["-m", "sdlc_harness.cli", "acceptance-lane"]
         assert argv[4:] == ["--run-id", RUN, "--runtime-root", str(rig.store.runtime_root)]
         assert kwargs["cwd"] == rig.store.repo_root
         assert kwargs.get("start_new_session") or kwargs.get("creationflags")

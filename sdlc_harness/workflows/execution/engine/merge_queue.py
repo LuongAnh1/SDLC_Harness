@@ -25,8 +25,8 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
-from ...repo_context.plan_facts import _COMMENTS, barrel_statements, is_barrel
-from ...repo_context.providers import _REEXPORT
+from ....repo_context.plan_facts import _COMMENTS, barrel_statements, is_barrel
+from ....repo_context.providers import _REEXPORT
 
 _FAILURES = {"own_gate_failed", "merge_conflict", "integration_gate_failed"}
 _CHECK_RESULTS = {"queued", "own_gate_failed"}

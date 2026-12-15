@@ -18,7 +18,7 @@ from pathlib import Path
 import re
 from typing import Protocol
 
-from ....agents.execution import merge_queue as git
+from . import merge_queue as git
 from ....core.config import Settings
 from ....workers.codex import CodexMcp, CodexTurn
 from ....verification.policy import VerificationStagePolicy

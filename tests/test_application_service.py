@@ -14,7 +14,7 @@ from sdlc_harness.application import ApplicationCommand, ApplicationService
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.workers.phase import pin_phase_worker
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.interfaces.cli import _settings_from_args, build_parser, command_from_args
+from sdlc_harness.cli import _settings_from_args, build_parser, command_from_args
 from sdlc_harness.profiles import build_profile_snapshot
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.workflows.requirement.flow import ANSWERS_RECORD

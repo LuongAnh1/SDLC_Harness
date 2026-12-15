@@ -7,7 +7,7 @@ from pathlib import Path
 import threading
 from uuid import uuid4
 
-from ....agents.execution.merge_queue import GateResult
+from .merge_queue import GateResult
 from ....core.errors import HarnessError
 from ....verification.policy import VerificationStagePolicy
 from ....storage.runtime import RuntimeStore

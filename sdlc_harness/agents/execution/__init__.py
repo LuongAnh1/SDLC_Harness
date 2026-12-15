@@ -1,14 +1,15 @@
-"""Phase 4 giao task theo Plan, ghép commit và thu bằng chứng để owner duyệt.
+"""Soạn nhiệm vụ và đọc câu trả lời của các vai trong Phase 4.
 
-    `base` → reviewer-base → checkpoint base → `agent-i` → `integration` → reviewer-final
-      → QA hoặc nghiệm thu → UX nếu bật → báo cáo cuối
+    `turn.py` giao lượt viết code hoặc sửa cho `base`, `agent-i` và `integration`.
+    `answers.py` đọc phần kết lượt và các bảng Markdown dùng chung.
+    `scope.py` cắt Plan theo lượt và giao reviewer xét file ngoài phạm vi.
+    `findings.py` gắn test với finding và đọc kết quả sửa hoặc từ chối.
+    `review.py` giao lượt review base, final và kiểm lại finding.
+    `qa.py` quy định bảng trả lời của QA và reviewer nghiệm thu.
+    `ux.py` giao việc cho `reviewer-ux` và `ux`.
 
-    Mỗi lượt code: `turn_packet` → `parse_turn_end` → `check_turn`
-    Commit của agent: `MergeQueue.submit` → `MergeQueue.take` → `merge_commit` → `MergeQueue.finish`
+    Base → checkpoint base → các agent → tích hợp → review final
+        → QA hoặc nghiệm thu → UX nếu bật → báo cáo cuối
 
-`packets.py` phục vụ các vai viết code và review. `merge_queue.py` kiểm commit trên
-worktree, còn `agent_state.py` dựng lại tiến độ từ journal. `qa_packets.py` quy định
-đầu ra của QA và reviewer nghiệm thu. `ux_packets.py` phục vụ `reviewer-ux` và `ux`.
-
-Gate kiểm phạm vi file, kết quả test và cấu trúc bảng. Reviewer kết luận về hành vi
-sản phẩm dựa trên yêu cầu và bằng chứng."""
+Harness kiểm phạm vi file, kết quả test và cấu trúc bảng. Reviewer đánh giá hành vi
+sản phẩm theo yêu cầu và bằng chứng."""

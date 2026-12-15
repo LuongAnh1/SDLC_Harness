@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 import re
 
-from .qa_packets import JOURNEY, QA_LOCAL, QA_SELF_CHECK, _cells, answer_draft, find_table
+from .qa import JOURNEY, QA_LOCAL, QA_SELF_CHECK, _cells, answer_draft, find_table
 
 UX_CHECK = f"{QA_LOCAL}/ux-check.json"
 UX_FINDINGS = ("UX-n", "Page", "Step", "Shot", "Problem", "Proposal")

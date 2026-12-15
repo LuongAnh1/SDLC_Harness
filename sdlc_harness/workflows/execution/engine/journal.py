@@ -20,8 +20,8 @@ import os
 from pathlib import Path
 from threading import get_ident
 
-from ....agents.execution import agent_state as states
-from ....agents.execution import merge_queue as git
+from . import agent_state as states
+from . import merge_queue as git
 from ....core.errors import HarnessError
 from ....events import emit_current
 from ....storage.runtime import RuntimeStore

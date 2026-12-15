@@ -3,7 +3,7 @@
 Niko dùng HTTP để tạo run, đọc trạng thái và gửi lệnh. Người vận hành dùng `cli.py`.
 Harness nạp nguồn, xử lý Requirement, lưu artifact và đồng bộ kết quả.
 
-    `interfaces` (CLI) → `application` (lệnh và truy vấn) → `workflows` (điều phối run)
+    `cli.py` (CLI) → `application` (lệnh và truy vấn) → `workflows` (điều phối run)
     `workflows` → `agents` (công việc của từng vai), `workers` (chạy Codex)
     Các tầng trên dùng các package sau:
         `verification` chạy các bước kiểm chứng đã ghim.

@@ -23,7 +23,7 @@ import time
 from typing import Literal, Protocol, TypedDict
 from uuid import uuid4
 
-from ....agents.execution.qa_packets import QA_LOCAL
+from ....agents.execution.qa import QA_LOCAL
 from ....core.errors import HarnessError
 from ....verification.policy import VerificationStagePolicy
 from ....storage.runtime import RuntimeStore

@@ -22,7 +22,7 @@ import shutil
 import zipfile
 
 from ....agents.design.trace import groups, scenarios, units as design_units
-from ....agents.execution.qa_packets import JOURNEY
+from ....agents.execution.qa import JOURNEY
 
 def evidence_text(view, root):
     """A readable listing of a reviewer's evidence view: one line per step with its API calls and attachments.

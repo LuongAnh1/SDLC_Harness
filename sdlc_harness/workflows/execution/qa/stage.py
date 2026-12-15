@@ -21,9 +21,22 @@ import os
 from queue import Empty
 from threading import Event, Thread
 
-from ....agents.execution import merge_queue as git
-from ....agents.execution import packets
-from ....agents.execution import qa_packets
+from ..engine import merge_queue as git
+from ....agents.execution.answers import is_repo_path
+from ....agents.execution.scope import is_protected_path
+from ....agents.execution.qa import (
+    QA_CONFIG,
+    QA_LOCAL,
+    QaProtocolError,
+    answer_draft,
+    parse_qa_answer,
+    parse_qa_review,
+    qa_output,
+    qa_packet,
+    review_check_name,
+    review_packet,
+    spec_for,
+)
 from ..engine.e2e import e2e_command
 from . import resources as hoc_resources
 from . import evidence as hoc_qa
@@ -118,11 +131,11 @@ class _QaStage:
         return f"qa-{self.record.get('qa_epoch', 0)}"
 
     def _qa_local(self, name):
-        path = self.h / qa_packets.QA_LOCAL / name
+        path = self.h / QA_LOCAL / name
         path.parent.mkdir(parents=True, exist_ok=True)
         # Strict resolve of the existing directory: a non-strict resolve of a path whose directory a parallel QA turn
         # is creating could come back in another form on Windows and stop the run (2026-11-29, a flaky parallel test).
-        actual, expected = path.parent.resolve(strict=True), self.h.resolve(strict=True) / qa_packets.QA_LOCAL
+        actual, expected = path.parent.resolve(strict=True), self.h.resolve(strict=True) / QA_LOCAL
         if actual != expected and expected not in actual.parents or path.is_symlink():
             raise _Stopped(f"QA snapshot path must remain inside H ({actual} is not {expected})")
         git._git(self.h, "check-ignore", "-q", "--", path.relative_to(self.h).as_posix())
@@ -140,7 +153,7 @@ class _QaStage:
         files = git._paths(git._git(
             self.h, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "tests/qa/",
         ).stdout)
-        expected = {qa_packets.spec_for(sc): sc for sc in scenarios}
+        expected = {spec_for(sc): sc for sc in scenarios}
         failures = []
         present = {}
         for file in sorted(files):
@@ -369,13 +382,13 @@ class _QaStage:
             ),
             "unit_ids": sorted(self.unit_owners),  # the self-check reads Product fixes rows like the gate
         })
-        command = f"{e2e_command(qa_packets.QA_CONFIG)} --output={qa_packets.qa_output(role)}"
-        task = qa_packets.qa_packet(group, facts, command, role=role, feedback=feedback)
+        command = f"{e2e_command(QA_CONFIG)} --output={qa_output(role)}"
+        task = qa_packet(group, facts, command, role=role, feedback=feedback)
         kind = "qa_fix" if feedback else "qa"
         reply = self._call(self.actors["integration"], role, self.h, kind, task)
         if self._merge_head(self.h) or not self._qa_moved_only_by_qa(head):
             raise _Stopped("A QA worker changed the Harness-owned Git state")
-        own = {qa_packets.spec_for(sc) for sc in group}
+        own = {spec_for(sc) for sc in group}
         status = {row[3:] for row in git._paths(git._status(self.h))}
         touched = set()
         for raw in reply.touched:
@@ -383,20 +396,20 @@ class _QaStage:
             touched.add(path.relative_to(self.h).as_posix() if path.is_relative_to(self.h) else raw)
         # Sequential runs see only this turn's changes in H; a parallel batch attributes by the turn's own edits and
         # checks the rest of H once the batch is over (`_qa_clean_after_batch`).
-        mine = (touched | (status if self.ctx.qa_parallel <= 1 else set())) - {qa_packets.answer_draft(role)}
+        mine = (touched | (status if self.ctx.qa_parallel <= 1 else set())) - {answer_draft(role)}
         locks = {os.path.normcase(path) for path in self._locked_tests()}
         issues = [
             {"code": "QA1", "file": path, "detail": "Outside this group's journeys, protected or finding-test locked"}
             for path in sorted(mine)
-            if path not in own or not packets._is_repo_path(path)
-            or packets.is_protected_path(path, self.protected_paths) or os.path.normcase(path) in locks]
+            if path not in own or not is_repo_path(path)
+            or is_protected_path(path, self.protected_paths) or os.path.normcase(path) in locks]
         result = {"results": {}, "product_fixes": []}
 
         def parse(text):
             try:
-                return qa_packets.parse_qa_answer(text, group, self.unit_owners.keys()), None
+                return parse_qa_answer(text, group, self.unit_owners.keys()), None
             except ValueError as exc:
-                return None, {"code": exc.code if isinstance(exc, qa_packets.QaProtocolError) else "QA8",
+                return None, {"code": exc.code if isinstance(exc, QaProtocolError) else "QA8",
                               "detail": str(exc)}
 
         if not issues:
@@ -638,7 +651,7 @@ class _QaStage:
         folder = f"view{tag}"
         # SQ evidence lives under qa/, SU's under ux/ (reviewer-qa judges ux-adapted journeys, owner 2026-12-01)
         roots = ((self.dir / "qa").resolve(), (self.dir / "ux").resolve())
-        stale = self.h / qa_packets.QA_LOCAL / folder
+        stale = self.h / QA_LOCAL / folder
         if stale.is_dir() and not stale.is_symlink():
             for old in stale.iterdir():
                 old.unlink()
@@ -695,7 +708,7 @@ class _QaStage:
             }
             role, steps = f"reviewer-qa-g{number}" if number else "reviewer-qa", hoc_qa.review_steps(evidence, group)
             # what the reviewer's self-check reads its table against: exactly what the parse below uses
-            self._qa_snapshot(qa_packets.review_check_name(role),
+            self._qa_snapshot(review_check_name(role),
                               {"pairs": sorted(pairs), "steps": steps, "exemptions": sorted(exemptions)})
             head = git._clean_head(self.h)
             # the same session reviews the group again after a repair: say so (owner 2026-11-30, r4 epoch 5)
@@ -703,13 +716,13 @@ class _QaStage:
             # in SU the session last reviewed this group in SQ (owner 2026-12-01): always a new header
             again = None if not earlier and not self._in_su else {"step": step, "head": head, "problems": [
                 row for row in (earlier[-1]["verdicts"] if earlier else []) if row["verdict"] != "satisfied"]}
-            packet = qa_packets.review_packet(group, reading, facts,
+            packet = review_packet(group, reading, facts,
                                               [evidence["scenarios"][sc]["choice"]["spec"] for sc in group
                                                if evidence["scenarios"][sc]["choice"]["spec"]], tests, role=role,
                                               again=again)
             _, verdicts = self._formatted(
                 self.actors["integration"], role, self.h, "qa_review", packet,
-                lambda answer: qa_packets.parse_qa_review(answer, pairs, steps, exemptions), read_only=True,
+                lambda answer: parse_qa_review(answer, pairs, steps, exemptions), read_only=True,
             )
             if git._clean_head(self.h) != head:
                 raise _Stopped("The read-only QA reviewer changed H")

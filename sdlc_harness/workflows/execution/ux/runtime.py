@@ -22,7 +22,7 @@ import time
 from urllib.request import urlopen
 from uuid import uuid4
 
-from ....agents.execution.qa_packets import QA_LOCAL
+from ....agents.execution.qa import QA_LOCAL
 from ....core.errors import HarnessError
 from ....workers.codex import CodexMcp
 from ....core.process import run_bounded

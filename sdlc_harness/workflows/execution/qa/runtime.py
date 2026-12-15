@@ -21,7 +21,7 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
 from ... import ASSETS
-from ....agents.execution.qa_packets import QA_CONFIG, QA_LOCAL, QA_SELF_CHECK
+from ....agents.execution.qa import QA_CONFIG, QA_LOCAL, QA_SELF_CHECK
 from ....core.errors import HarnessError
 from ....core.process import run_bounded
 from ..engine.e2e import _npx, integration_e2e_session

@@ -28,7 +28,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from uuid import uuid4
 
 from .. import ASSETS
-from ...agents.execution import merge_queue as git
+from ..execution.engine import merge_queue as git
 from ...agents.design.trace import route_inventory
 from ...core.console import utf8_console
 from ...core.errors import HarnessError

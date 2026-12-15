@@ -19,10 +19,18 @@ import re
 from shlex import join as shell_join
 from uuid import uuid4
 
-from ....agents.execution import merge_queue as git
-from ....agents.execution import packets
-from ....agents.execution import qa_packets
-from ....agents.execution import ux_packets
+from ..engine import merge_queue as git
+from ....agents.execution.turn import locked_test_lines
+from ....agents.execution.qa import QA_CONFIG, QA_LOCAL, spec_for
+from ....agents.execution.ux import (
+    check_ux_files,
+    fix_packet,
+    parse_ux_fixes,
+    parse_ux_recheck,
+    parse_ux_review,
+    recheck_packet,
+    review_packet,
+)
 from ....core.errors import HarnessError
 from ...acceptance.lane import lane_root
 from ...acceptance.runtime import cleanup_staged_sources
@@ -120,7 +128,7 @@ class _UxStage:
                               ref=ctx.store.relative(path)), evidence
 
     def _ux_view_path(self, step, document):
-        ref = f"{qa_packets.QA_LOCAL}/ux/{step}/{document}"
+        ref = f"{QA_LOCAL}/ux/{step}/{document}"
         git._git(self.h, "check-ignore", "-q", "--", ref)
 
     def _ux_dossier(self, step, evidence, scope, ac_web):
@@ -154,11 +162,11 @@ class _UxStage:
         self._ux_check(facts)
         role = "reviewer-ux"
         with staged_qa_files(self.h, tool_only=True), self.ctx.ux_session(self.h) as session:
-            packet = ux_packets.review_packet(view, web_url=session["web_url"], ax=dossier["ax"],
+            packet = review_packet(view, web_url=session["web_url"], ax=dossier["ax"],
                                               guidance=session["guidance"], acceptance=self._uses_sa)
             reply, (findings, outside) = self._formatted(
                 self.actors["integration"], role, self.h, "ux_review", packet,
-                lambda answer: ux_packets.parse_ux_review(answer, pages=facts["pages"], steps_by_page=facts["steps"],
+                lambda answer: parse_ux_review(answer, pages=facts["pages"], steps_by_page=facts["steps"],
                                                           acceptance=self._uses_sa),
                 read_only=True, mcp=self._ux_mcp(session, role),
             )
@@ -240,15 +248,15 @@ class _UxStage:
             self._ux_check(facts)
             # the whole QA fixture and config: ux runs the journeys it adapts (owner 2026-12-01)
             with staged_qa_files(self.h, **({"tool_only": True} if self._uses_sa else {})), self.ctx.ux_session(self.h) as session:
-                packet = ux_packets.fix_packet(
+                packet = fix_packet(
                     view, ax=ax, findings=findings, web_package=web_package, ac_web=ac_web, web_url=session["web_url"],
                     checks=[shell_join(self.commands[stage]) for stage in ("typecheck", "unit")],
                     guidance=session["guidance"],
-                    tests={"journeys": e2e_command(qa_packets.QA_CONFIG), "e2e": e2e_command(AGENT_CONFIG)},
+                    tests={"journeys": e2e_command(QA_CONFIG), "e2e": e2e_command(AGENT_CONFIG)},
                     acceptance=self._uses_sa,
                 )
                 if locks:
-                    packet += "\n".join(packets.locked_test_lines(locks.keys(), where="after the UX fixes table"))
+                    packet += "\n".join(locked_test_lines(locks.keys(), where="after the UX fixes table"))
                 if round_base != head:
                     packet = ("List all changes since the start of this round, including changes already committed "
                               "in it. The self-check compares against the same round base.\n\n" + packet)
@@ -260,7 +268,7 @@ class _UxStage:
                                  "update the test (web steps only, same step list); otherwise fix the UI.")
                     packet = f"# Repair feedback\n{direction}\n{json.dumps(feedback, ensure_ascii=False)}\n\n" + packet
                 reply, rows = self._formatted(self.actors["integration"], "ux", self.h, "ux_fix", packet,
-                                              lambda text: ux_packets.parse_ux_fixes(text, **ids),
+                                              lambda text: parse_ux_fixes(text, **ids),
                                               mcp=self._ux_mcp(session, "ux"), env=session.get("test_env"))
             answer = self._ux_event("UxFixAnswer", step=turn, rows=rows, session_id=reply.session_id,
                                     **({"dispute_answer": reply.completion.content} if locks else {}))
@@ -268,7 +276,7 @@ class _UxStage:
             raise _Stopped(f"The UX agent moved H during {turn}")
         files = sorted(row[3:] for row in git._paths(git._status(self.h)))
         changes = hoc_ux.working_changes(self.h, round_base) if round_base != head else files
-        issues = ux_packets.check_ux_files(changes, answer["rows"], web_package=web_package, acceptance=self._uses_sa)
+        issues = check_ux_files(changes, answer["rows"], web_package=web_package, acceptance=self._uses_sa)
         if issues:
             return self._ux_event("UxTurnChecked", step=turn, status="rejected", issues=issues)
         disputes, causes = self._review_test_disputes(
@@ -308,7 +316,7 @@ class _UxStage:
                 # whose journeys this turn changed, and every group it found unproven before
                 changed = set(git._changed(self.h, start, head))
                 pending = sorted(unsatisfied | {index for index, group in enumerate(groups)
-                                                if any(qa_packets.spec_for(sc) in changed for sc in group)})
+                                                if any(spec_for(sc) in changed for sc in group)})
                 if pending:
                     with staged_qa_files(self.h, tool_only=True):
                         reviews = self._run_jobs(
@@ -393,13 +401,13 @@ class _UxStage:
         self._ux_check({"pages": list(pages), "steps": pages, "ux_ids": [row["id"] for row in findings],
                         "rows": fixes, "test_files": list(diffs), "next_ux_number": next_ux_number,
                         **({"acceptance": True} if self._uses_sa else {})})
-        packet = ux_packets.recheck_packet(pairs, fixes=fixes, findings=findings, ax_before=ax_before, ax_after=ax_after,
+        packet = recheck_packet(pairs, fixes=fixes, findings=findings, ax_before=ax_before, ax_after=ax_after,
                                            diff_stat=stat, round_number=number, head=head, test_diffs=diffs,
                                            next_ux_number=next_ux_number, acceptance=self._uses_sa)
         with staged_qa_files(self.h, tool_only=True):
             reply, (verdicts, new, tests) = self._formatted(
                 self.actors["integration"], "reviewer-ux", self.h, "ux_recheck", packet,
-                lambda text: ux_packets.parse_ux_recheck(text, findings=findings, rows=fixes, pages=pages,
+                lambda text: parse_ux_recheck(text, findings=findings, rows=fixes, pages=pages,
                                                         steps_by_page=pages, test_files=diffs, next_ux_number=next_ux_number,
                                                         acceptance=self._uses_sa),
                 read_only=True,
