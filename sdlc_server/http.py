@@ -1,4 +1,11 @@
-"""Biên đọc/ghi HTTP cho Niko, Ops Dashboard và các operation SDLC."""
+"""Phục vụ HTTP API cho Niko và trang quản trị cũ của Harness.
+
+Bộ xử lý HTTP kiểm token và dữ liệu yêu cầu, gọi dịch vụ đọc hoặc gửi lệnh ghi
+vào hàng đợi rồi trả kết quả HTTP. Engine thực thi workflow của run.
+
+    `main` → `serve_forever` → `create_server` → `SdlcHttpServer`
+    `SdlcRequestHandler.do_GET` → đọc trạng thái, artifact hoặc kết quả thao tác
+    `SdlcRequestHandler.do_POST` → `_submit_run_action` → `OperationManager.submit`"""
 
 from __future__ import annotations
 
@@ -17,21 +24,21 @@ from threading import Thread
 from typing import Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from .. import __version__
-from ..application import (
+from sdlc_harness import __version__
+from sdlc_harness.application import (
     ApplicationCommand,
     ApplicationReadService,
     ApplicationService,
     ConfigurationService,
 )
-from ..application.action_specs import ACTION_SPECS
-from ..application.read_service import DEFAULT_RUN_LIMIT, api_capabilities
-from ..events import DEFAULT_EVENT_LIMIT, MAX_EVENT_LIMIT
-from ..core.config import Settings, load_settings, repo_root
-from ..core.errors import HarnessError
-from ..operations import OperationManager, OperationStore
-from ..ops.frontend import read_dashboard_asset
-from ..workflows.retirement import require_run_command_allowed
+from sdlc_harness.application.action_specs import ACTION_SPECS
+from sdlc_harness.application.read_service import DEFAULT_RUN_LIMIT, api_capabilities
+from sdlc_harness.events import DEFAULT_EVENT_LIMIT, MAX_EVENT_LIMIT
+from sdlc_harness.core.config import Settings, load_settings, repo_root
+from sdlc_harness.core.errors import HarnessError
+from .operations import OperationManager, OperationStore
+from .dashboard.frontend import read_dashboard_asset
+from sdlc_harness.workflows.retirement import require_run_command_allowed
 
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024

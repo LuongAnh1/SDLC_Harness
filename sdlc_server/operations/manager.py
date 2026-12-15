@@ -1,4 +1,10 @@
-"""Hàng đợi operation bền vững một worker cho HTTP API ghi dữ liệu."""
+"""Xếp các yêu cầu ghi của API vào hàng đợi có một worker.
+
+Khi nhận lại cùng yêu cầu với cùng khóa chống lặp, hàng đợi trả biên nhận
+của thao tác cũ. Worker gọi dịch vụ ứng dụng và lưu kết quả để client đọc lại.
+
+    `OperationManager.submit` → `OperationStore.create_operation` → đưa vào hàng đợi
+    `_worker_loop` → `_execute` → `ApplicationService.execute` → `_finish`"""
 
 from __future__ import annotations
 
@@ -10,9 +16,9 @@ from queue import Empty, Full, Queue
 from threading import Lock, Thread
 from typing import Any, Callable
 
-from ..application import ApplicationCommand, ApplicationService
-from ..core.errors import HarnessError
-from ..events import EventDraft, bind_current_run, emit_current, emit_for_run, event_scope
+from sdlc_harness.application import ApplicationCommand, ApplicationService
+from sdlc_harness.core.errors import HarnessError
+from sdlc_harness.events import EventDraft, bind_current_run, emit_current, emit_for_run, event_scope
 from .store import OperationStore, utc_now_iso
 
 

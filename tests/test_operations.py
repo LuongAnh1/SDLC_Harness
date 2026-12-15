@@ -10,7 +10,7 @@ import unittest
 
 from sdlc_harness.application import ApplicationCommand
 from sdlc_harness.core.errors import HarnessError
-from sdlc_harness.operations import OperationManager, OperationStore, canonical_json_hash, sha256_text
+from sdlc_server.operations import OperationManager, OperationStore, canonical_json_hash, sha256_text
 
 
 class BlockingService:

@@ -1,4 +1,11 @@
-"""Kho JSON bền vững cho operation API bất đồng bộ và idempotency."""
+"""Lưu bản ghi thao tác và chỉ mục khóa chống lặp của API thành các file JSON.
+
+Khi server khởi động lại, kho có thể dựng lại chỉ mục từ bản ghi đã lưu
+và đánh dấu các thao tác còn dở là `interrupted`.
+
+    `OperationStore.create_operation` → `write_operation` → `_write_json`
+    `rebuild_idempotency_indexes` → `list_operations` → `write_idempotency` khi thiếu chỉ mục
+    `interrupt_incomplete` → `write_operation` cho từng thao tác còn dở"""
 
 from __future__ import annotations
 
@@ -10,8 +17,8 @@ from threading import RLock
 import time
 from uuid import uuid4
 
-from ..core.errors import HarnessError
-from ..storage.runtime_readme import ensure_runtime_readme
+from sdlc_harness.core.errors import HarnessError
+from sdlc_harness.storage.runtime_readme import ensure_runtime_readme
 
 
 NONTERMINAL_OPERATION_STATUSES = frozenset({"queued", "running"})

@@ -14,10 +14,10 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from sdlc_harness.application import ApplicationCommand, ApplicationReadService
-from sdlc_harness.interfaces.http import ApiServerConfig, _http_status_for_error, create_server
+from sdlc_server.http import ApiServerConfig, _http_status_for_error, create_server
 from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS
 from sdlc_harness.profiles import build_profile_snapshot
-from sdlc_harness.operations import OperationManager, OperationStore
+from sdlc_server.operations import OperationManager, OperationStore
 
 
 class RecordingService:

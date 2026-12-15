@@ -1,4 +1,9 @@
-"""Command-line interface for the SDLC Harness."""
+"""Nhận lệnh của người vận hành và trả kết quả của Harness dưới dạng JSON.
+
+Luồng nghiệm thu cũng gọi module này qua `python -m sdlc_harness.interfaces.cli`.
+
+    `main` → `build_parser` → `run`
+    `run` → `command_from_args` → `ApplicationService.execute`"""
 
 from __future__ import annotations
 

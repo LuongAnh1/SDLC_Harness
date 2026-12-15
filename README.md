@@ -104,8 +104,9 @@ adapter và test đã kiểm). `rerun-qa` mở một epoch SA mới. Tiến đ�
 | `sdlc_harness/verification/` | Chạy các stage của profile (typecheck, unit, DB, build, e2e...) ngoài sandbox; `policy.py` (stage nào chạy, theo profile đã ghim); `seed_spec.py` chạy spec Playwright cần dữ liệu riêng |
 | `sdlc_harness/workspaces/` | Worktree theo run (`manager.py`), worktree theo agent (`agent_worktrees.py`); gate của merge queue ở `workflows/execution/engine/merge_gate.py` |
 | `sdlc_harness/profiles/` | Profile repo `typescript_fullstack_v1`: khai báo (`registry.py`), manifest của target, snapshot ghim vào run |
-| `sdlc_harness/application/`, `interfaces/`, `ops/` | Command model dùng chung (`action_specs.py`), CLI (`python -m sdlc_harness.cli`), HTTP API, trang ops cũ |
-| `sdlc_harness/storage/`, `events/`, `operations/` | `state.json`, artifact, khóa (`locks.py`), event log, operation bền vững cho HTTP |
+| `sdlc_harness/application/`, `interfaces/` | Command model dùng chung (`action_specs.py`), CLI (`python -m sdlc_harness.cli`) |
+| `sdlc_harness/storage/`, `events/` | `state.json`, artifact, khóa (`locks.py`), event log |
+| `sdlc_server/` | Package riêng cùng repo, chỉ import `sdlc_harness` (chiều ngược bị cấm, `tests/test_import_contracts.py` kiểm luật tầng): `http.py` (HTTP API `/api/v1` cho Niko, `python -m sdlc_server`), `operations/` (operation bền vững cho HTTP), `dashboard/` (trang ops cũ, sẽ viết lại cho H-OC) |
 | `sdlc_harness/core/` | Lỗi, cấu hình, `run_state`, `process.py` (chạy lệnh con có giới hạn, dừng cả cây tiến trình) |
 | `sdlc_harness/sources/`, `sync/` | Nạp use case (fixture `conduit`, `eTour`, Jira); sync Jira/Confluence/GitHub (H-OC hiện dùng `mock`) |
 
@@ -172,7 +173,7 @@ Trước khi commit: `docs/maintenance/a-d-tools/clean_check.sh <tests>` (tài l
 ## HTTP API và Niko
 
 ```bash
-python -m sdlc_harness.interfaces.http          # API + trang ops tại http://127.0.0.1:7788/
+python -m sdlc_server                          # API + trang ops tại http://127.0.0.1:7788/
 curl http://127.0.0.1:7788/api/v1/health
 ```
 

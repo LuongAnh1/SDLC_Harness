@@ -3,7 +3,7 @@
 Niko dùng HTTP để tạo run, đọc trạng thái và gửi lệnh. Người vận hành dùng `cli.py`.
 Harness nạp nguồn, xử lý Requirement, lưu artifact và đồng bộ kết quả.
 
-    `interfaces` (CLI, HTTP) → `application` (lệnh và truy vấn) → `workflows` (điều phối run)
+    `interfaces` (CLI) → `application` (lệnh và truy vấn) → `workflows` (điều phối run)
     `workflows` → `agents` (công việc của từng vai), `workers` (chạy Codex)
     Các tầng trên dùng các package sau:
         `verification` chạy các bước kiểm chứng đã ghim.
@@ -14,7 +14,7 @@ Harness nạp nguồn, xử lý Requirement, lưu artifact và đồng bộ kế
         `sources` nạp use case từ dataset hoặc Jira.
     Tầng lưu trữ và quan sát: `storage` (trạng thái, artifact), `events` (lịch sử sự kiện) → `core`.
 
-`operations` giữ hàng đợi thao tác của API. `ops` chứa trang quản trị cũ.
+Package `sdlc_server` cùng repo phục vụ HTTP cho Niko, giữ hàng đợi thao tác và trang quản trị cũ.
 """
 
 __all__ = ["__version__"]

@@ -1,4 +1,5 @@
-"""Các asset tĩnh trong allowlist của Ops Dashboard không phụ thuộc thư viện."""
+"""Đọc HTML, CSS và JavaScript của trang quản trị cũ bằng thư viện chuẩn.
+`read_dashboard_asset` chỉ phục vụ các đường dẫn đã khai báo, lấy nội dung từ `templates/` cạnh module."""
 
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
-"""Transport adapter đưa SDLC Harness ra HTTP API và CLI.
+"""Cung cấp giao diện dòng lệnh cho người vận hành và khi gỡ lỗi.
 
-HTTP là contract tích hợp cho Niko/dashboard; CLI dành cho operator và debug.
-Các adapter chỉ parse request, gọi application service và định dạng response,
-không sở hữu workflow hay nghiệp vụ riêng.
+    `cli.py` đọc đối số, gọi dịch vụ ứng dụng và in kết quả JSON.
+
+Giao diện HTTP cho Niko và trang quản trị nằm trong package `sdlc_server` cùng repo.
 """

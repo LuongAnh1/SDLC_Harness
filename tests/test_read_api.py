@@ -19,7 +19,7 @@ from sdlc_harness.application.action_specs import ACTION_SPECS
 from sdlc_harness.application.read_service import MAX_ARTIFACT_BYTES
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore
-from sdlc_harness.interfaces.http import ApiServerConfig, create_server
+from sdlc_server.http import ApiServerConfig, create_server
 from sdlc_harness.profiles import build_profile_snapshot
 from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS

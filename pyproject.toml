@@ -14,7 +14,11 @@ test = [
     "pytest-xdist>=3.6,<4",
 ]
 
+[tool.setuptools.packages.find]
+include = ["sdlc_harness*", "sdlc_server*"]
+
 [tool.setuptools.package-data]
+"sdlc_server.dashboard" = ["templates/*"]
 "sdlc_harness.workflows.assets" = ["*.cjs", "*.ts.txt"]
 
 [tool.pytest.ini_options]
