@@ -9,7 +9,7 @@ lại server, nên cấu hình runtime chỉ được đặt các trường còn
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 
@@ -87,6 +87,8 @@ class Settings:
     hoc_ram_floor_percent: int = 4
     hoc_qa_copies: bool = True
     hoc_qa_ram_mode: str = "risky"
+    config_values: dict[str, str] = field(default_factory=dict, hash=False, repr=False, kw_only=True)
+    config_sources: dict[str, str] = field(default_factory=dict, hash=False, repr=False, kw_only=True)
     sync_enabled: bool = True
 
 
@@ -230,7 +232,10 @@ def load_settings(
     target_worktree_root = Path(worktree_root_raw) if worktree_root_raw else target_repo_path.parent / f"{target_repo_path.name}-worktrees"
     if not target_worktree_root.is_absolute():
         target_worktree_root = root_path / target_worktree_root
+    public = [key for key, spec in config_field_index().items() if not spec.get("secret")]
     return Settings(
+        config_values={k: merged[k] for k in public},
+        config_sources={k: resolution.sources[k] for k in public},
         repo_root=root_path,
         runtime_root=runtime_path,
         runtime_config_path=resolution.runtime_config_path,

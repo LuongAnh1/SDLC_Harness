@@ -310,12 +310,18 @@ class HocPlanWorkflow(PlanWorkflowState):
         (audit / "state.json").write_bytes(self.store.state_path(run_id).read_bytes())
         moved: list[str] = []
         artifacts = run_dir / "artifacts"
-        sessions = ("codex_phase_planner_session_v1.json", "opencode_planner_session_v1.json")
+        extras = ("codex_phase_planner_session_v1.json", "opencode_planner_session_v1.json", "harness_manifest_plan_v1.json")
         paths = sorted(artifacts.glob("plan_*"))
-        paths.extend(artifacts / name for name in sessions if (artifacts / name).is_file())
+        paths.extend(artifacts / name for name in extras if (artifacts / name).is_file())
         for path in paths:
             path.rename(audit / path.name)
             moved.append(path.name)
+        pins = run_dir / "prompts/plan"
+        if pins.is_dir():
+            archived_pins = audit / "prompts/plan"
+            archived_pins.parent.mkdir()
+            pins.rename(archived_pins)
+            moved.append("prompts/plan/")
         if (run_dir / "plan_execution").is_dir():
             (run_dir / "plan_execution").rename(audit / "plan_execution")
             moved.append("plan_execution/")

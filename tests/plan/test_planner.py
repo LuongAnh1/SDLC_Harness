@@ -8,6 +8,7 @@ import unittest
 from sdlc_harness.agents.plan import task_graph as pg
 from sdlc_harness.agents.plan import planner as pp
 from sdlc_harness.repo_context.plan_facts import RepoFacts
+from sdlc_harness.workflows.manifest import default_prompt
 
 from tests._support import FIXTURES as TEST_FIXTURES
 
@@ -76,7 +77,8 @@ class PlannerAnswerTests(unittest.TestCase):
         self.assertEqual(core["weight"], 21 + 2 * 0.5 + 1)  # files + two existing tests + one new test
 
     def test_the_prompt_lists_candidates_options_requirement_and_tests(self) -> None:
-        prompt = pp.planner_prompt(design_ref="d.md", report_ref="r.md", output_ref="o.md", plan_all=self.plan_all,
+        prompt = pp.planner_prompt(template=default_prompt("plan", "hoc_planner.md").decode().rstrip(),
+                                   design_ref="d.md", report_ref="r.md", output_ref="o.md", plan_all=self.plan_all,
                                    requirement=self.requirement)
         self.assertEqual(prompt.count("-> U-26"), 21)
         self.assertIn("- Option 0: base U-1, U-3, U-4, U-26", prompt)

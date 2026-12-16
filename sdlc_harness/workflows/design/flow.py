@@ -30,6 +30,7 @@ from ...workers.answers import LlmCompletion
 from ...workers.phase import CodexPhaseWorker, phase_worker
 from ...workers.step_review import LlmStepReviewRequired, ReviewableLlmClient
 from ...storage.runtime import RuntimeStore
+from ..manifest import pinned_prompt, write_phase_manifest
 from ..acceptance.lane import design_addendum
 
 DESIGN_FLOW_VERSION = "design_markdown_v1"
@@ -47,7 +48,6 @@ MAX_PARALLEL = 6
 # settings when a run needs another value.
 DESIGNER_TIMEOUT = 3600
 REVIEWER_TIMEOUT = 3600
-_PROMPTS = Path(__file__).resolve().parents[2] / "agents" / "design" / "prompts"
 # How ReviewableLlmClient starts the prompt of a call it reruns after the owner rejected its output.
 _REJECTED_PREFIX = "Operator review rejected the previous response."
 
@@ -90,12 +90,15 @@ def run_markdown_design(
     acceptance_enabled: bool = False,
     phase_worker_config: dict[str, str] | None = None,
 ) -> DesignMarkdownResult:
-    return _DesignFlow(
+    flow = _DesignFlow(
         settings=settings, store=store, run_id=run_id,
         requirement_markdown=requirement_markdown, requirement_trace=requirement_trace,
         component_roots=component_roots, step_review=step_review, acceptance_enabled=acceptance_enabled,
         phase_worker_config=phase_worker_config,
-    ).run()
+    )
+    write_phase_manifest(store, settings, run_id, "design", models=phase_worker_config or {},
+                         started_mid_phase=store.artifact_path(run_id, FLOW_RECORD).exists())
+    return flow.run()
 
 
 class _DesignFlow:
@@ -126,6 +129,9 @@ class _DesignFlow:
         self.record = self._read_record()
 
     # Flow ----------------------------------------------------------------------------------------------------------
+
+    def _template(self, name: str) -> str:
+        return pinned_prompt(self.store, self.run_id, "design", name)
 
     def run(self) -> DesignMarkdownResult:
         req_ref = self.designer.stage("design-requirements", ".md", self.requirement_markdown)
@@ -181,7 +187,7 @@ class _DesignFlow:
         ]
         routes = "\n".join(f"- `{r[4:]}` (web)" if r.startswith("web ") else f"- `{r}`" for r in self.record["routes"])
         prompt = (
-            _template("design_markdown_draft.md")
+            self._template("design_markdown_draft.md")
             .replace("{{REQ_REF}}", req_ref).replace("{{DESIGN_REF}}", design_ref)
             .replace("{{SCENARIOS}}", "\n".join(lines)).replace("{{ROUTES}}", routes)
         )
@@ -378,7 +384,7 @@ class _DesignFlow:
     # Review rounds -------------------------------------------------------------------------------------------------
 
     def _common(self, req_ref: str, design_ref: str) -> str:
-        return _template("design_review_common.md").replace("{{REQ_REF}}", req_ref).replace("{{DESIGN_REF}}", design_ref)
+        return self._template("design_review_common.md").replace("{{REQ_REF}}", req_ref).replace("{{DESIGN_REF}}", design_ref)
 
     def _review_round(self, req_ref: str, design_ref: str) -> dict[str, object]:
         # Pin the policy before the first turn. Existing reviews resume with their original assignments.
@@ -760,7 +766,7 @@ class _DesignFlow:
                     run_id=self.run_id,
                 )
             if number == 1:
-                prompt = _template("design_json_conversion.md").replace("{{DESIGN_REF}}", design_ref)
+                prompt = self._template("design_json_conversion.md").replace("{{DESIGN_REF}}", design_ref)
             else:
                 previous = attempts[-1]
                 prompt = (
@@ -896,10 +902,6 @@ def _fix_statuses(text: str) -> dict[str, str]:
         if len(cells) >= 3 and re.fullmatch(r"F-\d+", cells[0]):
             statuses[cells[0]] = cells[1].lower()
     return statuses
-
-
-def _template(name: str) -> str:
-    return (_PROMPTS / name).read_text(encoding="utf-8").rstrip()
 
 
 def _sha(text: str) -> str:

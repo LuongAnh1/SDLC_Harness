@@ -38,6 +38,7 @@ from ...workers.phase import phase_worker
 from ...workers.step_review import ReviewableLlmClient
 from ...sources.fixtures import UseCaseSource
 from ...storage.runtime import RuntimeStore
+from ..manifest import pinned_prompt, write_phase_manifest
 from .. import phase_self_check
 
 MARKDOWN_FLOW_VERSION = "markdown_first_v3"
@@ -50,7 +51,6 @@ DRAFT_NAME = "requirements-draft.md"
 # How ReviewableLlmClient starts the prompt of a call it reruns after the owner rejected its output.
 _REJECTED_PREFIX = "Operator review rejected the previous response."
 
-_PROMPTS = Path(__file__).resolve().parents[2] / "agents" / "requirement" / "prompts"
 _DISPOSITIONS = {"human_required", "agent_default", "deferred_to_design"}
 _SOURCES = {"use_case", "repository_survey"}
 _KINDS = {"main_step", "alternative", "exception", "exit", "quality", "context"}
@@ -399,17 +399,18 @@ def review_prompt(
     source_ref: str,
     draft_ref: str,
     previous_feedback_ref: str | None,
-    template: str = _DRAFT_STAGE.review_template,
+    template: str,
+    is_draft: bool,
 ) -> str:
     """The Reviewer prompt of one round; it is also the step-review input the owner approves."""
 
     prompt = (
-        f"{_template(template)}\n\n"
+        f"{template}\n\n"
         f"The use case is at {source_ref}. The requirements (round {number}) are at {draft_ref}."
     )
     if previous_feedback_ref:
         prompt += f" Their author revised them after your feedback at {previous_feedback_ref}."
-        if template == _DRAFT_STAGE.review_template:
+        if is_draft:
             prompt += (
                 ' "Review responses" lists the changed items and explains findings the author did not apply. '
                 "Recheck the previous findings, the revised items, and the criteria and questions affected by the edits. "
@@ -445,10 +446,13 @@ def run_markdown_requirement(
 ) -> MarkdownRequirementResult:
     with event_scope(runtime_root=store.runtime_root, command="requirement-markdown", run_id=run_id):
         update_current_state(phase="requirement_drafting", status="requirement_drafting")
-        return _MarkdownFlow(
+        flow = _MarkdownFlow(
             settings=settings, store=store, run_id=run_id, source=source,
             catalog=catalog, step_review=step_review, phase_worker_config=phase_worker_config,
-        ).run()
+        )
+        write_phase_manifest(store, settings, run_id, "requirement", models=phase_worker_config or {},
+                             started_mid_phase=store.artifact_path(run_id, FLOW_RECORD).exists())
+        return flow.run()
 
 
 class _MarkdownFlow:
@@ -473,6 +477,9 @@ class _MarkdownFlow:
         self.source_text = catalog.source_text_by_id[source.source_id]
         self.record_path = store.artifact_path(run_id, FLOW_RECORD)
         self.record = self._read_record()
+
+    def _template(self, name: str) -> str:
+        return pinned_prompt(self.store, self.run_id, "requirement", name)
 
     def run(self) -> MarkdownRequirementResult:
         source_ref = self.worker.stage("source", ".txt", self.source_text)
@@ -534,7 +541,7 @@ class _MarkdownFlow:
     # Markdown rounds -------------------------------------------------------------------------------------------
 
     def _draft(self, draft_ref: str, check_input: dict) -> None:
-        prompt = f"{_template('requirement_markdown_draft.md')}\n\n## Use case\n\n{self.source_text}"
+        prompt = f"{self._template('requirement_markdown_draft.md')}\n\n## Use case\n\n{self.source_text}"
         check = phase_self_check.instruction(self.worker, "requirement-self-check", draft_ref, _draft_issues, check_input)
 
         def call(prompt: str) -> tuple[LlmCompletion, dict[str, object], tuple[str, ...]]:
@@ -628,7 +635,8 @@ class _MarkdownFlow:
         number = int(current["round"])
         reviewed = [item for item in rounds if item.get("review")]
         previous_feedback = str(reviewed[-1]["review"]["feedback_ref"]) if reviewed else None
-        prompt = review_prompt(number, source_ref, draft_ref, previous_feedback, stage.review_template)
+        prompt = review_prompt(number, source_ref, draft_ref, previous_feedback,
+                               self._template(stage.review_template), stage is _DRAFT_STAGE)
         draft_limit = self.record["rounds"][-1].get("review_limit_reached")
         if stage is _ANSWERED_STAGE and draft_limit:
             feedback = self._artifact_text(str(draft_limit["feedback_artifact"]))
@@ -662,7 +670,7 @@ class _MarkdownFlow:
                 draft_ref: str, check_input: dict) -> None:
         number = int(current["round"]) + 1
         prompt = (
-            f"{_template(stage.revise_template)}\n\n"
+            f"{self._template(stage.revise_template)}\n\n"
             f"The feedback is at {current['review']['feedback_ref']}. The requirements are at {draft_ref}."
         )
         self._edit_draft(
@@ -681,7 +689,7 @@ class _MarkdownFlow:
             )
             lines.append(f"- {answer['question_id']} ({how}): {answer['answer']}")
         prompt = (
-            _template("requirement_markdown_answers.md")
+            self._template("requirement_markdown_answers.md")
             .replace("{{DRAFT_REF}}", draft_ref)
             .replace("{{ANSWERS}}", "\n".join(lines))
         )
@@ -728,7 +736,7 @@ class _MarkdownFlow:
     # JSON files ------------------------------------------------------------------------------------------------
 
     def _questions(self, draft_ref: str, draft_text: str) -> str:
-        prompt = _template("requirement_markdown_questions.md").replace("{{DRAFT_REF}}", draft_ref)
+        prompt = self._template("requirement_markdown_questions.md").replace("{{DRAFT_REF}}", draft_ref)
 
         attempts = self._json_file(
             key="questions", prefix="requirement-markdown-questions", label="Requirement Refiner questions file",
@@ -747,7 +755,7 @@ class _MarkdownFlow:
         answers: list[dict[str, str]],
     ) -> dict[str, object]:
         prompt = (
-            _template("requirement_json_conversion.md")
+            self._template("requirement_json_conversion.md")
             .replace("{{DRAFT_REF}}", draft_ref)
             .replace("{{SOURCE_REF}}", source_ref)
         )
@@ -902,10 +910,6 @@ class _MarkdownFlow:
     def _artifact_text(self, relative: str) -> str:
         path = self.store.artifact_path(self.run_id, Path(relative).name)
         return path.read_bytes().decode("utf-8")
-
-
-def _template(name: str) -> str:
-    return (_PROMPTS / name).read_text(encoding="utf-8").rstrip()
 
 
 def _sha(text: str) -> str:

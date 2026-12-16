@@ -31,6 +31,7 @@ from ...storage import RuntimeActionLock
 from ...storage.runtime import RuntimeStore, utc_now_iso
 from ...workspaces.agent_worktrees import AgentWorktrees
 from .engine.merge_gate import make_merge_gate
+from ..manifest import write_phase_manifest
 from ..acceptance.lane import lane_root
 from ..acceptance.runtime import cleanup_staged_sources
 from ..acceptance.stage import EVIDENCE_JSON as SA_JSON, EVIDENCE_MD as SA_MD
@@ -119,6 +120,7 @@ class HocExecutionWorkflow:
                 "config": config, "input_artifacts": pinned, "approval_commit": record.head_sha,
                 "plan_checkpoint": checkpoint, "base_approved": False,
             }
+            write_phase_manifest(self.store, self.settings, run_id, "execution", models=config, started_mid_phase=False)
             state["approved_artifacts"] = {**approved, **{key: pinned[key]["ref"] for key in _PLAN_INPUTS}}
             self._running(state)
         return self._advance(run_id)
@@ -590,7 +592,7 @@ class HocExecutionWorkflow:
             for name in ("hoc_execution", "hoc_execution_inputs"):
                 self._archive(run_dir / name, audit / name)
             artifacts = run_dir / "artifacts"
-            for pattern in ("codex_*", "hoc_gate_*", "hoc_pipeline_*", "hoc_selected_tests_*", "hoc_qa_*", "hoc_ux_*", "hoc_e2e_*"):
+            for pattern in ("harness_manifest_execution_*", "codex_*", "hoc_gate_*", "hoc_pipeline_*", "hoc_selected_tests_*", "hoc_qa_*", "hoc_ux_*", "hoc_e2e_*"):
                 for path in sorted(artifacts.glob(pattern)):
                     self._archive(path, audit / path.name)
             manager.refresh_locked(record)

@@ -13,12 +13,10 @@ cho test. Nếu còn lỗi, workflow chưa dùng lựa chọn đó để dựng 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from pathlib import Path
 import re
 
 PLANNER_OUTPUT_NAME = "plan-planner.md"
 CANDIDATE_REASON = "Harness candidate, assumed kept until the Planner decides"
-_PROMPTS = Path(__file__).resolve().parent / "prompts"
 _ROW = re.compile(r"^\|\s*`?(U-\d+)`?\s*(?:->|→)\s*`?(U-\d+)`?\s*\|\s*\**(keep|drop|add)\**\s*\|\s*(.*?)\s*\|\s*$",
                   re.IGNORECASE | re.MULTILINE)
 _STUB_ROW = re.compile(r"^\|\s*`?(U-\d+)`?\s*\|\s*\**(yes|no)\**\s*\|\s*(.*?)\s*\|\s*$", re.IGNORECASE | re.MULTILINE)
@@ -109,13 +107,13 @@ def option_lines(plan_all: Mapping[str, object]) -> str:
 
 def planner_prompt(
     *,
+    template: str,
     design_ref: str,
     report_ref: str,
     output_ref: str,
     plan_all: Mapping[str, object],
     requirement: Mapping[str, list[dict[str, str]]],
 ) -> str:
-    template = (_PROMPTS / "hoc_planner.md").read_text(encoding="utf-8").rstrip()
     roots = plan_all.get("test_rules", {}).get("e2e_roots") or []
     bundled = [item for item in plan_all.get("tests", ()) if item.get("bundle")]
     owner_instruction = ""

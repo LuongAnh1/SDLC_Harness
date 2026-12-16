@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from pathlib import Path
+import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -18,6 +19,8 @@ from sdlc_harness.agents.requirement.trace import (
 )
 from sdlc_harness.core.config import load_settings
 from sdlc_harness.core.errors import HarnessError
+from sdlc_harness.storage.runtime import RuntimeStore
+from sdlc_harness.workflows.manifest import PHASE_PROMPT_DIRS, write_phase_manifest
 from sdlc_harness.workers.phase import CodexPhaseWorker, final_answer, pin_phase_worker
 from sdlc_harness.workflows.requirement.workflow import HocRequirementWorkflow
 from sdlc_harness.workflows.requirement.flow import (
@@ -66,6 +69,35 @@ Which status answers a refused request?
 
 def exists(path: str) -> bool:
     return path == "src/list.ts"
+
+
+def test_review_uses_pin_after_draft(tmp_path, monkeypatch):
+    defaults = tmp_path / "defaults"
+    shutil.copytree(PHASE_PROMPT_DIRS["requirement"], defaults)
+    monkeypatch.setitem(PHASE_PROMPT_DIRS, "requirement", defaults)
+    template = defaults / _DRAFT_STAGE.review_template
+    template.write_text("original reviewer instructions", encoding="utf-8")
+    settings = load_settings(root=tmp_path)
+    flow = object.__new__(_MarkdownFlow)
+    flow.run_id = "run_x"
+    flow.store = RuntimeStore(repo_root=tmp_path, runtime_root=settings.runtime_root)
+    write_phase_manifest(flow.store, settings, flow.run_id, "requirement", models={}, started_mid_phase=False)
+    flow.source_text = SOURCE
+    flow.record = {"rounds": []}
+    flow.worker, flow.review_worker = Mock(), Mock()
+    flow.worker.read.return_value = DOCUMENT
+    flow.worker.turn.return_value = (Mock(), {})
+    flow.review_worker.reserve.return_value = "review.md"
+    flow.review_worker.turn.return_value = (SimpleNamespace(content="OK"), {})
+    flow.refiner_timeout = flow.reviewer_timeout = 1
+    flow._reviewed = lambda key, label, prompt, call: call(prompt)[1]
+    flow._write_record = Mock()
+    flow._draft("draft.md", {})
+    flow.worker.turn.assert_called_once()
+    template.write_text("new reviewer instructions", encoding="utf-8")
+    flow._review(_DRAFT_STAGE, [], flow.record["rounds"][0], "source", "draft.md")
+    task = flow.review_worker.turn.call_args.kwargs["task"]
+    assert "original reviewer instructions" in task and "new reviewer instructions" not in task
 
 
 class FrameTests(unittest.TestCase):

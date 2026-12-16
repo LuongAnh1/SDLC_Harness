@@ -202,6 +202,7 @@ class DesignFlowTests(unittest.TestCase):
         FakeWorker.calls = []
         FakeWorker.outside = []
         self.store = RuntimeStore(repo_root=base, runtime_root=base / "runtime")
+        self.settings = load_settings(root=base, runtime_root=self.store.runtime_root)
         self.store.run_dir(RUN_ID).mkdir(parents=True)
         self.patch = patch.object(flow, "phase_worker", FakeWorker)
         self.patch.start()
@@ -212,7 +213,7 @@ class DesignFlowTests(unittest.TestCase):
 
     def run_flow(self, review: dict[str, object]):
         return flow.run_markdown_design(
-            settings=None, store=self.store, run_id=RUN_ID,
+            settings=self.settings, phase_worker_config=pin_phase_worker(self.settings), store=self.store, run_id=RUN_ID,
             requirement_markdown="# Requirements\n", requirement_trace=TRACE,
             component_roots={}, step_review=review,
         )
