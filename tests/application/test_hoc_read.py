@@ -1,0 +1,163 @@
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from sdlc_harness.application.hoc_read import HocReadService, MAX_FILE_BYTES, MAX_TEXT
+from sdlc_harness.core.errors import HarnessError
+from sdlc_harness.storage.runtime import RuntimeStore
+
+
+def write(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.suffix == ".jsonl":
+        data = "".join(json.dumps(row) + "\n" for row in value)
+    else:
+        data = json.dumps(value)
+    path.write_text(data, encoding="utf-8")
+
+
+@pytest.fixture
+def ops(tmp_path, monkeypatch):
+    monkeypatch.setenv("SDLC_API_TOKEN", "fake-api-token")
+    monkeypatch.setenv("ATLASSIAN_API_TOKEN", "fake-atlassian-token")
+    roots = [tmp_path / "one", tmp_path / "two", tmp_path / "absent"]
+    run = roots[0] / "runs/run_a"
+    write(roots[1] / "runs/run_b/state.json", {"status": "requirement_drafting", "created_at": "2025"})
+    write(run / "state.json", {
+        "dataset": "conduit", "use_case": "UC4", "status": "waiting_hoc_base_review", "current_phase": "hoc_execution",
+        "created_at": "2026", "updated_at": "2026-12", "pending_checkpoint": {"type": "base", "checkpoint_id": "cp"},
+        "allowed_next_actions": ["approve_checkpoint"], "recoveries": [{"path": str(tmp_path)}],
+        "last_error": "fake-api-token at " + str(run), "hoc_call_active": {"role": "base"},
+        "acceptance_lane_config": {"target": 3}, "atlassian_api_token": "hidden-even-if-not-configured",
+    })
+    write(run / "hoc_execution/flow_v1.json", {"base_ready": True})
+    write(run / "hoc_execution/agent_events.jsonl", [
+        {"type": "StageStarted", "stage": "S0"}, {"type": "StageFinished", "stage": "S0"},
+        {"type": "StageStarted", "stage": "S1"}, {"type": "TurnStarted", "stage": "S1", "message": "x" * 5000},
+    ])
+    write(run / "events.jsonl", [
+        {"type": "other", "data": {"total_tokens": 999}},
+        {"type": "codex_call_completed", "phase": "design_investigating", "data": {
+            "model": "writer", "role": "designer", "effort": "max", "duration_seconds": 60,
+            "prompt_tokens": 7, "cached_input_tokens": 4, "completion_tokens": 3, "total_tokens": 10,
+        }},
+        {"type": "codex_call_completed", "phase": "hoc_execution", "data": {
+            "model": "review", "role": "reviewer-base", "effort": "high", "duration_seconds": 120,
+            "prompt_tokens": 9, "completion_tokens": 5, "reasoning_output_tokens": 2, "total_tokens": 14,
+        }},
+    ])
+    write(run / "hoc_execution/hoc_execution_metrics_v1.json", {
+        "turns": [{"duration_seconds": 120, "usage": {"prompt_tokens": 8, "completion_tokens": 5,
+                                                     "total_tokens": 13, "reasoning_output_tokens": 2}}],
+    })
+    artifacts = run / "artifacts"
+    write(artifacts / "harness_manifest_design_v1.json", {"phase": "design", "prompts": [{"source": "custom"}]})
+    prefix = "codex_reviewer-base_ab12_"
+    (artifacts / (prefix + "answer.txt")).write_text("fake-atlassian-token\n" + "a" * 5000, encoding="utf-8")
+    write(artifacts / (prefix + "commands.jsonl"), [{"event": "item.started", "command": "test"}])
+    write(artifacts / (prefix + "mcp.jsonl"), [{"tool": "snapshot"}])
+    (artifacts / (prefix + "stderr.txt")).touch()
+    return HocReadService(root=tmp_path, runtime_roots=roots), run
+
+
+def test_runs_and_header(ops):
+    service, run = ops
+    assert service.roots()["roots"] == [{"root": "one", "exists": True, "run_count": 1},
+                                        {"root": "two", "exists": True, "run_count": 1},
+                                        {"root": "absent", "exists": False, "run_count": 0}]
+    rows = service.list_runs(limit=2)["runs"]
+    assert [r["run_id"] for r in rows] == ["run_a", "run_b"]
+    assert rows[0] == {"run_id": "run_a", "root": "one", "status": "waiting_hoc_base_review",
+                       "current_phase": "hoc_execution", "stage": "S1", "dataset": "conduit", "use_case": "UC4",
+                       "pending_checkpoint": {"id": "cp", "kind": "base"}, "created_at": "2026", "updated_at": "2026-12",
+                       "owner_interventions": 1, "acceptance_enabled": True, "prompt_source": "custom",
+                       "minutes": 3, "total_tokens": 24}
+    assert service.list_runs("two")["runs"][0]["prompt_source"] == "unknown"
+    assert service.manifest("run_b") == {"known": False}
+    assert service.manifest("run_a")["phases"]["design"]["phase"] == "design"
+    assert service.journal("run_b") == {"rows": [], "next_cursor": 0}
+    header = service.run_header("run_a")
+    assert header["flow"]["base_ready"] and header["hoc_call_active"]["role"] == "base"
+    assert header["phases"]["execution"]["status"] == "current" and header["phases"]["plan"]["status"] == "done"
+    manifest, = header["phases"]["design"]["artifacts"]
+    assert manifest["path"] == "artifacts/" + manifest["name"] and manifest["size"] > 0
+    assert "fake-api-token" not in header["last_error"] and str(service.root) not in str(header)
+    assert header["run_locked"] is False
+    assert not (run.parent.parent / "locks").exists()
+    store = RuntimeStore(repo_root=service.root, runtime_root=run.parent.parent)
+    with store.run_lock("run_a"):
+        assert service.run_header("run_a")["run_locked"] is True
+    assert service.run_header("run_a")["run_locked"] is False
+    write(service.root / "two/runs/run_a/state.json", {})
+    with pytest.raises(HarnessError) as exc:
+        service.run_header("run_a")
+    assert exc.value.error_code == "run_ambiguous"
+
+
+def test_journal_turns_cost_and_file(ops):
+    service, run = ops
+    page = service.journal("run_a", cursor=1, type="StageStarted", stage="S1", limit=1)
+    assert page == {"rows": [{"type": "StageStarted", "stage": "S1"}], "next_cursor": 3}
+    page = service.journal("run_a", cursor=3)
+    assert page["next_cursor"] == 4 and page["truncated"] and len(page["rows"][0]["message"]) == MAX_TEXT
+    assert service.journal("run_a", stage="S2")["next_cursor"] == 4
+    row, = service.turns("run_a")["turns"]
+    assert (row["id"], row["role"]) == ("reviewer-base_ab12", "reviewer-base") and row["mtime"] > 0
+    turn = service.turn("run_a", row["id"])
+    assert turn["commands"][0]["command"] == "test" and turn["mcp"][0]["tool"] == "snapshot"
+    assert turn["stderr"] == "" and turn["g15_blocked"] is None and "measurement" not in turn
+    assert turn["truncated"] and "fake-atlassian-token" not in turn["answer"]
+    answer, mime = service.read_file("run_a", row["files"]["answer.txt"])
+    assert mime.startswith("text/plain") and len(answer) > MAX_TEXT and b"fake-atlassian-token" not in answer
+    body, _ = service.read_file("run_a", "state.json")
+    assert b"hidden-even-if-not-configured" not in body and b"fake-api-token" not in body
+    cost = service.cost("run_a")
+    assert cost["total"] == {"turns": 2, "minutes": 3, "prompt_tokens": 16, "cached_input_tokens": 4,
+                             "completion_tokens": 8, "reasoning_output_tokens": 2, "total_tokens": 24}
+    assert cost["by_model"]["writer"]["minutes"] == 1 and cost["by_role"]["reviewer-base"]["total_tokens"] == 14
+    assert cost["by_phase"]["hoc_execution"]["turns"] == 1
+    assert {(r["model"], r["effort"], r["turns"]) for r in cost["by_model_effort"]} == {
+        ("writer", "max", 1), ("review", "high", 1)}
+    assert {k: v["total_tokens"] for k, v in cost["mismatch"].items()} == {"events": 14, "metrics": 13}
+    image = run / "artifacts/test.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n")
+    assert service.read_file("run_a", "artifacts/test.png") == (image.read_bytes(), "image/png")
+
+
+def test_file_boundary(ops):
+    service, run = ops
+    for path in ("artifacts/../state.json", "/artifacts/x.txt", str(run / "state.json"), "audit/state.json",
+                 "artifacts/C:/state.json", "artifacts/note.txt:stream", "artifacts/unsupported.bin"):
+        with pytest.raises(HarnessError):
+            service.read_file("run_a", path)
+    big = run / "artifacts/large.txt"
+    with big.open("wb") as stream:
+        stream.truncate(MAX_FILE_BYTES + 1)
+    with pytest.raises(HarnessError) as exc:
+        service.read_file("run_a", "artifacts/large.txt")
+    assert exc.value.error_code == "artifact_too_large"
+
+
+def test_redirected_directory(ops):
+    service, run = ops
+    outside = service.root / "outside"
+    write(outside / "private.json", {"private": True})
+    link = run / "artifacts/redirect"
+    if os.name == "nt":
+        from _winapi import CreateJunction
+        try:
+            CreateJunction(str(outside), str(link))
+        except OSError as exc:
+            pytest.skip(f"Cannot create a junction: {exc}")
+    else:
+        Path(link).symlink_to(outside, target_is_directory=True)
+    try:
+        assert not any(f["name"] == "redirect" for f in service.list_files("run_a", "artifacts")["files"])
+        for call in (lambda: service.read_file("run_a", "artifacts/redirect/private.json"),
+                     lambda: service.list_files("run_a", "artifacts/redirect")):
+            with pytest.raises(HarnessError):
+                call()
+    finally:
+        os.rmdir(link) if os.name == "nt" else link.unlink()

@@ -522,6 +522,39 @@ class HttpReadApiTests(ReadApiFixture):
         self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
         self.assertNotIn("Access-Control-Allow-Origin", headers)
 
+    def test_ops_read_routes(self) -> None:
+        answer = self.store.artifact_path(self.run_id, "codex_base_ab12_answer.txt")
+        answer.write_text("DONE", encoding="utf-8")
+        base = f"/api/v1/runs/{self.run_id}"
+        routes = [
+            ("/api/v1/ops/roots", "roots"), ("/api/v1/ops/runs?limit=1", "runs"),
+            (base + "/hoc", "phases"), (base + "/hoc/journal?cursor=0&type=StageStarted&stage=S0&limit=1", "rows"),
+            (base + "/hoc/turns", "turns"), (base + "/hoc/turns/base_ab12", "answer"),
+            (base + "/cost", "total"), (base + "/manifest", "known"), (base + "/files?dir=artifacts", "files"),
+            (base + "/files/state.json", "run_id"),
+        ]
+        for route, key in routes:
+            with self.subTest(route=route):
+                self.assertEqual(self.request(route)[0], 401)
+                status, _, payload = self.request(route, token=self.api_token)
+                self.assertEqual(status, 200)
+                self.assertIn(key, payload)
+        for path in ("/api/v1/runs/unknown/hoc", base + "/hoc/turns/missing", base + "/files/artifacts/missing.md"):
+            self.assertEqual(self.request(path, token=self.api_token)[0], 404)
+        for path in (base + "/files/artifacts/%2e%2e/state.json", base + "/hoc/journal?cursor=-1",
+                     base + "/hoc/journal?stage=x&stage=y", "/api/v1/ops/runs?root=unregistered"):
+            self.assertEqual(self.request(path, token=self.api_token)[0], 400)
+
+    def test_ops_reads_runtime_roots_from_startup_config(self) -> None:
+        with patch.dict(os.environ, {"SDLC_OPS_RUNTIME_ROOTS": str(self.runtime_root) + ";missing-ops-root"}):
+            other = create_server(config=ApiServerConfig(port=0), root=self.root, runtime_root=self.runtime_root)
+        try:
+            roots = other.hoc_read.roots()["roots"]
+            self.assertEqual([r["exists"] for r in roots], [True, False])
+            self.assertEqual(roots[1]["root"], "missing-ops-root")
+        finally:
+            other.server_close()
+
     def test_all_read_routes_return_public_contracts(self) -> None:
         status, _, runs = self.request("/api/v1/runs?limit=1", token=self.api_token)
         self.assertEqual(status, 200)

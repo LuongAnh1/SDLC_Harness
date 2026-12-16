@@ -33,6 +33,7 @@ from sdlc_harness.application import (
     ConfigurationService,
 )
 from sdlc_harness.application.action_specs import ACTION_SPECS
+from sdlc_harness.application.hoc_read import HocReadService
 from sdlc_harness.application.read_service import DEFAULT_RUN_LIMIT, api_capabilities
 from sdlc_harness.events import DEFAULT_EVENT_LIMIT, MAX_EVENT_LIMIT
 from sdlc_harness.core.config import Settings, load_settings, repo_root
@@ -44,6 +45,7 @@ from sdlc_harness.workflows.retirement import require_run_command_allowed
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
 _RUN_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)$")
+_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/journal|/turns(?:/[^/]+)?)?|cost|manifest|files(?:/.+)?)")
 _EVENT_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/events$")
 _RUN_OPERATIONS_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/operations$")
 _ARTIFACT_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/artifacts/([^/]+)$")
@@ -105,12 +107,14 @@ class SdlcHttpServer(ThreadingHTTPServer):
         *,
         config: ApiServerConfig,
         read_service: ApplicationReadService,
+        hoc_read: HocReadService,
         operation_manager: OperationManager,
         config_service: ConfigurationService,
         runtime_root: Path,
     ):
         self.config = config
         self.read_service = read_service
+        self.hoc_read = hoc_read
         self.operation_manager = operation_manager
         self.config_service = config_service
         self.runtime_root = runtime_root
@@ -146,6 +150,8 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
                 self._write_json(200, self._health_payload())
                 return
             self._require_authorized()
+            if self._ops_get(path, parsed.query):
+                return
             if path == "/api/v1/config":
                 self._require_no_query(parsed.query)
                 self._write_json(200, self.server.config_service.snapshot())
@@ -245,6 +251,52 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
                 500,
                 {"ok": False, "error_code": "internal_error", "message": "Internal server error."},
             )
+
+    def _ops_get(self, path: str, query: str) -> bool:
+        service = self.server.hoc_read
+        if path == "/api/v1/ops/roots":
+            self._require_no_query(query)
+            result = service.roots()
+        elif path == "/api/v1/ops/runs":
+            args = self._ops_query(query, {"root", "limit"})
+            result = service.list_runs(**args)
+        else:
+            match = _HOC_ROUTE.fullmatch(path)
+            if not match:
+                return False
+            run_id = _validated_identifier(unquote(match[1]), kind="run ID")
+            route = match[2]
+            if route == "hoc/journal":
+                result = service.journal(run_id, **self._ops_query(query, {"cursor", "type", "stage", "limit"}))
+            elif route == "files":
+                result = service.list_files(run_id, **self._ops_query(query, {"dir"}))
+            else:
+                self._require_no_query(query)
+                if route.startswith("files/"):
+                    body, mime = service.read_file(run_id, unquote(route[6:]))
+                    self._write_bytes(200, body, media_type=mime, run_file=True)
+                    return True
+                if route.startswith("hoc/turns/"):
+                    result = service.turn(run_id, unquote(route[len("hoc/turns/"):]))
+                else:
+                    read = {"hoc": service.run_header, "hoc/turns": service.turns,
+                            "cost": service.cost, "manifest": service.manifest}
+                    result = read[route](run_id)
+        self._write_json(200, result)
+        return True
+
+    @staticmethod
+    def _ops_query(query, allowed):
+        values = parse_qs(query, keep_blank_values=True)
+        if values.keys() - allowed or any(len(v) != 1 for v in values.values()):
+            raise HarnessError("invalid_query", "Unexpected or repeated query parameter.")
+        args = {k: v[0] for k, v in values.items()}
+        for key in args.keys() & {"cursor", "limit"}:
+            try:
+                args[key] = int(args[key])
+            except ValueError as exc:
+                raise HarnessError("invalid_query", f"{key} must be an integer.") from exc
+        return args
 
     def do_HEAD(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler contract
         self._unsupported_write_method()
@@ -605,7 +657,7 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
-    def _write_bytes(self, status: int, body: bytes, *, media_type: str) -> None:
+    def _write_bytes(self, status: int, body: bytes, *, media_type: str, run_file: bool = False) -> None:
         self.send_response(status)
         self.send_header("Content-Type", media_type)
         self.send_header("Content-Length", str(len(body)))
@@ -615,6 +667,7 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header(
             "Content-Security-Policy",
+            "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'" if run_file else
             "default-src 'self'; script-src 'self'; style-src 'self'; "
             "connect-src 'self'; img-src 'self' data:; object-src 'none'; "
             "base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
@@ -653,10 +706,15 @@ def create_server(
         root=root_path,
         runtime_root=settings.runtime_root,
     )
+    locations = [Path(item.strip()) for item in settings.config_values["SDLC_OPS_RUNTIME_ROOTS"].split(";")
+                 if item.strip()]
+    hoc_read = HocReadService(root_path, locations or [settings.runtime_root],
+                              secrets=(settings.api_token, server_config.token, settings.atlassian_api_token))
     return SdlcHttpServer(
         (server_config.host, server_config.port),
         config=server_config,
         read_service=service,
+        hoc_read=hoc_read,
         operation_manager=manager,
         config_service=runtime_config_service,
         runtime_root=settings.runtime_root,
@@ -744,6 +802,7 @@ def _http_status_for_error(error_code: str) -> int:
         return 413
     if error_code in {
         "idempotency_conflict",
+        "run_ambiguous",
         "run_operation_in_progress",
         "run_action_locked",
         "source_action_locked",
