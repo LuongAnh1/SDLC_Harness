@@ -27,6 +27,7 @@ from ...workers.phase import phase_worker
 from ...workers.step_review import ReviewableLlmClient
 from ...repo_context.plan_facts import RepoFacts, repo_facts_for_profile
 from ...storage.runtime import RuntimeStore
+from ..manifest import pinned_prompt, write_phase_manifest
 from .. import phase_self_check
 
 PLAN_FLOW_VERSION = "plan_graph_v1"
@@ -59,11 +60,14 @@ def run_plan_graph(
     step_review: dict[str, object],
     phase_worker_config: dict[str, str] | None = None,
 ) -> PlanGraphResult:
-    return _PlanFlow(
+    flow = _PlanFlow(
         settings=settings, store=store, run_id=run_id, design_trace=design_trace,
         design_markdown=design_markdown, requirement_trace=requirement_trace, project_profile_id=project_profile_id,
         k=k, step_review=step_review, phase_worker_config=phase_worker_config,
-    ).run()
+    )
+    write_phase_manifest(store, settings, run_id, "plan", models=phase_worker_config or {},
+                         started_mid_phase=store.artifact_path(run_id, FLOW_RECORD).exists())
+    return flow.run()
 
 
 class _PlanFlow:
@@ -109,7 +113,8 @@ class _PlanFlow:
 
         attempts: list[dict[str, object]] = self.record.setdefault("planner", [])
         if not attempts:
-            prompt = pp.planner_prompt(design_ref=design_ref, report_ref=report_ref, output_ref=output_ref,
+            prompt = pp.planner_prompt(template=pinned_prompt(self.store, self.run_id, "plan", "hoc_planner.md"),
+                                       design_ref=design_ref, report_ref=report_ref, output_ref=output_ref,
                                        plan_all=plan_all, requirement=self.requirement)
             self._turn("plan-planner", "Planner", prompt + self_check, output_ref, fresh=True)
             self._add_attempt(attempts, output_ref, plan_all)

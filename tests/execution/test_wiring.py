@@ -390,6 +390,8 @@ def test_restart_restores_plan_and_bundles_all_branch_tips(run, status):
     recovery = state["recoveries"][-1]
     assert (recovery["code"], recovery["from_status"], recovery["reason"]) == ("restart_execution", status, "owner requested")
     audit = store.repo_root / recovery["audit_dir"]
+    assert (audit / "harness_manifest_execution_v1.json").is_file()
+    assert not store.artifact_path(RUN, "harness_manifest_execution_v1.json").exists()
     assert GIT(h, "bundle", "list-heads", str(audit / "integration.bundle")).split()[0] == h_tip
     assert GIT(h, "bundle", "list-heads", str(audit / "agent-1.bundle")).split()[0] == agent_tip
     assert (audit / "agent-2.bundle").is_file()

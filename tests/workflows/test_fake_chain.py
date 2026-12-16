@@ -2,6 +2,8 @@
 
 from contextlib import closing, nullcontext
 from dataclasses import replace
+from functools import partial
+from types import SimpleNamespace
 import json
 import os
 from pathlib import Path
@@ -13,9 +15,10 @@ import pytest
 
 from sdlc_harness.application.commands import ApplicationCommand
 from sdlc_harness.application.service import ApplicationService
-from sdlc_harness.workflows.design import workflow as hoc_design
+from sdlc_harness.workflows.design import flow as design_flow
+from sdlc_harness.workflows.requirement import flow as requirement_flow
 from sdlc_harness.workflows.execution import workflow as hoc_execution, flow as hoc_execution_flow
-from sdlc_harness.workflows.plan import workflow as hoc_plan
+from sdlc_harness.workflows.plan import flow as plan_flow
 from sdlc_harness.workflows.requirement import workflow as hoc_requirement
 from sdlc_harness.workflows.design.flow import DesignMarkdownResult
 from sdlc_harness.workflows.plan.flow import PlanGraphResult
@@ -130,9 +133,12 @@ def test_public_hoc_fake_chain(tmp_path, monkeypatch):
 
     monkeypatch.setattr(hoc_requirement.CodeGraphContextProvider, "prepare_index",
                         lambda self, root: (root / ".codegraph").mkdir())
-    monkeypatch.setattr(hoc_requirement, "run_markdown_requirement", _requirement_turn)
-    monkeypatch.setattr(hoc_design, "run_markdown_design", _design_turn)
-    monkeypatch.setattr(hoc_plan, "run_plan_graph", _plan_turn)
+    def fake_flow(turn):
+        return lambda **kwargs: SimpleNamespace(run=partial(turn, **kwargs))
+
+    monkeypatch.setattr(requirement_flow, "_MarkdownFlow", fake_flow(_requirement_turn))
+    monkeypatch.setattr(design_flow, "_DesignFlow", fake_flow(_design_turn))
+    monkeypatch.setattr(plan_flow, "_PlanFlow", fake_flow(_plan_turn))
 
     def turn(role, root, task, read_only):
         if role == "integration":
@@ -202,3 +208,13 @@ def test_public_hoc_fake_chain(tmp_path, monkeypatch):
     assert {"base", "reviewer-base", "agent-1", "integration", "reviewer-final"} <= {
         role for role, _, _ in worker.calls
     }
+
+    run_dir = root / "runtime/runs" / run_id
+    state = json.loads((run_dir / "state.json").read_bytes())
+    for phase, count in (("requirement", 8), ("design", 3), ("plan", 1), ("execution", 0)):
+        manifest = json.loads((run_dir / "artifacts" / f"harness_manifest_{phase}_v1.json").read_bytes())
+        assert manifest["phase"] == phase and manifest["started_mid_phase"] is False
+        assert len(list((run_dir / "prompts" / phase).glob("*.md"))) == len(manifest["prompts"]) == count
+        assert manifest["prompts_in_code"] is (phase == "execution")
+        config = state["hoc_execution"]["config"] if phase == "execution" else state["phase_worker_config"]
+        assert manifest["models"] == {k: config[k] for k in ("model", "effort", "reviewer_model", "reviewer_effort")}

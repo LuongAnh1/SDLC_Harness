@@ -89,6 +89,7 @@ class FlowCase(unittest.TestCase):
         FakeWorker.outside = []
         self.base = base
         self.store = RuntimeStore(repo_root=base, runtime_root=base / "runtime")
+        self.settings = load_settings(root=base, runtime_root=self.store.runtime_root)
         self.store.run_dir(RUN_ID).mkdir(parents=True)
         self.patches = [
             patch.object(flow, "phase_worker", FakeWorker),
@@ -106,7 +107,7 @@ class FlowCase(unittest.TestCase):
 class PlanFlowTests(FlowCase):
     def run_flow(self, review: dict[str, object]):
         return flow.run_plan_graph(
-            settings=None, store=self.store, run_id=RUN_ID, design_trace=TRACE,
+            settings=self.settings, phase_worker_config=pin_phase_worker(self.settings), store=self.store, run_id=RUN_ID, design_trace=TRACE,
             design_markdown="# Design\n", requirement_trace=REQUIREMENT, project_profile_id="typescript_fullstack_v1",
             k=3, step_review=review,
         )
@@ -155,7 +156,7 @@ class PlanFlowTests(FlowCase):
         trace = {"units": [*TRACE["units"], {"id": "U-36", "files": ["package.json"], "uses": []}]}
         with self.assertRaises(HarnessError) as error:
             flow.run_plan_graph(
-                settings=None, store=self.store, run_id=RUN_ID, design_trace=trace,
+                settings=self.settings, phase_worker_config=pin_phase_worker(self.settings), store=self.store, run_id=RUN_ID, design_trace=trace,
                 design_markdown="# Design\n", requirement_trace=REQUIREMENT,
                 project_profile_id="typescript_fullstack_v1", k=3, step_review={"enabled": False},
             )
@@ -306,6 +307,9 @@ class PlanWiringTests(FlowCase):
         self.assertEqual((recovery["code"], recovery["from_status"], recovery["reason"]),
                          ("restart_plan", "waiting_implementation_plan_review", "add the test part"))
         audit = self.base / recovery["audit_dir"]
+        for path in ("harness_manifest_plan_v1.json", "prompts/plan/hoc_planner.md"):
+            self.assertTrue((audit / path).is_file(), path)
+        self.assertIn("prompts/plan/", recovery["moved"])
         for name in sessions:
             self.assertFalse(self.store.artifact_path(RUN_ID, name).exists())
             self.assertEqual(json.loads((audit / name).read_bytes()), {"thread_id": "old-thread"})
