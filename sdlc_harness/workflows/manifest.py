@@ -9,15 +9,9 @@ import subprocess
 from ..core.errors import HarnessError
 from ..core.process import run_bounded
 from ..storage.runtime import utc_now_iso
+from .prompt_store import PHASE_PROMPT_DIRS, default_prompt, resolve_prompt
 
-PHASE_PROMPT_DIRS = {
-    phase: Path(__file__).resolve().parents[1] / "agents" / phase / "prompts"
-    for phase in ("requirement", "design", "plan")
-}
-
-
-def default_prompt(phase, name) -> bytes:
-    return (PHASE_PROMPT_DIRS[phase] / name).read_bytes()
+__all__ = ["PHASE_PROMPT_DIRS", "default_prompt", "pinned_prompt", "write_phase_manifest"]
 
 
 def _git_version(root):
@@ -42,13 +36,14 @@ def write_phase_manifest(store, settings, run_id, phase, *, models, started_mid_
 
     prompts = []
     if phase != "execution":
-        for source in sorted(PHASE_PROMPT_DIRS[phase].glob("*.md")):
-            data = default_prompt(phase, source.name)
-            relative = Path("prompts") / phase / source.name
+        resolved = {path.name: resolve_prompt(settings, phase, path.name)
+                    for path in sorted(PHASE_PROMPT_DIRS[phase].glob("*.md")) if path.is_file()}
+        for prompt_id, (data, metadata) in resolved.items():
+            relative = Path("prompts") / phase / prompt_id
             target = store.run_dir(run_id) / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-            prompts.append({"id": source.name, "source": "default", "sha256": hashlib.sha256(data).hexdigest(),
+            prompts.append({"id": prompt_id, **metadata, "sha256": hashlib.sha256(data).hexdigest(),
                             "path": relative.as_posix()})
     manifest = {
         "schema": "harness_manifest_v1", "phase": phase, "created_at": utc_now_iso(),
