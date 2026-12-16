@@ -60,10 +60,12 @@ push): test `tests/test_sdlc_api_process_integration.py` chạy `-m sdlc_server`
 `~/.codex/sessions/2026/12/16/rollout-2026-12-16T07-55-25-01a27c58-d27c-7aa1-8ce3-9e9757f028e6.jsonl`.
 
 **O0 (16-12):** O0a commit `864c9c8` (bản kê phiên bản mỗi phase, prompt Phase 1–3 ghim theo run; `clean_check.sh` xanh
-98 test), O0b commit `b41d6b6` (kho prompt sửa có phiên bản cạnh cấu hình runtime; 108 test qua). Chưa push. Đang chứng
-minh chung bằng run thật `.runtime/conduit-uc4-o0-r1` (UC4, model như N6, bản sửa `v1` của `requirement_markdown_draft.md`
-giống hệt bản mặc định), chạy tới lúc Phase 1 dừng ở câu hỏi; không trả lời câu hỏi thay anh. Sau đó: kiểm bản kê, hỏi
-anh push, rồi tới O1.
+98 test), O0b commit `b41d6b6` (kho prompt sửa có phiên bản cạnh cấu hình runtime; 108 test qua). Chưa push. Đã chứng
+minh bằng run thật `.runtime/conduit-uc4-o0-r1` (run `run_20261216_020737_47a47ad6`, UC4, model như N6): bản kê Phase 1
+đúng (commit `63b60ee`, `dirty: false`, 56 trường cấu hình không có secret, 8 prompt SHA khớp, draft là `custom` v1 giống
+hệt bản mặc định); lượt draft và lượt review nhận nguyên văn prompt đã ghim. Theo ý anh, dừng run khi Reviewer đã nhận
+draft (kill cây tiến trình); run đứng ở `requirement_drafting`, chỉ làm bằng chứng, không chạy tiếp. Bản kê Phase 2–4,
+restart, `prompt_version_stale`, export: chỉ test fake che. Việc sau: hỏi anh push, rồi tới O1.
 
 **Báo cáo UC4 (A1, A2, H-OC).** Chờ anh xem bộ slide và góp ý.
 
