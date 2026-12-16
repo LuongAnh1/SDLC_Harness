@@ -1,0 +1,165 @@
+import { cadence, href } from "./format.js";
+import { runs } from "./runs.js";
+import { header, manifest, overview, tabs } from "./run.js";
+import { cost } from "./cost.js";
+import { journal, journalState } from "./journal.js";
+import { turns } from "./turns.js";
+import { files } from "./files.js";
+
+const byId = id => document.getElementById(id);
+const auth = byId("auth");
+const tokenKey = "sdlc.apiToken";
+const previous = new Map();
+let controller, timer, route, journalPage, lastHeader;
+
+function show(id, fragment) {
+  const text = String(fragment);
+  if (previous.get(id) === text) return;
+  const target = byId(id);
+  const opened = new Set(Array.from(target.querySelectorAll("details[open]"), d => d.dataset.keep));
+  const focused = target.contains(document.activeElement) ? document.activeElement : null;
+  target.innerHTML = text; // Callers supply only escaped html templates or the empty string.
+  for (const detail of target.querySelectorAll("details[data-keep]")) detail.open = opened.has(detail.dataset.keep);
+  if (focused) {
+    const replacement = [...target.querySelectorAll("a, button, input, select, summary")].find(el =>
+      (focused.id && el.id === focused.id) || (focused.href && el.href === focused.href) ||
+      (focused.dataset.event && el.dataset.event === focused.dataset.event) ||
+      (focused.tagName === "SUMMARY" && el.tagName === "SUMMARY" && el.parentNode.dataset.keep === focused.parentNode.dataset.keep));
+    replacement?.focus({ preventScroll: true });
+  }
+  previous.set(id, text);
+}
+
+function stop() {
+  clearTimeout(timer);
+  controller?.abort();
+}
+
+function tokenDialog() {
+  stop();
+  byId("api-token").value = sessionStorage.getItem(tokenKey) || "";
+  auth.returnValue = "";
+  if (!auth.open) auth.showModal();
+  byId("api-token").focus();
+}
+
+async function refresh(selectionOnly = false) {
+  stop();
+  if (document.hidden || auth.open) return;
+  const signal = (controller = new AbortController()).signal;
+  const hash = location.hash || "#/runs";
+  const check = () => {
+    if (signal.aborted || hash !== (location.hash || "#/runs") || document.hidden) throw new DOMException("", "AbortError");
+  };
+  async function response(path) {
+    check();
+    const token = sessionStorage.getItem(tokenKey);
+    const res = await fetch("/api/v1" + path, {
+      signal, cache: "no-store", redirect: "error", headers: token ? { Authorization: "Bearer " + token } : {},
+    });
+    check();
+    if (res.status === 401) {
+      byId("message").textContent = "API yêu cầu token hợp lệ.";
+      tokenDialog();
+      throw new DOMException("", "AbortError");
+    }
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({}));
+      throw new Error(error.message || "HTTP " + res.status);
+    }
+    return res;
+  }
+  const json = async path => (await response(path)).json();
+  if (route !== hash) {
+    route = hash;
+    lastHeader = null;
+    journalPage = journalState();
+    for (const id of ["heading", "controls", "tabs", "content"]) show(id, "");
+    byId("tabs").hidden = true;
+    byId("message").textContent = "Đang tải…";
+  }
+  try {
+    const url = new URL(hash.slice(1), location.origin);
+    const match = /^\/runs(?:\/([A-Za-z0-9_-]+)(?:\/([a-z]+))?)?\/?$/.exec(url.pathname);
+    if (!match || (match[2] && !Object.hasOwn(tabs, match[2]))) throw new Error("Đường dẫn trang ops không hợp lệ.");
+    const [, id, tab = "overview"] = match;
+    const ctx = { id, tab, params: url.searchParams, base: "/runs/" + encodeURIComponent(id || ""),
+      response, json, check, show: (key, fragment) => { check(); show(key, fragment); } };
+    const health = byId("health");
+    try {
+      const info = await json("/health");
+      check();
+      health.textContent = info.ok ? "API · Sẵn sàng" : "API · Chưa sẵn sàng";
+      health.classList.toggle("online", info.ok);
+    } catch (err) {
+      check();
+      health.textContent = "API · Mất kết nối";
+      health.classList.remove("online");
+      throw err;
+    }
+    if (!id) {
+      await runs(ctx);
+    } else {
+      const data = await json(ctx.base + "/hoc");
+      check();
+      lastHeader = data;
+      header(ctx, data);
+      byId("tabs").hidden = false;
+      let body;
+      switch (tab) {
+        case "overview": body = overview(ctx, data); break;
+        case "cost": body = cost(await json(ctx.base + "/cost")); break;
+        case "manifest": body = manifest(await json(ctx.base + "/manifest")); break;
+        case "journal": body = await journal(ctx, journalPage, selectionOnly); break;
+        case "turns": body = await turns(ctx); break;
+        case "files": body = await files(ctx); break;
+      }
+      ctx.show("content", body);
+      if (selectionOnly) byId("journal-detail")?.focus();
+    }
+    check();
+    byId("message").textContent = "";
+  } catch (err) {
+    if (!signal.aborted && err.name !== "AbortError") byId("message").textContent = "Không tải được dữ liệu. " + err.message;
+  } finally {
+    if (!signal.aborted && !document.hidden && !auth.open) timer = setTimeout(refresh, cadence(lastHeader));
+  }
+}
+
+byId("refresh").onclick = () => refresh();
+byId("token").onclick = tokenDialog;
+byId("cancel").onclick = () => auth.close();
+auth.addEventListener("close", () => {
+  byId("api-token").value = "";
+  if (auth.returnValue === "saved") refresh();
+  else if (!document.hidden) timer = setTimeout(refresh, cadence(lastHeader));
+});
+byId("auth-form").onsubmit = event => {
+  event.preventDefault();
+  const token = byId("api-token").value.trim();
+  if (token) sessionStorage.setItem(tokenKey, token);
+  else sessionStorage.removeItem(tokenKey);
+  auth.close("saved");
+};
+byId("controls").addEventListener("change", e => {
+  if (e.target.id === "root-filter") location.hash = href(null, "", e.target.value ? { root: e.target.value } : {});
+});
+byId("controls").addEventListener("submit", e => {
+  if (e.target.id !== "journal-filter") return;
+  e.preventDefault();
+  const params = Object.fromEntries([...new FormData(e.target)].filter(([, v]) => v.trim()));
+  location.hash = href(route.split("/")[2], "journal", params);
+});
+byId("content").addEventListener("click", e => {
+  if (e.target.id === "load-more") return void refresh();
+  const button = e.target.closest("tr")?.querySelector("button[data-event]");
+  if (button) {
+    const index = Number(button.dataset.event);
+    journalPage.selected = journalPage.selected === index ? null : index;
+    if (journalPage.full?.warning) journalPage.full = null;
+    refresh(true);
+  }
+});
+window.addEventListener("hashchange", () => refresh());
+document.addEventListener("visibilitychange", () => document.hidden ? stop() : refresh());
+refresh();

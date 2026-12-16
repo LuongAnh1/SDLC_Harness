@@ -1,0 +1,92 @@
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --canvas: #181d1b; --paper: #212824; --raised: #303a35; --sunk: #384740;
+    --ink: #edf2ee; --muted: #bcc9c1; --faint: #a0b0a5;
+    --line: #3a453e; --line-strong: #67766c;
+    --accent: #87d1cd; --accent-ink: #a8e8dc; --accent-soft: #283e38;
+    --ok: #92d3a8; --warn: #e7bd79; --bad: #f3aaa2;
+  }
+  button.primary {color: var(--canvas)}
+}
+
+body {display: block; background: var(--canvas); color: var(--ink)}
+a {color: var(--accent-ink); text-underline-offset: 3px}
+a:hover {text-decoration: underline}
+.top {display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  padding: 12px clamp(16px, 4vw, 64px); border-bottom: 1px solid var(--line); background: var(--paper)}
+.identity, .tools, .title-line, .foot, .filters, .crumbs {display: flex; align-items: center; flex-wrap: wrap; gap: 10px}
+.identity {font-size: 17px; font-weight: 750; letter-spacing: -.03em; text-decoration: none; color: var(--ink)}
+.product {font-weight: 500; letter-spacing: 0; padding-left: 12px; border-left: 1px solid var(--line-strong); color: var(--muted)}
+.signal {display: grid; place-content: center; width: 30px; height: 30px; border-radius: 6px; background: var(--accent-ink); color: var(--canvas)}
+.health, .count, .mono, .commit, dt, .phase-state {font-family: var(--mono)}
+.health {font-size: 12px; color: var(--muted); margin-right: 8px}
+.health::before {display: inline-block; content: ""; width: 7px; height: 7px; margin-right: 7px; border-radius: 100%; background: var(--warn)}
+.health.online::before {background: var(--ok)}
+main {width: min(100%, 1680px); margin: 0 auto; padding: 28px clamp(16px, 4vw, 64px) 56px; box-sizing: border-box}
+h1 {margin: 0; font-size: clamp(26px, 3vw, 40px); line-height: 1.18; letter-spacing: -.045em}
+h2 {font-size: 17px; margin: 0 0 12px; letter-spacing: -.02em}
+h3 {font-size: 14px; margin: 16px 0 6px}
+p {overflow-wrap: anywhere}
+#heading {margin-bottom: 18px}
+#message:not(:empty) {padding: 10px 14px; margin-bottom: 18px; border-left: 3px solid var(--warn); background: var(--paper)}
+.back {display: inline-block; margin-bottom: 14px}
+.subtitle, .muted, small, .empty {color: var(--muted)}
+.subtitle {margin: 5px 0; overflow-wrap: anywhere}
+.facts {display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); margin: 18px 0 8px; border-block: 1px solid var(--line)}
+.facts div {padding: 10px 12px 10px 0}
+dt, .phase-state {font-size: 11px; text-transform: uppercase; letter-spacing: .055em; color: var(--faint)}
+dd {margin: 5px 0 0; overflow-wrap: anywhere; white-space: pre-wrap}
+.actions {font-size: 12px; color: var(--muted)}
+.actions strong {margin-right: 8px}
+.chip, .count, .commit {border: 1px solid var(--line); border-radius: 6px; padding: 2px 7px; font-size: 12px; font-weight: 600}
+.chip {display: inline-block; background: var(--accent-soft); color: var(--accent-ink); overflow-wrap: anywhere}
+.count, .commit {margin-left: 4px; color: var(--muted)}
+#tabs:not([hidden]) {display: flex; gap: 12px; overflow-x: auto; border-bottom: 1px solid var(--line); margin: 0 0 22px}
+#tabs a {white-space: nowrap; color: var(--muted); text-decoration: none; padding: 8px 4px; border-bottom: 3px solid transparent}
+#tabs a[aria-current="page"] {font-weight: 750; color: var(--accent-ink); border-color: var(--accent)}
+.filter {max-width: 420px}
+.filters {align-items: end; margin-bottom: 14px}
+.filters label {margin: 0}
+.crumbs {gap: 6px; margin: 12px 0; overflow-wrap: anywhere}
+#content {display: grid; gap: 18px; min-width: 0}
+.sheet, .phase {border: 1px solid var(--line); background: var(--paper); border-radius: var(--radius); min-width: 0}
+.sheet {padding: 16px; overflow: hidden}
+.sheet .scroll + .scroll, .sheet details, .foot {margin-top: 14px}
+.scroll {overflow-x: auto; max-width: 100%}
+table {border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; text-align: left}
+th {color: var(--faint); font-family: var(--mono); font-size: 11px; white-space: nowrap}
+th, td {padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top}
+td {font-size: 13px; overflow-wrap: anywhere; min-width: 65px}
+td:has(.mono) {min-width: 180px}
+td small {display: block; margin-top: 3px}
+td small:empty {display: none}
+tbody tr:hover {background: var(--raised)}
+pre {margin: 8px 0 0; padding: 12px; border: 1px solid var(--line); background: var(--canvas); border-radius: 6px;
+  white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 65vh; font: 12px/1.6 var(--mono)}
+.warn {color: var(--warn)}
+.empty {margin: 14px 0; font-size: 14px}
+.phases {display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; align-items: start}
+.phase {border-top: 3px solid var(--accent); padding: 12px}
+.phase summary strong, .phase summary .muted {display: block}
+.phase summary strong {font-size: 18px; margin: 5px 0}
+summary {cursor: pointer}
+ul {overflow-wrap: anywhere; padding-left: 20px}
+.phase ul {max-height: 340px; overflow: auto; font: 12px/1.7 var(--mono)}
+.inline {border: 0; background: none; padding: 0; min-height: 0; color: var(--accent-ink); text-decoration: underline}
+.turn-layout {display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.6fr); align-items: start; gap: 14px}
+.turn-list .scroll {max-height: 70vh}
+.evidence {display: block; max-width: 100%; height: auto}
+dialog {max-width: 400px; padding: 22px}
+:focus-visible {outline: 2px solid var(--accent); outline-offset: 2px}
+@media (max-width: 800px) {
+  .facts, .phases {grid-template-columns: repeat(2,minmax(0,1fr))}
+  .turn-layout {grid-template-columns: minmax(0,1fr)}
+  .turn-list .scroll {max-height: 34vh}
+}
+@media (max-width: 500px) {
+  .top {gap: 8px}
+  .sheet {padding: 12px}
+  .filters label {width: 100%}
+  .tools {gap: 6px}
+}

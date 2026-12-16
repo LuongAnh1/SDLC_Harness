@@ -18,7 +18,7 @@ test = [
 include = ["sdlc_harness*", "sdlc_server*", "sdlc_sync*"]
 
 [tool.setuptools.package-data]
-"sdlc_server.dashboard" = ["templates/*"]
+"sdlc_server.dashboard" = ["templates/*", "templates/ops/*"]
 "sdlc_harness.workflows.assets" = ["*.cjs", "*.ts.txt"]
 
 [tool.pytest.ini_options]

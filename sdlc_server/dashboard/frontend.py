@@ -12,6 +12,16 @@ _ASSETS = {
     "/": ("dashboard.html", "text/html; charset=utf-8"),
     "/assets/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
     "/assets/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
+    "/ops": ("ops/index.html", "text/html; charset=utf-8"),
+    "/assets/ops/ops.css": ("ops/ops.css", "text/css; charset=utf-8"),
+    "/assets/ops/app.js": ("ops/app.js", "text/javascript; charset=utf-8"),
+    "/assets/ops/format.js": ("ops/format.js", "text/javascript; charset=utf-8"),
+    "/assets/ops/runs.js": ("ops/runs.js", "text/javascript; charset=utf-8"),
+    "/assets/ops/run.js": ("ops/run.js", "text/javascript; charset=utf-8"),
+    "/assets/ops/cost.js": ("ops/cost.js", "text/javascript; charset=utf-8"),
+    "/assets/ops/journal.js": ("ops/journal.js", "text/javascript; charset=utf-8"),
+    "/assets/ops/turns.js": ("ops/turns.js", "text/javascript; charset=utf-8"),
+    "/assets/ops/files.js": ("ops/files.js", "text/javascript; charset=utf-8"),
 }
 
 
