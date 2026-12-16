@@ -126,6 +126,76 @@ def test_journal_turns_cost_and_file(ops):
     assert service.read_file("run_a", "artifacts/test.png") == (image.read_bytes(), "image/png")
 
 
+@pytest.mark.parametrize(("phase", "stem", "key", "when"), [
+    ("requirement", "requirement_markdown", "requirement_trace", "approved_at"),
+    ("design", "design_markdown", "design_trace", "design_approved_at"),
+    ("plan", "plan_graph", "plan_graph", "plan_approved_at"),
+])
+def test_phase_records(ops, phase, stem, key, when):
+    service, run = ops
+    status = service.run_header(run.name)["phases"][phase]["status"]
+    empty = service.phase(run.name, phase)
+    assert empty["status"] == status and empty["flow"] is None and empty["approved"] is None
+    assert empty["documents"] == {"requirement": {"questions": None, "answers": None},
+                                  "design": {}, "plan": {"graph": None}}[phase]
+
+    path = run / "artifacts" / (phase + ".md")
+    path.touch()
+    relative = path.relative_to(run).as_posix()
+    outside = "one/runs/another/artifacts/draft.md"
+    write(run / "artifacts" / (stem + "_flow_v1.json"), {
+        "paths": [str(path), path.relative_to(service.root).as_posix(), outside, "docs/sdlc-local/draft.md"]})
+    state = json.loads((run / "state.json").read_bytes())
+    state["approved_artifacts"] = {key: str(path), when: "2026-12-04T10:00:00Z"}
+    write(run / "state.json", state)
+    view = service.phase(run.name, phase)
+    assert view["flow"]["paths"] == [relative, relative, outside, "docs/sdlc-local/draft.md"]
+    assert view["approved"] == {"paths": [relative], "at": state["approved_artifacts"][when]}
+
+
+def test_phase_documents(ops):
+    service, run = ops
+    artifacts = run / "artifacts"
+    for attempt in (2, 10):
+        write(artifacts / f"requirement_markdown_questions_a{attempt}.json", {"questions": [{"id": attempt}]})
+    write(artifacts / "requirement_markdown_answers_v1.json", {"answers": [{"question_id": 10}]})
+    assert service.phase(run.name, "requirement")["documents"] == {"questions": [{"id": 10}], "answers": [{"question_id": 10}]}
+    task = {"units": ["U-1"], "files": ["f"], "tests": ["t"], "new_tests": [], "weight": 2}
+    agent = {"agent_id": "A", "groups": ["G"], "load": 2}
+    group = {**task, "group_id": "G"}
+    graph = {"k": 1, "units": ["U-1"], "edges": [], "conflicts": [], "base": task, "integration": task,
+             "groups": [{**group, "slices": []}], "schedule": {"mode_b": {"agents": [{**agent, "turns": 1}]}}}
+    write(artifacts / "plan_graph_v1.json", graph)
+    expected = {"k": 1, "units": 1, "edges": 0, "conflicts": 0, "base": task, "integration": task,
+                "groups": [group], "agents": [agent]}
+    assert service.phase(run.name, "plan")["documents"] == {"graph": expected}
+    del graph["schedule"]
+    write(artifacts / "plan_graph_v1.json", graph)
+    assert service.phase(run.name, "plan")["documents"]["graph"]["agents"] == []
+    with pytest.raises(HarnessError) as exc:
+        service.phase(run.name, "execution")
+    assert exc.value.error_code == "invalid_phase"
+
+
+def test_diff_uses_public_file_contents_and_boundaries(ops):
+    service, run = ops
+    a, b = "artifacts/before.mmd", "artifacts/after.diff"
+    (run / a).write_text("fake-api-token\nold\n", encoding="utf-8")
+    (run / b).write_text("fake-atlassian-token\nold\n", encoding="utf-8")
+    assert service.diff(run.name, a, b) == {"a": a, "b": b, "diff": "", "identical": True}
+    (run / b).write_text("fake-atlassian-token\nnew\n", encoding="utf-8")
+    diff = service.diff(run.name, a, b)
+    assert not diff["identical"] and diff["diff"].splitlines()[-2:] == ["-old", "+new"]
+    assert "fake-" not in diff["diff"]
+    (run / b).write_text("".join(f"line {i}\n" for i in range(2000)), encoding="utf-8")
+    diff = service.diff(run.name, a, b)
+    assert "truncated" not in diff and len(diff["diff"]) > MAX_TEXT and diff["diff"].splitlines()[-1] == "+line 1999"
+    for bad in ("artifacts/../state.json", "audit/x.txt", "artifacts/x.html", "artifacts/x.png"):
+        with pytest.raises(HarnessError) as exc:
+            service.diff(run.name, a, bad)
+        assert exc.value.error_code == "invalid_path_parameter"
+
+
 def test_file_boundary(ops):
     service, run = ops
     for path in ("artifacts/../state.json", "/artifacts/x.txt", str(run / "state.json"), "audit/state.json",

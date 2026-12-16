@@ -531,6 +531,8 @@ class HttpReadApiTests(ReadApiFixture):
             (base + "/hoc", "phases"), (base + "/hoc/journal?cursor=0&type=StageStarted&stage=S0&limit=1", "rows"),
             (base + "/hoc/turns", "turns"), (base + "/hoc/turns/base_ab12", "answer"),
             (base + "/cost", "total"), (base + "/manifest", "known"), (base + "/files?dir=artifacts", "files"),
+            (base + "/hoc/phases/requirement", "documents"),
+            (base + "/hoc/diff?a=state.json&b=state.json", "identical"),
             (base + "/files/state.json", "run_id"),
         ]
         for route, key in routes:
@@ -539,9 +541,12 @@ class HttpReadApiTests(ReadApiFixture):
                 status, _, payload = self.request(route, token=self.api_token)
                 self.assertEqual(status, 200)
                 self.assertIn(key, payload)
-        for path in ("/api/v1/runs/unknown/hoc", base + "/hoc/turns/missing", base + "/files/artifacts/missing.md"):
+        for path in ("/api/v1/runs/unknown/hoc/phases/plan", "/api/v1/runs/unknown/hoc/diff?a=state.json&b=state.json",
+                     "/api/v1/runs/unknown/hoc", base + "/hoc/turns/missing", base + "/files/artifacts/missing.md"):
             self.assertEqual(self.request(path, token=self.api_token)[0], 404)
-        for path in (base + "/files/artifacts/%2e%2e/state.json", base + "/hoc/journal?cursor=-1",
+        for path in (base + "/hoc/phases/missing", base + "/hoc/diff?a=state.json",
+                     base + "/hoc/diff?a=x&a=y&b=z", base + "/hoc/diff?a=x&b=y&other=z",
+                     base + "/files/artifacts/%2e%2e/state.json", base + "/hoc/journal?cursor=-1",
                      base + "/hoc/journal?stage=x&stage=y", "/api/v1/ops/runs?root=unregistered"):
             self.assertEqual(self.request(path, token=self.api_token)[0], 400)
 

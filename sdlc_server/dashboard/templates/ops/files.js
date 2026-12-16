@@ -1,12 +1,18 @@
 import { empty, fileLink, href, html, number, pretty, table } from "./format.js";
 
-function imageUrl(blob) {
+export function imageUrl(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
     reader.onerror = () => reject(new Error("Không đọc được ảnh PNG."));
     reader.readAsDataURL(blob);
   });
+}
+
+export function formatText(path, text) {
+  if (/\.json$/i.test(path)) return pretty(JSON.parse(text));
+  if (/\.jsonl$/i.test(path)) return text.split(/\r?\n/).filter(Boolean).map(line => JSON.stringify(JSON.parse(line))).join("\n");
+  return text;
 }
 
 export async function files(ctx) {
@@ -24,10 +30,7 @@ export async function files(ctx) {
     if (response.headers.get("Content-Type")?.startsWith("image/png")) {
       preview = html`<img class="evidence" alt="${parts.at(-1)}" src="${await imageUrl(await response.blob())}">`;
     } else {
-      let text = await response.text();
-      if (/\.json$/i.test(path)) text = pretty(JSON.parse(text));
-      if (/\.jsonl$/i.test(path)) text = text.split(/\r?\n/).filter(Boolean).map(line => JSON.stringify(JSON.parse(line))).join("\n");
-      preview = html`<pre>${text}</pre>`;
+      preview = html`<pre>${formatText(path, await response.text())}</pre>`;
     }
     return html`<section class="sheet"><h2>${parts.at(-1)}</h2>${preview}</section>`;
   }

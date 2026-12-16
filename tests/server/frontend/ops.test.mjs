@@ -9,6 +9,71 @@ const { cadence, html, metered, number, shortage, sourceLabel, table, href, jour
 const { cost, costSections } = await import(moduleUrl(source("cost.js").replace('"./format.js"', JSON.stringify(formatUrl))));
 const { journal, journalState } = await import(moduleUrl(source("journal.js").replace('"./format.js"', JSON.stringify(formatUrl))));
 
+function opsModule(name) {
+  return moduleUrl(source(name).replace(/from "\.\/([^"]+)"/g,
+    (_, dependency) => "from " + JSON.stringify(dependency === "format.js" ? formatUrl : opsModule(dependency))));
+}
+const { markdown } = await import(opsModule("markdown.js"));
+const { questions } = await import(opsModule("phases.js"));
+const { artifact, family, diffLines } = await import(opsModule("artifact.js"));
+const { lockBadge } = await import(formatUrl);
+
+test("renders Markdown blocks and escapes untrusted text throughout", () => {
+  const source = ["# Title", "###### Sub", "- first", "  1. nested", "- last", "", "> **bold** *italics*",
+    "---", "| Text | Link |", "|---|---|", '| <a href="x"> | [x](javascript:bad) |',
+    "\x60\x60\x60html", "<script>**literal**</script>", "\x60\x60\x60", "",
+    "![x](pic) <img src=x onerror=bad> \x60<code>\x60"].join("\n");
+  const rendered = String(markdown(source));
+  for (const expected of ["<h1>Title</h1>", "<h6>Sub</h6>", "<ul><li>first<ol><li>nested</li></ol></li>",
+    "<blockquote><strong>bold</strong> <em>italics</em>", "<hr>", "<table", "&lt;a href=&quot;x&quot;&gt;",
+    "[x](javascript:bad)", "<pre><code>&lt;script&gt;**literal**", "![x](pic)", "&lt;img src=x onerror=bad&gt;",
+    "<code>&lt;code&gt;</code>"]) assert.ok(rendered.includes(expected), expected);
+  assert.doesNotMatch(rendered, /<(?:a|img|script)\b/);
+});
+
+test("groups numbered drafts and revisions and marks only checkpoint approvals", () => {
+  assert.equal(family("requirement_markdown_draft_r2.md"), family("requirement_markdown_draft_r1.md"));
+  for (const p of ["design_markdown_rev2_a1.md", "design_markdown_rev1_a1.md", "design_markdown_a1.md"])
+    assert.equal(family(p), "design_markdown.md");
+  assert.equal(String(lockBadge(null)), "");
+  assert.match(String(lockBadge({ at: null })), /Đã khóa bởi checkpoint · —/);
+});
+
+test("joins answers to question IDs and leaves unanswered rows visible", () => {
+  const body = String(questions({ questions: [
+    { id: "Q-1", proposed_blocking: false }, { id: "Q-2", question: "<why>", options: [{ key: "b", answer: "<no>" }] }],
+    answers: [{ question_id: "Q-2", answer: "resolved", source: "manual", answered_by: "owner" }] }));
+  assert.match(body, /Q-1.*?Chưa trả lời.*?Q-2.*?&lt;why&gt;.*?b: &lt;no&gt;.*?resolved.*?manual.*?owner/s);
+});
+
+test("distinguishes diff headers, removed and added lines", () => {
+  const body = String(diffLines({ diff: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+<new>", truncated: true }));
+  assert.match(body, /diff-header">--- a/);
+  assert.match(body, /diff-remove">-old/);
+  assert.match(body, /diff-add">\+&lt;new&gt;/);
+  assert.match(body, /rút gọn/);
+  assert.match(String(diffLines({ identical: true })), /Hai bản giống nhau/);
+});
+
+test("compares with the preceding numeric revision and opens Markdown as text on request", async () => {
+  const paths = [10, 2, 1].map(n => "artifacts/draft_r" + n + ".md");
+  const ctx = { id: "test", base: "/runs/test", params: new URLSearchParams({ path: paths[0], raw: "1" }),
+    cached: (_, read) => read(), response: async () => ({ blob: () => new Blob(["# Title"]) }),
+    json: async url => {
+      if (url.includes("/diff?")) {
+        const query = new URL(url, "http://localhost").searchParams;
+        assert.equal(query.get("a"), paths[1]);
+        assert.equal(query.get("b"), paths[0]);
+        return { identical: true };
+      }
+      return { approved: url.endsWith("/plan") ? { at: null, paths: [paths[0]] } : null };
+    } };
+  const body = String(await artifact(ctx, { phases: { plan: { artifacts: paths.map(path => ({ path })) } } }));
+  assert.match(body, /<pre># Title<\/pre>/);
+  assert.match(body, /Hai bản giống nhau/);
+  assert.equal(typeof ctx.download, "function");
+});
+
 test("formats Codex minutes, tokens and missing measurements", () => {
   assert.equal(number(4.567), "4,57");
   assert.equal(number(123456), "123.456");

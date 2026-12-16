@@ -5,21 +5,26 @@ import { cost } from "./cost.js";
 import { journal, journalState } from "./journal.js";
 import { turns } from "./turns.js";
 import { files } from "./files.js";
+import { phaseTab } from "./phases.js";
+import { artifact } from "./artifact.js";
 
 const byId = id => document.getElementById(id);
 const auth = byId("auth");
 const tokenKey = "sdlc.apiToken";
 const previous = new Map();
-let controller, timer, route, journalPage, lastHeader;
+let controller, timer, route, journalPage, lastHeader, cacheVersion;
+const cache = new Map();
 
 function show(id, fragment) {
   const text = String(fragment);
   if (previous.get(id) === text) return;
   const target = byId(id);
-  const opened = new Set(Array.from(target.querySelectorAll("details[open]"), d => d.dataset.keep));
+  const opened = new Map(Array.from(target.querySelectorAll("details[data-keep]"), d => [d.dataset.keep, d.open]));
   const focused = target.contains(document.activeElement) ? document.activeElement : null;
   target.innerHTML = text; // Callers supply only escaped html templates or the empty string.
-  for (const detail of target.querySelectorAll("details[data-keep]")) detail.open = opened.has(detail.dataset.keep);
+  for (const detail of target.querySelectorAll("details[data-keep]")) {
+    if (opened.has(detail.dataset.keep)) detail.open = opened.get(detail.dataset.keep);
+  }
   if (focused) {
     const replacement = [...target.querySelectorAll("a, button, input, select, summary")].find(el =>
       (focused.id && el.id === focused.id) || (focused.href && el.href === focused.href) ||
@@ -102,12 +107,29 @@ async function refresh(selectionOnly = false) {
     } else {
       const data = await json(ctx.base + "/hoc");
       check();
+      const version = JSON.stringify([id, data.updated_at]);
+      if (cacheVersion !== version) {
+        cache.clear();
+        cacheVersion = version;
+      }
+      ctx.cached = async (key, read) => {
+        if (!cache.has(key)) {
+          const value = await read();
+          check();
+          cache.set(key, value);
+        }
+        return cache.get(key);
+      };
       lastHeader = data;
       header(ctx, data);
       byId("tabs").hidden = false;
       let body;
       switch (tab) {
         case "overview": body = overview(ctx, data); break;
+        case "requirement":
+        case "design":
+        case "plan": body = await phaseTab(ctx); break;
+        case "artifact": body = await artifact(ctx, data); break;
         case "cost": body = cost(await json(ctx.base + "/cost")); break;
         case "manifest": body = manifest(await json(ctx.base + "/manifest")); break;
         case "journal": body = await journal(ctx, journalPage, selectionOnly); break;
@@ -115,6 +137,7 @@ async function refresh(selectionOnly = false) {
         case "files": body = await files(ctx); break;
       }
       ctx.show("content", body);
+      if (ctx.download) byId("artifact-download").onclick = ctx.download;
       if (selectionOnly) byId("journal-detail")?.focus();
     }
     check();
@@ -139,6 +162,8 @@ byId("auth-form").onsubmit = event => {
   const token = byId("api-token").value.trim();
   if (token) sessionStorage.setItem(tokenKey, token);
   else sessionStorage.removeItem(tokenKey);
+  cache.clear();
+  route = null;
   auth.close("saved");
 };
 byId("controls").addEventListener("change", e => {
@@ -149,6 +174,12 @@ byId("controls").addEventListener("submit", e => {
   e.preventDefault();
   const params = Object.fromEntries([...new FormData(e.target)].filter(([, v]) => v.trim()));
   location.hash = href(route.split("/")[2], "journal", params);
+});
+byId("content").addEventListener("change", e => {
+  if (e.target.id !== "artifact-compare") return;
+  const url = new URL(location.hash.slice(1), location.origin);
+  url.searchParams.set("compare", e.target.value);
+  location.hash = url.pathname + url.search;
 });
 byId("content").addEventListener("click", e => {
   if (e.target.id === "load-more") return void refresh();

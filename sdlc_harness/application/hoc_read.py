@@ -1,6 +1,7 @@
 """Đọc trạng thái, lượt Codex, chi phí và file của run cho trang ops."""
 
 from collections import defaultdict
+import difflib
 import errno
 import json
 import os
@@ -21,7 +22,7 @@ _DIRS = {"artifacts", "hoc_execution", "hoc_execution_inputs", "requirement_exec
          "design_execution", "plan_execution", "acceptance", "prompts"}
 _TOP_FILES = {"state.json", "events.jsonl"}
 _MIME = {".json": "application/json", ".jsonl": "application/x-ndjson", ".md": "text/markdown",
-         ".txt": "text/plain", ".log": "text/plain", ".html": "text/html", ".png": "image/png"}
+         ".txt": "text/plain", ".mmd": "text/plain", ".diff": "text/plain", ".log": "text/plain", ".html": "text/html", ".png": "image/png"}
 _TURN = re.compile(r"codex_(?P<role>[a-zA-Z0-9_-]+)_(?P<uid>[a-zA-Z0-9-]+)_(?P<file>answer\.txt|commands\.jsonl|mcp[\w-]*\.jsonl|stderr\.(?:txt|log))")
 _TOKENS = ("prompt_tokens", "cached_input_tokens", "completion_tokens", "reasoning_output_tokens", "total_tokens")
 _JOURNAL = "hoc_execution/agent_events.jsonl"
@@ -130,6 +131,73 @@ def _phase(name):
     if name.startswith("implementation_plan"):
         return "plan"
     return next((phase for phase in _PHASES if phase in name), None)
+
+
+_PHASE_RECORDS = {
+    "requirement": ("requirement_markdown", "approved_at", ("requirement_markdown", "requirement_trace")),
+    "design": ("design_markdown", "design_approved_at", ("design_markdown", "design_trace")),
+    "plan": ("plan_graph", "plan_approved_at", ("plan_graph", "plan_graph_report", "plan_repo_facts")),
+}
+
+
+def _phase_status(state, phase):
+    current = _phase(state.get("current_phase") or "")
+    if state.get("status") == "hoc_execution_approved" or (current and _PHASES.index(phase) < _PHASES.index(current)):
+        return "done"
+    return "current" if phase == current else "not_started"
+
+
+def _file_path(run, path):
+    if path not in _TOP_FILES and path.split("/")[0] not in _DIRS:
+        raise HarnessError("invalid_path_parameter", "File outside allowlist.")
+    target = _path(run, path)
+    if target.suffix.lower() not in _MIME:
+        raise HarnessError("invalid_path_parameter", "Unsupported file type.")
+    return target
+
+
+def _run_refs(value, run, prefixes):
+    if isinstance(value, list):
+        return [_run_refs(item, run, prefixes) for item in value]
+    if isinstance(value, dict):
+        return {k: _run_refs(v, run, prefixes) for k, v in value.items()}
+    if isinstance(value, str):
+        normalized = value.replace("\\", "/")
+        for prefix in prefixes:
+            if os.path.normcase(normalized).startswith(os.path.normcase(prefix)):
+                relative = normalized[len(prefix):]
+                try:
+                    path = _file_path(run, relative)
+                    if path.is_file() and path.stat().st_size <= MAX_FILE_BYTES:
+                        return relative
+                except (HarnessError, OSError):
+                    pass
+                break
+    return value
+
+
+def _phase_documents(run, phase):
+    if phase == "requirement":
+        candidates = [(int(m[1]), p.name) for p in _children(_path(run, "artifacts"))
+                      if (m := re.fullmatch(r"requirement_markdown_questions_a(\d+)\.json", p.name)) and p.is_file()]
+        questions = _json(run, "artifacts/" + max(candidates)[1]) if candidates else {}
+        answers = _json(run, "artifacts/requirement_markdown_answers_v1.json", {})
+        return {"questions": questions.get("questions"), "answers": answers.get("answers")}
+    if phase == "design":
+        return {}
+    graph = _json(run, "artifacts/plan_graph_v1.json")
+    if graph is None:
+        return {"graph": None}
+
+    def pick(row, keys):
+        return {k: row.get(k) for k in keys}
+
+    fields = ("units", "files", "tests", "new_tests", "weight")
+    agents = graph.get("schedule", {}).get("mode_b", {}).get("agents", [])
+    return {"graph": {"k": graph.get("k"), **{k: len(graph.get(k, [])) for k in ("units", "edges", "conflicts")},
+                      **{k: pick(graph.get(k, {}), fields) for k in ("base", "integration")},
+                      "groups": [pick(g, ("group_id", *fields)) for g in graph.get("groups", [])],
+                      "agents": [pick(a, ("agent_id", "groups", "load")) for a in agents]}}
 
 
 def _artifact_phase(name):
@@ -294,12 +362,8 @@ class HocReadService:
                     if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
                         raise
                     locked = True
-        current = _phase(state.get("current_phase") or "")
-        phases = {}
-        for phase in _PHASES:
-            done = state.get("status") == "hoc_execution_approved" or (current and _PHASES.index(phase) < _PHASES.index(current))
-            phases[phase] = {"status": "done" if done else "current" if phase == current else "not_started",
-                             "artifacts": []}
+        phases = {p: {"status": _phase_status(state, p), "artifacts": []} for p in _PHASES}
+
         def add_files(directory, phase=None):
             for path in sorted(_children(directory)):
                 owner = phase or _artifact_phase(path.name)
@@ -318,6 +382,38 @@ class HocReadService:
         return self._public({**_summary(run, state), "run_locked": locked,
                              **{key: state.get(key) for key in ("allowed_next_actions", "last_error", "recoveries", "hoc_call_active")},
                              "phases": phases, "flow": _json(run, "hoc_execution/flow_v1.json")})
+
+    def phase(self, run_id, phase):
+        run = self._find(run_id)
+        if phase not in _PHASE_RECORDS:
+            raise HarnessError("invalid_phase", "Unknown phase.")
+        stem, time_key, keys = _PHASE_RECORDS[phase]
+        state = _json(run, "state.json")
+        artifacts = state.get("approved_artifacts") or {}
+        paths = [artifacts[k] for k in keys if artifacts.get(k)]
+        flow = _json(run, f"artifacts/{stem}_flow_v1.json")
+        prefixes = [run.as_posix() + "/"]
+        try:
+            prefixes.append(Path(os.path.relpath(run, self.root)).as_posix() + "/")
+        except ValueError:  # Different Windows drives have no relative path.
+            pass
+        return self._public({"phase": phase, "status": _phase_status(state, phase),
+                             "flow": _run_refs(flow, run, prefixes),
+                             "approved": {"at": artifacts.get(time_key), "paths": _run_refs(paths, run, prefixes)}
+                             if paths else None, "documents": _phase_documents(run, phase)})
+
+    def diff(self, run_id, a, b):
+        for path in (a, b):
+            if Path(path).suffix.lower() not in {".md", ".json", ".jsonl", ".txt", ".mmd", ".diff"}:
+                raise HarnessError("invalid_path_parameter", "Diff requires two text files.")
+        before, after = (self.read_file(run_id, path)[0].decode("utf-8") for path in (a, b))
+        lines = difflib.unified_diff(before.splitlines(keepends=True), after.splitlines(keepends=True), a, b, n=3)
+        # Both sides are already masked by read_file; a whole-document diff must not be cut at the preview limit.
+        text = "".join(line if line.endswith("\n") else line + "\n" for line in lines)
+        result = {"a": a, "b": b, "diff": text[:MAX_FILE_BYTES], "identical": before == after}
+        if len(text) > MAX_FILE_BYTES:
+            result["truncated"] = True
+        return self._public(result, preview=False)
 
     def journal(self, run_id, cursor=0, type=None, stage=None, limit=DEFAULT_RUN_LIMIT):
         _validated_limit(limit)
@@ -414,12 +510,8 @@ class HocReadService:
 
     def read_file(self, run_id, path):
         run = self._find(run_id)
-        if path not in _TOP_FILES and path.split("/")[0] not in _DIRS:
-            raise HarnessError("invalid_path_parameter", "File outside allowlist.")
-        target = _path(run, path)
-        mime = _MIME.get(target.suffix.lower())
-        if mime is None:
-            raise HarnessError("invalid_path_parameter", "Unsupported file type.")
+        target = _file_path(run, path)
+        mime = _MIME[target.suffix.lower()]
         data = _bytes(target)
         if mime == "image/png":
             return data, mime

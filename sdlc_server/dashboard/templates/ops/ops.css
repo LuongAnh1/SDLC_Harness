@@ -79,9 +79,28 @@ ul {overflow-wrap: anywhere; padding-left: 20px}
 .evidence {display: block; max-width: 100%; height: auto}
 dialog {max-width: 400px; padding: 22px}
 :focus-visible {outline: 2px solid var(--accent); outline-offset: 2px}
+.artifact-layout {display: grid; grid-template-columns: minmax(220px,1fr) minmax(0,3fr); gap: 16px; align-items: start}
+.artifact-index {max-height: 75vh; overflow-y: auto; overflow-wrap: anywhere}
+.artifact-index ul {font: 12px/1.7 var(--mono)}
+.artifact-index li {margin-block: 4px}
+.artifact-reader h2, .markdown {overflow-wrap: anywhere}
+.artifact-actions {display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-block: 12px}
+.artifact-reader select {max-width: 100%}
+.lock-badge {display: inline-block; border: 1px solid var(--line); border-radius: 5px; padding: 2px 6px;
+  font-size: 12px; font-weight: 600; color: var(--accent-ink); background: var(--accent-soft)}
+.markdown {border-block: 1px solid var(--line); padding-block: 14px; line-height: 1.6}
+.markdown :is(h1,h2,h3,h4,h5,h6) {margin: 1em 0 .4em; line-height: 1.25}
+.markdown h1 {font-size: 1.7em}
+.markdown h2 {font-size: 1.4em}
+.markdown h3 {font-size: 1.15em}
+.markdown blockquote {padding-left: 1em; margin-left: 0; border-left: 3px solid var(--line-strong)}
+.diff span {display: block; min-height: 1em}
+.diff-add {color: var(--ok)}
+.diff-remove {color: var(--bad)}
 @media (max-width: 800px) {
   .facts, .phases {grid-template-columns: repeat(2,minmax(0,1fr))}
-  .turn-layout {grid-template-columns: minmax(0,1fr)}
+  .artifact-index {max-height: 35vh}
+  .artifact-layout, .turn-layout {grid-template-columns: minmax(0,1fr)}
   .turn-list .scroll {max-height: 34vh}
 }
 @media (max-width: 500px) {

@@ -53,6 +53,17 @@ export function href(id, tab = "", params = {}) {
 export function fileLink(id, path, label = path) {
   return html`<a href="${href(id, "files", { path })}">${label}</a>`;
 }
+export function artifactLink(id, path, label = path) {
+  return isRunFile(path) ? html`<a href="${href(id, "artifact", { path })}">${label}</a>` : html`${label}`;
+}
+export function isRunFile(path) {
+  return typeof path === "string" && !path.split("/").some(part => !part || part === "." || part === "..") &&
+    !/[\\:*?"<>|\x00-\x1f]/.test(path) &&
+    /^(?:(?:artifacts|hoc_execution(?:_inputs)?|(?:requirement|design|plan)_execution|acceptance|prompts)\/.+\.(?:md|jsonl?|txt|log|html|png|mmd|diff)|state\.json|events\.jsonl)$/i.test(path);
+}
+export function lockBadge(approved) {
+  return approved ? html`<span class="lock-badge">Đã khóa bởi checkpoint · ${time(approved.at)}</span>` : html``;
+}
 export function pretty(value) {
   return JSON.stringify(value, null, 2);
 }

@@ -45,7 +45,7 @@ from sdlc_harness.workflows.retirement import require_run_command_allowed
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
 _RUN_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)$")
-_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/journal|/turns(?:/[^/]+)?)?|cost|manifest|files(?:/.+)?)")
+_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/phases/[^/]+|/diff|/journal|/turns(?:/[^/]+)?)?|cost|manifest|files(?:/.+)?)")
 _EVENT_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/events$")
 _RUN_OPERATIONS_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/operations$")
 _ARTIFACT_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/artifacts/([^/]+)$")
@@ -268,6 +268,11 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
             route = match[2]
             if route == "hoc/journal":
                 result = service.journal(run_id, **self._ops_query(query, {"cursor", "type", "stage", "limit"}))
+            elif route == "hoc/diff":
+                args = self._ops_query(query, {"a", "b"})
+                if not args.get("a") or not args.get("b"):
+                    raise HarnessError("invalid_query", "Both diff paths are required.")
+                result = service.diff(run_id, **args)
             elif route == "files":
                 result = service.list_files(run_id, **self._ops_query(query, {"dir"}))
             else:
@@ -276,7 +281,9 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
                     body, mime = service.read_file(run_id, unquote(route[6:]))
                     self._write_bytes(200, body, media_type=mime, run_file=True)
                     return True
-                if route.startswith("hoc/turns/"):
+                if route.startswith("hoc/phases/"):
+                    result = service.phase(run_id, unquote(route[len("hoc/phases/"):]))
+                elif route.startswith("hoc/turns/"):
                     result = service.turn(run_id, unquote(route[len("hoc/turns/"):]))
                 else:
                     read = {"hoc": service.run_header, "hoc/turns": service.turns,
@@ -824,6 +831,7 @@ def _http_status_for_error(error_code: str) -> int:
         "invalid_json",
         "invalid_path_parameter",
         "invalid_query",
+        "invalid_phase",
         "invalid_request",
         "config_invalid",
         "config_read_only",

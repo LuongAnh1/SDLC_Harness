@@ -21,6 +21,9 @@ _ASSETS = {
     "/assets/ops/cost.js": ("ops/cost.js", "text/javascript; charset=utf-8"),
     "/assets/ops/journal.js": ("ops/journal.js", "text/javascript; charset=utf-8"),
     "/assets/ops/turns.js": ("ops/turns.js", "text/javascript; charset=utf-8"),
+    "/assets/ops/markdown.js": ("ops/markdown.js", "text/javascript; charset=utf-8"),
+    "/assets/ops/phases.js": ("ops/phases.js", "text/javascript; charset=utf-8"),
+    "/assets/ops/artifact.js": ("ops/artifact.js", "text/javascript; charset=utf-8"),
     "/assets/ops/files.js": ("ops/files.js", "text/javascript; charset=utf-8"),
 }
 
