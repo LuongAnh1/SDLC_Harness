@@ -140,7 +140,7 @@ SDLC_Harness/
 ├── sdlc_server/                 dịch vụ HTTP, dùng sdlc_harness
 │   ├── http.py                  API /api/v1 cho Niko (python -m sdlc_server)
 │   ├── operations/              hàng đợi operation bền vững
-│   └── dashboard/               trang ops cũ, sẽ viết lại cho H-OC
+│   └── dashboard/               trang ops: /ops cho run H-OC (chỉ đọc), / là trang cũ của H-API
 ├── tests/                       test theo package và phase: core/, …, execution/, server/, sync/
 └── fixtures/                    nội dung use case (conduit/, etour/)
 ```
@@ -210,16 +210,32 @@ Trước khi commit: `docs/maintenance/a-d-tools/clean_check.sh <tests>` (tài l
 ## HTTP API và Niko
 
 ```bash
-python -m sdlc_server                          # API + trang ops tại http://127.0.0.1:7788/
+python -m sdlc_server                          # API tại http://127.0.0.1:7788/api/v1
 curl http://127.0.0.1:7788/api/v1/health
 ```
+
+Trang ops cho run H-OC ở `http://127.0.0.1:7788/ops`, chỉ đọc: danh sách run, rồi từng run theo phase (Requirement,
+Design, Plan), artifact (Markdown, so hai phiên bản, bản đã khóa bởi checkpoint), chi phí theo model, nhật ký, lượt
+Codex, bản kê phiên bản và file của run. Chọn các runtime root muốn xem rồi bật server:
+
+```bash
+export SDLC_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
+echo "$SDLC_API_TOKEN"                         # dán vào nút Token trên trang
+SDLC_OPS_RUNTIME_ROOTS=".runtime/conduit-uc4-hoc-r6-retry2;.runtime/conduit-uc4-o0-r1" \
+  python -m sdlc_server --port 7788
+```
+
+- `SDLC_OPS_RUNTIME_ROOTS`: các runtime root cách nhau bằng `;`, tính từ thư mục repo; bỏ trống thì trang chỉ xem
+  runtime root của server. Đổi danh sách thì bật lại server.
+- Token chỉ giữ trong tab trình duyệt, gửi qua header, không nằm trong URL. Không đặt `SDLC_API_TOKEN` thì API không đòi
+  token: chỉ nên vậy khi server nghe ở `127.0.0.1`.
 
 Mọi lệnh ghi đều trả `202 Accepted` kèm URL operation để poll, và cần header `Idempotency-Key`. Khi đặt
 `SDLC_API_TOKEN`, mọi endpoint ngoài health đều cần bearer token. Niko chỉ gọi HTTP API, không gọi CLI.
 
 Lưu ý: Niko hiện chỉ biết status và action của H-API cũ; trên run mới, các action riêng của H-API bị từ chối. Status H-OC
 (`hoc_executing`, `waiting_hoc_base_review`, `waiting_hoc_execution_review`, `hoc_execution_approved`) và các owner
-action H-OC chưa được đưa sang Niko. Trang ops hiện tại còn dựng cho H-API và sẽ được thay bằng trang quản lý run H-OC.
+action H-OC chưa được đưa sang Niko. Trang cũ ở `/` còn dựng cho H-API và sẽ được bỏ khi trang `/ops` đủ phần ghi.
 
 ## Tài liệu
 
