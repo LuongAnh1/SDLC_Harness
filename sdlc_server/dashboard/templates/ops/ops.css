@@ -114,3 +114,15 @@ dialog {max-width: 400px; padding: 22px}
   .filters label {width: 100%}
   .tools {gap: 6px}
 }
+
+.views, .config-sections a {display: flex; gap: 6px}
+.views a, .config-sections a {padding: 8px 12px; border-radius: var(--radius); text-decoration: none}
+.views a[aria-current="page"], .config-sections a[aria-current="page"] {color: var(--accent-ink); background: var(--accent-soft)}
+.config-sections a {flex-direction: column}
+.config-field.differs {border-inline-start: 3px solid var(--warn)}
+.config-control, .config-pinned {min-width: 0; overflow-wrap: anywhere}
+.config-actions {flex-wrap: wrap}
+@media (max-width: 800px) {
+  .config-sections a {min-width: 145px}
+}
+#config-form fieldset {border: 0; margin: 0; padding: 0; min-width: 0}

@@ -10,6 +10,7 @@ import re
 import stat
 
 from ..core.config import load_settings
+from ..core.config_schema import CONFIG_SECTIONS, config_field_index, typed_config_value
 from ..core.errors import HarnessError
 from ..storage.runtime import RuntimeStore
 from .read_service import DEFAULT_RUN_LIMIT, _sanitize_value, _validated_identifier, _validated_limit
@@ -123,6 +124,15 @@ def _stage(run):
         elif row["type"] == "StageFinished":
             active.pop(stage, None)
     return next(reversed(active), None)
+
+
+def _typed_value(field, value):
+    if value is None:
+        return None
+    try:
+        return typed_config_value(field, value)
+    except HarnessError:
+        return value
 
 
 def _manifests(run):
@@ -271,8 +281,9 @@ def _turns(run):
 
 
 class HocReadService:
-    def __init__(self, root, runtime_roots, *, secrets=()):
+    def __init__(self, root, runtime_roots, *, runtime_root=None, secrets=()):
         self.root = Path(root).resolve()
+        self.runtime_root = runtime_root or self.root / ".runtime"
         self.locations = {}
         self.server_secrets = secrets
         for item in runtime_roots:
@@ -557,8 +568,60 @@ class HocReadService:
                              "by_model_effort": [{"model": m, "effort": e, **v} for (m, e), v in pairs.items()],
                              "mismatch": mismatch})
 
+    def _display_path(self, value):
+        if not value:
+            return value
+        try:
+            relative = Path(os.path.relpath(self.root / value, self.root))
+        except ValueError:  # Different drives on Windows.
+            return "<local-path>"
+        return "<local-path>" if relative.parts[:2] == ("..", "..") else relative.as_posix()
+
+    def run_config(self, run_id):
+        manifests = _manifests(self._find(run_id))
+        if not manifests:
+            return {"known": False}
+        configs = {phase: m.get("config", {}) for phase, m in manifests.items()}
+        settings = load_settings(root=self.root, runtime_root=self.runtime_root)
+        fields = []
+        for section in CONFIG_SECTIONS:
+            for field in section["fields"]:
+                if field.get("secret"):
+                    continue
+                name = field["name"]
+                pinned = {phase: _typed_value(field, cfg.get("values", {}).get(name)) for phase, cfg in configs.items()}
+                current = _typed_value(field, settings.config_values.get(name))
+                if field["kind"] == "path":
+                    def comparable(value):
+                        return os.path.normcase(os.path.abspath(self.root / value)) if value else value
+
+                    differs = any(comparable(v) != comparable(current) for v in pinned.values() if v is not None)
+                    current = self._display_path(current)
+                    pinned = {phase: self._display_path(v) for phase, v in pinned.items()}
+                else:
+                    differs = any(v != current for v in pinned.values() if v is not None)
+                fields.append({"name": name, "section": section["id"], "pinned": pinned, "current": current,
+                               "pinned_sources": {p: cfg.get("sources", {}).get(name) for p, cfg in configs.items()},
+                               "current_source": settings.config_sources.get(name), "differs": differs})
+
+        schema = config_field_index()
+        retired = {}
+        for phase, cfg in configs.items():
+            for name, value in cfg.get("values", {}).items():
+                if name not in schema:
+                    masked = any(word in name.upper() for word in ("TOKEN", "KEY", "SECRET", "PASSWORD"))
+                    retired.setdefault(name, {})[phase] = "********" if masked else value
+        return self._public({"known": True, "phases": list(configs), "fields": fields,
+                             "retired": [{"name": name, "pinned": values} for name, values in retired.items()]})
+
     def manifest(self, run_id):
         phases = _manifests(self._find(run_id))
+        schema = config_field_index()
+        for manifest in phases.values():
+            values = manifest.get("config", {}).get("values", {})
+            for name in values:
+                if schema.get(name, {}).get("kind") == "path":
+                    values[name] = self._display_path(values[name])
         return self._public({"known": True, "phases": phases}) if phases else {"known": False}
 
     def list_files(self, run_id, dir=""):

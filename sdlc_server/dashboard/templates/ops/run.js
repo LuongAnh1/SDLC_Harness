@@ -33,7 +33,7 @@ export function overview(ctx, run) {
       [r.code, r.reason, time(r.recovered_at ?? r.created_at)])) : empty("Chưa ghi nhận lần can thiệp nào.")}</section>`;
 }
 
-export function manifest(data) {
+export function manifest(data, runId) {
   if (!data.known) return empty("Không rõ phiên bản (run tạo trước bản kê)");
   return html`${Object.entries(data.phases).map(([phase, m]) => html`<section class="sheet">
     <h2>${phaseNames[phase]} <span class="commit">${m.harness.commit?.slice(0, 10) || "Không rõ commit"}</span></h2>
@@ -42,6 +42,5 @@ export function manifest(data) {
       ["Worker", m.models.model, m.models.effort], ["Reviewer", m.models.reviewer_model, m.models.reviewer_effort]])}
     ${m.prompts_in_code ? empty("Prompt thực thi nằm trong commit Harness.") : table("Prompt " + phase,
       ["Prompt", "Nguồn", "Phiên bản", "SHA-256"], m.prompts.map(p => [p.id, sourceLabel(p.source), p.version, p.sha256?.slice(0, 12)]))}
-    <details data-keep="${phase}"><summary>Cấu hình đã ghim</summary><pre>${pretty(m.config)}</pre></details>
-    </section>`)}`;
+    </section>`)}<a href="${"#/config?" + new URLSearchParams({ run: runId })}">So cấu hình đã ghim với cấu hình hiện tại</a>`;
 }

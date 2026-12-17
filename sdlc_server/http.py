@@ -45,7 +45,7 @@ from sdlc_harness.workflows.retirement import require_run_command_allowed
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
 _RUN_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)$")
-_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/phases/[^/]+|/diff|/stages|/journal|/turns(?:/[^/]+)?)?|cost|manifest|files(?:/.+)?)")
+_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/phases/[^/]+|/diff|/stages|/journal|/turns(?:/[^/]+)?)?|cost|manifest|config|files(?:/.+)?)")
 _EVENT_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/events$")
 _RUN_OPERATIONS_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/operations$")
 _ARTIFACT_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/artifacts/([^/]+)$")
@@ -287,7 +287,7 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
                     result = service.turn(run_id, unquote(route[len("hoc/turns/"):]))
                 else:
                     read = {"hoc": service.run_header, "hoc/turns": service.turns, "hoc/stages": service.stages,
-                            "cost": service.cost, "manifest": service.manifest}
+                            "cost": service.cost, "manifest": service.manifest, "config": service.run_config}
                     result = read[route](run_id)
         self._write_json(200, result)
         return True
@@ -715,7 +715,7 @@ def create_server(
     )
     locations = [Path(item.strip()) for item in settings.config_values["SDLC_OPS_RUNTIME_ROOTS"].split(";")
                  if item.strip()]
-    hoc_read = HocReadService(root_path, locations or [settings.runtime_root],
+    hoc_read = HocReadService(root_path, locations or [settings.runtime_root], runtime_root=settings.runtime_root,
                               secrets=(settings.api_token, server_config.token, settings.atlassian_api_token))
     return SdlcHttpServer(
         (server_config.host, server_config.port),

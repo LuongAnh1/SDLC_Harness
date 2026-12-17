@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 from sdlc_harness.application import ApplicationReadService
 from sdlc_harness.application.action_specs import ACTION_SPECS
-from sdlc_harness.application.read_service import MAX_ARTIFACT_BYTES
+from sdlc_harness.application.read_service import MAX_ARTIFACT_BYTES, _sanitize_value
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore
 from sdlc_server.http import ApiServerConfig, create_server
@@ -25,6 +25,16 @@ from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS
 
 from tests._support import REPO_ROOT
+
+
+def test_windows_path_mask_preserves_text_after_paths():
+    for text, expected in (
+        (r"Cannot find D:\foo is broken", "Cannot find <local-path> is broken"),
+        (r"D:\Dự án cá nhân\Do_an_II\SDLC_Target_Conduit", "<local-path>"),
+        ("D:/Dự án cá nhân/Do_an_II/x.ts:12 failed", "<local-path> failed"),
+        (r"see D:\\Dự án cá nhân\\Do_an_II now", "see <local-path> now"),
+    ):
+        assert _sanitize_value(text, secrets=(), roots=()) == expected
 
 
 class ReadApiFixture(unittest.TestCase):
@@ -531,7 +541,7 @@ class HttpReadApiTests(ReadApiFixture):
             (base + "/hoc", "phases"), (base + "/hoc/journal?cursor=0&type=StageStarted&stage=S0&limit=1", "rows"),
             (base + "/hoc/turns", "turns"), (base + "/hoc/turns/base_ab12", "answer"),
             (base + "/cost", "total"), (base + "/manifest", "known"), (base + "/files?dir=artifacts", "files"),
-            (base + "/hoc/stages", "stages"), (base + "/hoc/phases/requirement", "documents"),
+            (base + "/config", "known"), (base + "/hoc/stages", "stages"), (base + "/hoc/phases/requirement", "documents"),
             (base + "/hoc/diff?a=state.json&b=state.json", "identical"),
             (base + "/files/state.json", "run_id"),
         ]
@@ -541,10 +551,10 @@ class HttpReadApiTests(ReadApiFixture):
                 status, _, payload = self.request(route, token=self.api_token)
                 self.assertEqual(status, 200)
                 self.assertIn(key, payload)
-        for path in ("/api/v1/runs/unknown/hoc/stages", "/api/v1/runs/unknown/hoc/phases/plan", "/api/v1/runs/unknown/hoc/diff?a=state.json&b=state.json",
+        for path in ("/api/v1/runs/unknown/config", "/api/v1/runs/unknown/hoc/stages", "/api/v1/runs/unknown/hoc/phases/plan", "/api/v1/runs/unknown/hoc/diff?a=state.json&b=state.json",
                      "/api/v1/runs/unknown/hoc", base + "/hoc/turns/missing", base + "/files/artifacts/missing.md"):
             self.assertEqual(self.request(path, token=self.api_token)[0], 404)
-        for path in (base + "/hoc/stages?x=1", base + "/hoc/phases/missing", base + "/hoc/diff?a=state.json",
+        for path in (base + "/config?x=1", base + "/hoc/stages?x=1", base + "/hoc/phases/missing", base + "/hoc/diff?a=state.json",
                      base + "/hoc/diff?a=x&a=y&b=z", base + "/hoc/diff?a=x&b=y&other=z",
                      base + "/files/artifacts/%2e%2e/state.json", base + "/hoc/journal?cursor=-1",
                      base + "/hoc/journal?stage=x&stage=y", "/api/v1/ops/runs?root=unregistered"):

@@ -80,9 +80,10 @@ class ConfigApiTests(unittest.TestCase):
             [section["id"] for section in payload["sections"]],
             [
                 "api",
-                "llm",
-                "validation",
-                "phase1_llm",
+                "phases",
+                "execution",
+                "qa_ux",
+                "acceptance",
                 "target",
                 "sync",
             ],
@@ -95,24 +96,12 @@ class ConfigApiTests(unittest.TestCase):
         self.assertEqual(profile_field["value"], "typescript_fullstack_v1")
         self.assertEqual(profile_field["source"], "default")
         self.assertEqual(profile_field["options"], ["typescript_fullstack_v1"])
-        validation_section = next(section for section in payload["sections"] if section["id"] == "validation")
-        validation_names = {field["name"] for field in validation_section["fields"]}
-        self.assertNotIn("SDLC_IMPLEMENTATION_VALIDATION_TRIALS", validation_names)
-        self.assertNotIn("SDLC_IMPLEMENTATION_VALIDATION_STEP_REVIEW_ENABLED", validation_names)
-        self.assertNotIn(
-            "SDLC_DESIGNER_LOOP_ENABLED",
-            {field["name"] for field in validation_section["fields"]},
-        )
-        # Design contracts are fixed, so the dashboard offers no version or mode switch for them.
-        self.assertFalse(
-            {"SDLC_VERTICAL_TRACE_MODE", "SDLC_DESIGNER_CONTRACT_VERSION", "SDLC_DESIGN_SEMANTIC_REVIEW_MODE"}
-            & {field["name"] for field in validation_section["fields"]}
-        )
-        design_step_review_field = next(
-            field
-            for field in validation_section["fields"]
-            if field["name"] == "SDLC_DESIGN_STEP_REVIEW_ENABLED"
-        )
+        names = {field["name"] for s in payload["sections"] for field in s["fields"]}
+        self.assertFalse({"SDLC_IMPLEMENTATION_VALIDATION_TRIALS", "SDLC_IMPLEMENTATION_VALIDATION_STEP_REVIEW_ENABLED",
+                          "SDLC_DESIGNER_LOOP_ENABLED", "SDLC_VERTICAL_TRACE_MODE", "SDLC_DESIGNER_CONTRACT_VERSION",
+                          "SDLC_DESIGN_SEMANTIC_REVIEW_MODE"} & names)
+        phases = next(s for s in payload["sections"] if s["id"] == "phases")
+        design_step_review_field = next(f for f in phases["fields"] if f["name"] == "SDLC_DESIGN_STEP_REVIEW_ENABLED")
         self.assertFalse(design_step_review_field["value"])
         self.assertEqual(design_step_review_field["source"], "default")
         path_field = next(
@@ -209,7 +198,7 @@ class ConfigApiTests(unittest.TestCase):
             "/api/v1/config/reset",
             method="POST",
             token=self.token,
-            body={"section": "llm", "keys": []},
+            body={"section": "phases", "keys": []},
         )
         self.assertEqual(status, 200)
         self.assertEqual(section["mutation"]["changed_keys"], ["SDLC_PHASE_CODEX_MODEL"])
@@ -245,7 +234,7 @@ class ConfigApiTests(unittest.TestCase):
                 "/api/v1/config/reset",
                 method="POST",
                 token=self.token,
-                body={"section": "llm"},
+                body={"section": "phases"},
             )
         finally:
             self.server.operation_manager._running_operation_id = None

@@ -211,3 +211,45 @@ test("lists reviewer fix requests by finding when they name no failing check", a
     findings: [{ finding_id: "F-1", units: ["U-5", "U-27"], test: "e2e.ts:1", problem: "<b>stale</b>" }] }], {});
   assert.ok(view.includes("<td>final-review:base</td><td>U-5, U-27</td><td>F-1 · e2e.ts:1</td><td>&lt;b&gt;stale&lt;/b&gt;</td>"));
 });
+
+const { configContent, configUpdates } = await import(opsModule("config.js"));
+
+test("config renders schema controls, sources, groups and pinned values as escaped text", () => {
+  const field = (name, kind, value, extra = {}) => ({ name, kind, value, editable: true, label: "<b>label",
+    help: "<b>help", source: "default", ...extra });
+  const section = { id: "api", label: "Server", fields: [
+    field("PORT", "integer", 80, { minimum: 1, maximum: 100, editable: false, bootstrap: true }),
+    field("FLAG", "boolean", true, { source: "os", editable: false }),
+    field("MODEL", "enum", "x", { options: ["x", "y"] }),
+    field("AUTH", "secret", "private-value", { secret: true, is_set: true }),
+    field("PATH", "path", "../repo"), field("TEXT", "string", "hello"),
+  ] };
+  const sections = [section, { id: "sync", label: "Sync", fields: [] }];
+  const f = (name, a, b, differs = false) => ({ name, section: "api", differs, pinned: { requirement: a, design: b },
+    pinned_sources: { requirement: "default", design: "default" } });
+  const comparison = { known: true, phases: ["requirement", "design"], retired: [],
+    fields: [f("PORT", null, null), f("FLAG", false, false, true), f("MODEL", "x", "y", true)] };
+  const body = String(configContent(sections, section, "abc", comparison, []));
+  for (const part of ['href="#/config?section=sync&amp;run=abc"', "6 trường · 2 khác", "0 trường · 0 khác",
+    'name="PORT" disabled type="number"', 'min="1"', 'max="100"', 'type="checkbox" checked', "Đang bật",
+    '<select id="config-MODEL"', 'type="password"', "Đã đặt · để trống để giữ nguyên", 'type="text" value="../repo"',
+    'type="text" value="hello"', "bootstrap · chỉ đọc", "OS env · đã khóa", "&lt;b&gt;label", "&lt;b&gt;help",
+    "Đã ghim: Tắt (mặc định)", "requirement: x (mặc định) · design: y (mặc định)", "Chưa có lúc ghim", "Khác hiện tại"])
+    assert.ok(body.includes(part), part);
+  assert.doesNotMatch(body, /private-value|<b>/);
+  assert.match(String(configContent(sections, section, "abc", { known: false }, [])), /không có cấu hình đã ghim/);
+});
+
+test("configUpdates collects changed editable draft values across sections", () => {
+  const field = (name, kind, value, editable = true) => ({ name, kind, value, editable, secret: kind === "secret" });
+  const sections = [{ fields: [field("bool", "boolean", false), field("count", "integer", 1),
+    field("same", "integer", 5), field("empty", "integer", 1), field("locked", "string", "", false)] },
+    { fields: [field("text", "string", "old"), field("secret", "secret", "********"), field("absent", "string", "")] }];
+  const draft = new Map(Object.entries({ bool: 1, count: "2", same: "5", empty: "", locked: "x", text: " new ", secret: "" }));
+  const expected = { bool: true, count: 2, empty: "", text: "new" };
+  assert.deepEqual(configUpdates(sections, draft), expected);
+  draft.set("secret", "********");
+  assert.deepEqual(configUpdates(sections, draft), expected);
+  draft.set("secret", "replacement");
+  assert.deepEqual(configUpdates(sections, draft), { ...expected, secret: "replacement" });
+});

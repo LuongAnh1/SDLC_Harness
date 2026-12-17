@@ -22,7 +22,7 @@ def test_ops_assets_are_explicit_and_have_the_right_mime():
     body, mime = read_dashboard_asset("/ops")
     assert mime == "text/html; charset=utf-8" and b'type="module"' in body
     for name in ("ops.css", "app.js", "format.js", "runs.js", "run.js", "cost.js", "journal.js", "turns.js", "files.js",
-                 "markdown.js", "phases.js", "execution.js", "artifact.js"):
+                 "markdown.js", "phases.js", "execution.js", "config.js", "artifact.js"):
         body, mime = read_dashboard_asset("/assets/ops/" + name)
         assert body and mime == ("text/css" if name.endswith(".css") else "text/javascript") + "; charset=utf-8"
     for path in ("/assets/ops/missing.js", "/assets/ops/../dashboard.js", "/assets/ops/index.html"):

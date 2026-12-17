@@ -1,4 +1,5 @@
 import { cadence, href } from "./format.js";
+import { configPage } from "./config.js";
 import { runs } from "./runs.js";
 import { header, manifest, overview, tabs } from "./run.js";
 import { cost } from "./cost.js";
@@ -49,11 +50,24 @@ function tokenDialog() {
   byId("api-token").focus();
 }
 
+async function writeConfig(method, path, payload) {
+  const token = sessionStorage.getItem(tokenKey);
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = "Bearer " + token;
+  const response = await fetch("/api/v1" + path, { method, headers, redirect: "error", body: JSON.stringify(payload) });
+  const data = await response.json();
+  if (!response.ok) throw new Error((data.error_code ?? response.status) + ": " + (data.message ?? response.statusText));
+  return data;
+}
+
+const configRoute = () => location.hash.split("?")[0] === "#/config";
+
 async function refresh(selectionOnly = false) {
   stop();
   if (document.hidden || auth.open) return;
   const signal = (controller = new AbortController()).signal;
   const hash = location.hash || "#/runs";
+  const isConfig = configRoute();
   const check = () => {
     if (signal.aborted || hash !== (location.hash || "#/runs") || document.hidden) throw new DOMException("", "AbortError");
   };
@@ -87,8 +101,11 @@ async function refresh(selectionOnly = false) {
   try {
     const url = new URL(hash.slice(1), location.origin);
     const match = /^\/runs(?:\/([A-Za-z0-9_-]+)(?:\/([a-z]+))?)?\/?$/.exec(url.pathname);
-    if (!match || (match[2] && !Object.hasOwn(tabs, match[2]))) throw new Error("Đường dẫn trang ops không hợp lệ.");
-    const [, id, tab = "overview"] = match;
+    if (!isConfig && (!match || (match[2] && !Object.hasOwn(tabs, match[2])))) throw new Error("Đường dẫn trang ops không hợp lệ.");
+    for (const link of document.querySelectorAll(".views a")) {
+      link.setAttribute("aria-current", link.hash === (isConfig ? "#/config" : "#/runs") ? "page" : "false");
+    }
+    const [, id, tab = "overview"] = match ?? [];
     const ctx = { id, tab, params: url.searchParams, base: "/runs/" + encodeURIComponent(id || ""),
       response, json, check, show: (key, fragment) => { check(); show(key, fragment); } };
     const health = byId("health");
@@ -103,7 +120,13 @@ async function refresh(selectionOnly = false) {
       health.classList.remove("online");
       throw err;
     }
-    if (!id) {
+    let notice = "";
+    if (isConfig) {
+      notice = await configPage(ctx, writeConfig, () => {
+        route = null; // Rebuild the form after a write, including writes completed while hidden.
+        return refresh();
+      });
+    } else if (!id) {
       await runs(ctx);
     } else {
       const data = await json(ctx.base + "/hoc");
@@ -133,7 +156,7 @@ async function refresh(selectionOnly = false) {
         case "execution": body = await execution(ctx, data); break;
         case "artifact": body = await artifact(ctx, data); break;
         case "cost": body = cost(await json(ctx.base + "/cost")); break;
-        case "manifest": body = manifest(await json(ctx.base + "/manifest")); break;
+        case "manifest": body = manifest(await json(ctx.base + "/manifest"), id); break;
         case "journal": body = await journal(ctx, journalPage, selectionOnly); break;
         case "turns": body = await turns(ctx); break;
         case "files": body = await files(ctx); break;
@@ -143,11 +166,11 @@ async function refresh(selectionOnly = false) {
       if (selectionOnly) byId("journal-detail")?.focus();
     }
     check();
-    byId("message").textContent = "";
+    byId("message").textContent = notice;
   } catch (err) {
     if (!signal.aborted && err.name !== "AbortError") byId("message").textContent = "Không tải được dữ liệu. " + err.message;
   } finally {
-    if (!signal.aborted && !document.hidden && !auth.open) timer = setTimeout(refresh, cadence(lastHeader));
+    if (!isConfig && !signal.aborted && !document.hidden && !auth.open) timer = setTimeout(refresh, cadence(lastHeader));
   }
 }
 
@@ -156,8 +179,8 @@ byId("token").onclick = tokenDialog;
 byId("cancel").onclick = () => auth.close();
 auth.addEventListener("close", () => {
   byId("api-token").value = "";
-  if (auth.returnValue === "saved") refresh();
-  else if (!document.hidden) timer = setTimeout(refresh, cadence(lastHeader));
+  if (auth.returnValue === "saved" || (configRoute() && route !== location.hash)) refresh();
+  else if (!configRoute() && !document.hidden) timer = setTimeout(refresh, cadence(lastHeader));
 });
 byId("auth-form").onsubmit = event => {
   event.preventDefault();
@@ -194,5 +217,8 @@ byId("content").addEventListener("click", e => {
   }
 });
 window.addEventListener("hashchange", () => refresh());
-document.addEventListener("visibilitychange", () => document.hidden ? stop() : refresh());
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stop();
+  else if (!configRoute() || route !== location.hash || !byId("config-form")) refresh();
+});
 refresh();

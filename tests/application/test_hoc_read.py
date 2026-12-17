@@ -287,3 +287,46 @@ def test_stages_follow_markers_and_keep_only_display_fields(ops):
     assert not empty["unassigned"]
     assert all(s == {"status": "not_started", "spans": [], "rows": [], "documents": []}
                for s in empty["stages"].values())
+
+
+def test_run_config_compares_typed_values_before_masking_paths(tmp_path, monkeypatch):
+    root = tmp_path
+    server_root = root / "server"
+    run = root / "one/runs/run_a"
+    write(run / "state.json", {})
+    write(root / "two/runs/run_b/state.json", {})
+    target = root.parent / "conduit"
+    parallel = "SDLC_HOC_QA_PARALLEL"
+    enabled = "SDLC_HOC_QA_ENABLED"
+    repo = "SDLC_TARGET_REPO_PATH"
+    worktree = "SDLC_TARGET_WORKTREE_ROOT"
+    worker = "SDLC_PHASE_WORKER"
+    monkeypatch.setenv(repo, "../conduit")
+    monkeypatch.setenv(worktree, str(root.parent.parent / "outside"))
+    monkeypatch.setenv(enabled, "true")
+    monkeypatch.delenv(parallel, raising=False)
+    write(server_root / "config.json", {parallel: 3})
+    service = HocReadService(root, [run.parents[1], root / "two"], runtime_root=server_root)
+    values = {enabled: "1", parallel: "5", repo: str(target), worktree: str(root.parent.parent / "elsewhere"),
+              worker: "obsolete-worker", "OLD_FIELD": "old", "OLD_ACCESS_TOKEN": "private-retired",
+              "ATLASSIAN_API_TOKEN": "private-schema"}
+    write(run / "artifacts/harness_manifest_requirement_v1.json",
+          {"config": {"values": values, "sources": {parallel: "os"}}})
+    write(run / "artifacts/harness_manifest_execution_v1.json", {"config": {"values": {parallel: "3"}}})
+    result = service.run_config("run_a")
+    assert result["known"] and result["phases"] == ["requirement", "execution"]
+    fields = {f["name"]: f for f in result["fields"]}
+    assert fields[parallel] == {"name": parallel, "section": "qa_ux", "pinned": {"requirement": 5, "execution": 3},
+                                "pinned_sources": {"requirement": "os", "execution": None}, "current": 3,
+                                "current_source": "runtime", "differs": True}
+    assert fields[enabled]["pinned"] == {"requirement": True, "execution": None} and not fields[enabled]["differs"]
+    assert fields[repo]["pinned"]["requirement"] == fields[repo]["current"] == "../conduit" and not fields[repo]["differs"]
+    assert fields[worktree]["pinned"]["requirement"] == fields[worktree]["current"] == "<local-path>"
+    assert fields[worktree]["differs"]
+    assert fields[worker]["pinned"]["requirement"] == "obsolete-worker"
+    assert not {"SDLC_API_TOKEN", "ATLASSIAN_API_TOKEN"} & fields.keys()
+    assert result["retired"] == [{"name": "OLD_FIELD", "pinned": {"requirement": "old"}},
+                                 {"name": "OLD_ACCESS_TOKEN", "pinned": {"requirement": "********"}}]
+    assert "private-" not in str(result) and str(target) not in str(result)
+    assert service.manifest("run_a")["phases"]["requirement"]["config"]["values"][repo] == "../conduit"
+    assert service.run_config("run_b") == {"known": False}

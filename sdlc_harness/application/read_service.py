@@ -34,7 +34,9 @@ MAX_RUN_LIMIT = 200
 MAX_ARTIFACT_BYTES = 1024 * 1024
 MAX_EVIDENCE_IMAGE_BYTES = 16 * 1024 * 1024
 _SAFE_IDENTIFIER = re.compile(r"^[A-Za-z0-9_-]+$")
-_WINDOWS_PATH = re.compile(r"(?i)(?<![A-Za-z0-9])(?:[a-z]:[\\/][^\s`\"']+)")
+_PATH_SEGMENT = r"[^\\/\s\"'`<>|]+"
+_WINDOWS_PATH = re.compile(r"(?i)(?<![A-Za-z0-9])[a-z]:[\\/]+(?:" + _PATH_SEGMENT + r"(?: " + _PATH_SEGMENT
+                           + r")*[\\/]+)*(?:" + _PATH_SEGMENT + r")?")
 _SENSITIVE_KEYS = {
     "api_key",
     "api_token",
