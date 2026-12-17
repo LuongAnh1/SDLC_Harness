@@ -1,14 +1,19 @@
 """Khóa file bằng cơ chế của hệ điều hành để các thao tác trên cùng tài nguyên chạy lần lượt.
-`RuntimeActionLock` báo lỗi ngay khi không lấy được khóa. `WorkspaceFileLock` dùng mã lỗi riêng cho workspace."""
+`RuntimeActionLock` chờ khoảng 0,2 giây (phép thử khóa chỉ giữ khóa một thoáng) rồi báo lỗi nếu vẫn không lấy được.
+`WorkspaceFileLock` dùng mã lỗi riêng cho workspace."""
 
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
+import time
 from types import TracebackType
 from typing import BinaryIO
 
 from ..core.errors import HarnessError
+
+BUSY_ERRNOS = {errno.EACCES, errno.EAGAIN, errno.EDEADLK}
 
 
 class RuntimeActionLock:
@@ -38,7 +43,15 @@ class RuntimeActionLock:
                 handle.write(b"0")
                 handle.flush()
             handle.seek(0)
-            self._acquire(handle)
+            for attempt in range(10):
+                try:
+                    self._acquire(handle)
+                    break
+                except OSError as exc:
+                    # A probe (`hoc_read._lock_held`) holds the lock for a moment; a real holder keeps it.
+                    if exc.errno not in BUSY_ERRNOS or attempt == 9:
+                        raise
+                    time.sleep(0.02)
             self._handle = handle
             return self
         except OSError as exc:
@@ -60,18 +73,22 @@ class RuntimeActionLock:
         if handle is None:
             return
         try:
-            handle.seek(0)
-            if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            self._release(handle)
         finally:
             handle.close()
             self._handle = None
+
+    @staticmethod
+    def _release(handle: BinaryIO) -> None:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     @staticmethod
     def _acquire(handle: BinaryIO) -> None:

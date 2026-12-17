@@ -147,6 +147,19 @@ SDLC_Harness/
 
 Phụ thuộc một chiều: `sdlc_server` → `sdlc_sync` → `sdlc_harness`; engine không import hai package kia (`tests/test_import_contracts.py` kiểm luật tầng). `sdlc_sync` chỉ hiểu artifact của run H-API cũ; đặt `SDLC_SYNC_ENABLED=0` để tắt cả CLI và action HTTP `sync_run`.
 
+## Cài đặt
+
+Cần Python 3.10 trở lên. Harness chạy từ gốc repo (`python -m sdlc_harness.cli`, `python -m sdlc_server`), không cần
+cài thành package. Ngoài thư viện chuẩn, chỉ cần:
+
+```bash
+python -m pip install "pytest>=7.4,<9" "pytest-xdist>=3.6,<4"   # chạy test
+python -m pip install "Pillow>=10"                             # SQ ghi nhãn bước lên ảnh bằng chứng; thiếu thì ảnh không có nhãn
+```
+
+Các phiên bản này khai báo trong `pyproject.toml` (nhóm `test` và `qa`). File đó cũng chứa cấu hình pytest (thư mục
+`tests`, marker `integration` và `journey`), nên `python -m pytest` chạy được mà không cần thêm tham số.
+
 ## Chạy một run
 
 Cần: Codex CLI đã đăng nhập, Docker Desktop (Postgres theo run), Node 24 và Playwright Chromium, target repo có sẵn ở
@@ -194,7 +207,7 @@ Worker và model Phase 1-3 được ghim vào run lúc tạo run; config Phase 4
 
 ## Test
 
-Chỉ chạy các test phủ phần vừa sửa. Bộ test đầy đủ khoảng 1.300 test, mất khoảng 25 phút.
+Chỉ chạy các test phủ phần vừa sửa. Bộ test đầy đủ khoảng 1.380 test, mất khoảng 50 phút.
 
 ```bash
 python -m pytest tests/execution tests/workflows/test_fake_chain.py tests/plan/test_task_graph.py \

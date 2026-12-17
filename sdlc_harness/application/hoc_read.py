@@ -2,7 +2,6 @@
 
 from collections import defaultdict
 import difflib
-import errno
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -13,7 +12,7 @@ from ..core.config import load_settings
 from ..core.config_schema import CONFIG_SECTIONS, config_field_index, typed_config_value
 from ..core.errors import HarnessError
 from ..core.files import retry_sharing
-from ..storage.locks import RuntimeActionLock
+from ..storage.locks import BUSY_ERRNOS, RuntimeActionLock
 from ..workspaces.agent_worktrees import AgentWorktrees
 from ..workflows.execution.workflow import HocExecutionWorkflow
 from .read_service import DEFAULT_RUN_LIMIT, _sanitize_value, _validated_identifier, _validated_limit
@@ -197,9 +196,10 @@ def _lock_held(path):
         try:
             RuntimeActionLock._acquire(handle)
         except OSError as exc:
-            if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+            if exc.errno not in BUSY_ERRNOS:
                 raise
             return True
+        RuntimeActionLock._release(handle)  # now, not whenever Windows gets to it after close
     return False
 
 
