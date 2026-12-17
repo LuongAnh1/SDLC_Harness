@@ -17,6 +17,55 @@ const { markdown } = await import(opsModule("markdown.js"));
 const { questions } = await import(opsModule("phases.js"));
 const { artifact, family, diffLines } = await import(opsModule("artifact.js"));
 const { lockBadge } = await import(formatUrl);
+const { comparisonPanel, criterionText, evalList, evalTab } = await import(opsModule("eval.js"));
+
+function evalCard(id, versioned) {
+  const measured = value => ({ status: "measured", value, detail: "Nguồn <file>" });
+  return { run_id: id, status: "<state>", versioned, criteria: {
+    ac_pass: measured({ passed: 18, total: 20, rate: 0.9, failed: ["<AC-1>"], checks_total: 25, checks_passed: 22 }),
+    existing_tests_broken: { status: "no_source", value: null, detail: "Chưa có nguồn" },
+    ambiguity: measured({ questions: 23, owner_written: 0, recommended: 21, unanswered: 2 }),
+    cost: measured({ minutes: 2.5, total_tokens: 10000, by_model: { "<model>": { minutes: 2.5, total_tokens: 10000 } } }),
+    g15_blocked: measured({ count: 0 }), owner_interventions: measured({ count: 26, codes: { "<resume>": 26 } }),
+  }, diagnostics: { requirement: null, design: null, plan: null, execution: null } };
+}
+
+test("renders measured Eval scores, unavailable reasons and versioned selections", () => {
+  const card = evalCard("first", true), old = evalCard("old", false);
+  old.criteria.ac_pass = { status: "not_scored", value: null, detail: "Không chấm <AC>" };
+  old.criteria.ambiguity = { status: "pending", value: null, detail: "Chưa có câu hỏi" };
+  const body = String(evalList([card, old], ["first", "old"]));
+  for (const expected of ["18/20 AC (90%)", "0 lệnh", "2,5 phút · 10.000 token", "26 lần",
+    "23 câu · owner viết 0 · chọn đề xuất 21 · chưa trả lời 2", 'title="Chưa có nguồn">Chưa có nguồn đo',
+    'title="Không chấm &lt;AC&gt;">Không chấm', 'title="Chưa có câu hỏi">Chưa có kết quả', "&lt;state&gt;",
+    "#/runs/old/eval", "Không rõ phiên bản"]) assert.ok(body.includes(expected), expected);
+  assert.match(body, /aria-label="So sánh first"\s+checked>/);
+  assert.match(body, /aria-label="So sánh old"\s+disabled\s*>/);
+  assert.equal(String(criterionText("ac_pass", old.criteria.ac_pass)), '<span title="Không chấm &lt;AC&gt;">Không chấm</span>');
+  assert.equal(criterionText("cost", { status: "measured", value: { minutes: 0, total_tokens: 5, unmetered_turns: 2 } }),
+    "— phút · 5 token");
+});
+
+test("shows common phases, counted factors, notes and model costs alongside Eval scores", () => {
+  const runs = [evalCard("a", true), evalCard("b", true)];
+  const factor = { kind: "harness", name: "commit", phases: ["plan"], values: { a: "abc", b: "def+dirty" } };
+  const result = { phases: ["plan"], runs, factors: [factor], single_factor: true, notes: [
+    { kind: "prompt_source", name: "<draft>", phases: ["plan"], values: { a: { source: "default" }, b: { source: "custom", version: 1 } } }] };
+  const body = String(comparisonPanel(result));
+  for (const expected of ["So một yếu tố: harness commit", "Yếu tố khác nhau", "def+dirty", "Khác biệt không tính",
+    "Nguồn hoặc phiên bản prompt", "&lt;draft&gt;", "custom", "Bảng điểm cạnh nhau", "&lt;model&gt;", "2,5 phút · 10.000 token"])
+    assert.ok(body.includes(expected), expected);
+  assert.match(String(comparisonPanel({ ...result, factors: [] })), /Các run cùng phiên bản/);
+  assert.match(String(comparisonPanel({ ...result, factors: [factor, { ...factor, kind: "model", name: "effort" }],
+    single_factor: false })), /Khác 2 yếu tố: không phải so một yếu tố/);
+});
+
+test("shows failed ACs, intervention codes and explicitly missing phase diagnostics", () => {
+  const body = String(evalTab(evalCard("a", true)));
+  for (const expected of ["&lt;AC-1&gt;", "&lt;resume&gt;", "Nguồn &lt;file&gt;", "Journal đã cất vào audit khi restart không tính."])
+    assert.ok(body.includes(expected), expected);
+  assert.equal(body.match(/Không có dữ liệu/g).length, 4);
+});
 
 test("renders Markdown blocks and escapes untrusted text throughout", () => {
   const source = ["# Title", "###### Sub", "- first", "  1. nested", "- last", "", "> **bold** *italics*",

@@ -1,4 +1,5 @@
 import { cadence, href } from "./format.js";
+import { evalPage, evalTab } from "./eval.js";
 import { promptsPage } from "./prompts.js";
 import { configPage } from "./config.js";
 import { runs } from "./runs.js";
@@ -61,8 +62,8 @@ async function writeJson(method, path, payload) {
   return data;
 }
 
-function editorPage() {
-  return ({ "#/config": configPage, "#/prompts": promptsPage })[location.hash.split("?")[0]];
+function standalonePage() {
+  return ({ "#/eval": evalPage, "#/config": configPage, "#/prompts": promptsPage })[location.hash.split("?")[0]];
 }
 
 async function refresh(selectionOnly = false) {
@@ -70,7 +71,7 @@ async function refresh(selectionOnly = false) {
   if (document.hidden || auth.open) return;
   const signal = (controller = new AbortController()).signal;
   const hash = location.hash || "#/runs";
-  const editor = editorPage();
+  const standalone = standalonePage();
   const check = () => {
     if (signal.aborted || hash !== (location.hash || "#/runs") || document.hidden) throw new DOMException("", "AbortError");
   };
@@ -88,7 +89,8 @@ async function refresh(selectionOnly = false) {
     }
     if (!res.ok) {
       const error = await res.json().catch(() => ({}));
-      throw new Error(error.message || "HTTP " + res.status);
+      const prefix = (path.startsWith("/eval/") || path.endsWith("/eval")) && error.error_code ? error.error_code + ": " : "";
+      throw new Error(prefix + (error.message || "HTTP " + res.status));
     }
     return res;
   }
@@ -104,9 +106,9 @@ async function refresh(selectionOnly = false) {
   try {
     const url = new URL(hash.slice(1), location.origin);
     const match = /^\/runs(?:\/([A-Za-z0-9_-]+)(?:\/([a-z]+))?)?\/?$/.exec(url.pathname);
-    if (!editor && (!match || (match[2] && !Object.hasOwn(tabs, match[2])))) throw new Error("Đường dẫn trang ops không hợp lệ.");
+    if (!standalone && (!match || (match[2] && !Object.hasOwn(tabs, match[2])))) throw new Error("Đường dẫn trang ops không hợp lệ.");
     for (const link of document.querySelectorAll(".views a")) {
-      link.setAttribute("aria-current", link.hash === (editor ? hash.split("?")[0] : "#/runs") ? "page" : "false");
+      link.setAttribute("aria-current", link.hash === (standalone ? hash.split("?")[0] : "#/runs") ? "page" : "false");
     }
     const [, id, tab = "overview"] = match ?? [];
     const ctx = { id, tab, params: url.searchParams, base: "/runs/" + encodeURIComponent(id || ""),
@@ -124,8 +126,8 @@ async function refresh(selectionOnly = false) {
       throw err;
     }
     let notice = "";
-    if (editor) {
-      notice = await editor(ctx, writeJson, () => {
+    if (standalone) {
+      notice = await standalone(ctx, writeJson, () => {
         route = null; // Rebuild the form after a write, including writes completed while hidden.
         return refresh();
       });
@@ -158,6 +160,7 @@ async function refresh(selectionOnly = false) {
         case "plan": body = await phaseTab(ctx); break;
         case "execution": body = await execution(ctx, data); break;
         case "artifact": body = await artifact(ctx, data); break;
+        case "eval": body = evalTab(await json(ctx.base + "/eval")); break;
         case "cost": body = cost(await json(ctx.base + "/cost")); break;
         case "manifest": body = manifest(await json(ctx.base + "/manifest"), id); break;
         case "journal": body = await journal(ctx, journalPage, selectionOnly); break;
@@ -173,7 +176,7 @@ async function refresh(selectionOnly = false) {
   } catch (err) {
     if (!signal.aborted && err.name !== "AbortError") byId("message").textContent = "Không tải được dữ liệu. " + err.message;
   } finally {
-    if (!editor && !signal.aborted && !document.hidden && !auth.open) timer = setTimeout(refresh, cadence(lastHeader));
+    if (!standalone && !signal.aborted && !document.hidden && !auth.open) timer = setTimeout(refresh, cadence(lastHeader));
   }
 }
 
@@ -182,8 +185,8 @@ byId("token").onclick = tokenDialog;
 byId("cancel").onclick = () => auth.close();
 auth.addEventListener("close", () => {
   byId("api-token").value = "";
-  if (auth.returnValue === "saved" || (editorPage() && route !== location.hash)) refresh();
-  else if (!editorPage() && !document.hidden) timer = setTimeout(refresh, cadence(lastHeader));
+  if (auth.returnValue === "saved" || (standalonePage() && route !== location.hash)) refresh();
+  else if (!standalonePage() && !document.hidden) timer = setTimeout(refresh, cadence(lastHeader));
 });
 byId("auth-form").onsubmit = event => {
   event.preventDefault();
@@ -222,6 +225,6 @@ byId("content").addEventListener("click", e => {
 window.addEventListener("hashchange", () => refresh());
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) stop();
-  else if (!editorPage() || route !== location.hash || !document.querySelector("#config-form, #prompt-form")) refresh();
+  else if (!standalonePage() || route !== location.hash || !document.querySelector("#config-form, #prompt-form, #eval-list")) refresh();
 });
 refresh();

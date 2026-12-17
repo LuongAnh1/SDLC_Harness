@@ -58,6 +58,7 @@ def ops(tmp_path, monkeypatch):
     (artifacts / (prefix + "answer.txt")).write_text("fake-atlassian-token\n" + "a" * 5000, encoding="utf-8")
     write(artifacts / (prefix + "commands.jsonl"), [{"event": "item.started", "command": "test"}])
     write(artifacts / (prefix + "mcp.jsonl"), [{"tool": "snapshot"}])
+    write(artifacts / "codex_ux_cd34_mcp.jsonl", [{"tool": "evaluate_script", "error_code": "hoc_forbidden_command"}])
     (artifacts / (prefix + "stderr.txt")).touch()
     (artifacts / (prefix + "prompt.txt")).write_text("Sent <prompt>", encoding="utf-8")
     return HocReadService(root=tmp_path, runtime_roots=roots), run
@@ -104,7 +105,8 @@ def test_journal_turns_cost_and_file(ops):
     page = service.journal("run_a", cursor=3)
     assert page["next_cursor"] == 4 and page["truncated"] and len(page["rows"][0]["message"]) == MAX_TEXT
     assert service.journal("run_a", stage="S2")["next_cursor"] == 4
-    row, = service.turns("run_a")["turns"]
+    row, blocked = sorted(service.turns("run_a")["turns"], key=lambda t: t["role"] != "reviewer-base")
+    assert service.turn("run_a", blocked["id"])["g15_blocked"] == 1
     assert (row["id"], row["role"]) == ("reviewer-base_ab12", "reviewer-base") and row["mtime"] > 0
     turn = service.turn("run_a", row["id"])
     assert turn["commands"][0]["command"] == "test" and turn["mcp"][0]["tool"] == "snapshot"

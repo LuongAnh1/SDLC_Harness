@@ -281,13 +281,15 @@ class CodexWorker:
             command = item.get("command")
             if not isinstance(command, str) or not command:
                 raise self._error("Invalid Codex command item.")
-            row = {"event": kind, "command": command, "exit_code": item.get("exit_code"),
-                   "output_tail": str(item.get("aggregated_output") or "")[-2000:]}
-            with commands_path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
             rule = forbidden_command(command, e2e_config=(env or {}).get("SDLC_E2E_CONFIG"),
                                      qa=re.fullmatch(r"codex_qa(_g[1-9][0-9]*)?_session_v1\.json", session_name) is not None,
                                      ux=ux_role, forbidden_paths=forbidden_paths)
+            row = {"event": kind, "command": command, "exit_code": item.get("exit_code"),
+                   "output_tail": str(item.get("aggregated_output") or "")[-2000:]}
+            if rule:  # the mark lets ops and eval count G15 stops in every phase, not only in the Phase 4 journal
+                row.update(error_code="hoc_forbidden_command", rule=rule)
+            with commands_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
             if rule:
                 raise HarnessError(
                     "hoc_forbidden_command", f"G15 forbidden command ({rule}): {command[:300]} [{G15_GUIDANCE[rule]}]",
@@ -332,6 +334,9 @@ class CodexWorker:
                 if isinstance(item, dict) and item.get("type") == "mcp_tool_call":
                     server, tool = item.get("server"), item.get("tool")
                     if server != "chrome-devtools" or tool == "evaluate_script":
+                        with mcp_path.open("a", encoding="utf-8") as handle:
+                            handle.write(json.dumps({"event": kind, "server": server, "tool": tool,
+                                                     "error_code": "hoc_forbidden_command"}, ensure_ascii=False) + "\n")
                         raise HarnessError("hoc_forbidden_command", f"G15 forbidden MCP tool {server}/{tool}",
                                            run_id=self.run_id)
             elif kind == "item.completed":

@@ -1,7 +1,7 @@
 import { checkpoint, empty, fileLink, href, html, pretty, sourceLabel, table, time } from "./format.js";
 
 export const tabs = { overview: "Tổng quan", requirement: "Requirement", design: "Design", plan: "Plan", execution: "Thực thi", artifact: "Artifact",
-  cost: "Chi phí", journal: "Nhật ký", turns: "Lượt", manifest: "Phiên bản", files: "File" };
+  cost: "Chi phí", eval: "Eval", journal: "Nhật ký", turns: "Lượt", manifest: "Phiên bản", files: "File" };
 const phaseNames = { requirement: "Requirement", design: "Design", plan: "Plan", execution: "Thực thi" };
 const phaseStates = { done: "Đã xong", current: "Hiện tại", not_started: "Chưa bắt đầu" };
 

@@ -694,7 +694,9 @@ def test_commands_are_logged_and_a_forbidden_start_stops_the_turn(worker, monkey
     assert error.value.error_code == "hoc_forbidden_command"
     assert "G15 forbidden command (container)" in str(error.value)
     (new,) = set(transport.store.run_dir(RUN).glob("artifacts/codex_agent-1_*_commands.jsonl")) - set(logs)
-    assert [json.loads(line)["event"] for line in new.read_text(encoding="utf-8").splitlines()] == ["item.started"]
+    row, = [json.loads(line) for line in new.read_text(encoding="utf-8").splitlines()]
+    assert (row["event"], row["error_code"], row["rule"]) == ("item.started", "hoc_forbidden_command", "container")
+    assert all("error_code" not in row for row in rows)  # allowed commands carry no mark
 
 
 @pytest.mark.parametrize("role", ["agent-1", "reviewer-final", "acceptance", "acceptance-adapter"])
@@ -774,7 +776,9 @@ def test_g15_mcp_start_kills_the_turn_and_keeps_the_thread(worker, monkeypatch, 
     assert error.value.error_code == "hoc_forbidden_command"
     assert str(error.value) == f"G15 forbidden MCP tool {server}/{tool}"
     assert len(killed) == 1 and session(transport, "ux")["thread_id"] == THREAD
-    assert not list(transport.store.run_dir(RUN).glob("artifacts/codex_ux_*_mcp.jsonl"))
+    log, = transport.store.run_dir(RUN).glob("artifacts/codex_ux_*_mcp.jsonl")
+    assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [
+        {"event": "item.started", "server": server, "tool": tool, "error_code": "hoc_forbidden_command"}]
 
 
 @pytest.mark.parametrize(("role", "read_only"), [("ux", False), ("reviewer-ux", True)])

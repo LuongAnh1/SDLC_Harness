@@ -33,6 +33,7 @@ from sdlc_harness.application import (
     ConfigurationService,
 )
 from sdlc_harness.application.action_specs import ACTION_SPECS
+from sdlc_harness.application.eval_read import EvalReadService
 from sdlc_harness.application.hoc_read import HocReadService
 from sdlc_harness.application.prompt_service import PromptService
 from sdlc_harness.application.read_service import DEFAULT_RUN_LIMIT, api_capabilities
@@ -46,7 +47,7 @@ from sdlc_harness.workflows.retirement import require_run_command_allowed
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
 _RUN_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)$")
-_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/phases/[^/]+|/diff|/stages|/journal|/turns(?:/[^/]+)?)?|cost|manifest|config|files(?:/.+)?)")
+_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/phases/[^/]+|/diff|/stages|/journal|/turns(?:/[^/]+)?)?|cost|manifest|config|eval|files(?:/.+)?)")
 _PROMPT_READ_ROUTE = re.compile(r"/api/v1/prompts(?:/([^/]+)(?:/versions/([^/]+))?)?")
 _PROMPT_POST_ROUTE = re.compile(r"/api/v1/prompts/([^/]+)/(versions|export)")
 _PROMPT_ACTIVE_ROUTE = re.compile(r"/api/v1/prompts/([^/]+)/active")
@@ -115,6 +116,7 @@ class SdlcHttpServer(ThreadingHTTPServer):
         operation_manager: OperationManager,
         config_service: ConfigurationService,
         prompt_service: PromptService,
+        eval_read: EvalReadService,
         runtime_root: Path,
     ):
         self.config = config
@@ -123,6 +125,7 @@ class SdlcHttpServer(ThreadingHTTPServer):
         self.operation_manager = operation_manager
         self.config_service = config_service
         self.prompt_service = prompt_service
+        self.eval_read = eval_read
         self.runtime_root = runtime_root
         super().__init__(server_address, SdlcRequestHandler)
 
@@ -282,6 +285,13 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/v1/ops/roots":
             self._require_no_query(query)
             result = service.roots()
+        elif path == "/api/v1/eval/runs":
+            result = self.server.eval_read.runs(**self._ops_query(query, {"use_case"}))
+        elif path == "/api/v1/eval/compare":
+            args = self._ops_query(query, {"runs"})
+            if not args.get("runs"):
+                raise HarnessError("invalid_query", "Thiếu tham số runs.")
+            result = self.server.eval_read.compare(args["runs"].split(","))
         elif path == "/api/v1/ops/runs":
             args = self._ops_query(query, {"root", "limit"})
             result = service.list_runs(**args)
@@ -312,7 +322,8 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
                     result = service.turn(run_id, unquote(route[len("hoc/turns/"):]))
                 else:
                     read = {"hoc": service.run_header, "hoc/turns": service.turns, "hoc/stages": service.stages,
-                            "cost": service.cost, "manifest": service.manifest, "config": service.run_config}
+                            "cost": service.cost, "manifest": service.manifest, "config": service.run_config,
+                            "eval": self.server.eval_read.scorecard}
                     result = read[route](run_id)
         self._write_json(200, result)
         return True
@@ -740,6 +751,7 @@ def create_server(
     operation_manager: OperationManager | None = None,
     config_service: ConfigurationService | None = None,
     prompt_service: PromptService | None = None,
+    eval_read: EvalReadService | None = None,
 ) -> SdlcHttpServer:
     root_path = (root or repo_root()).resolve()
     settings = load_settings(root=root_path, runtime_root=runtime_root)
@@ -767,6 +779,7 @@ def create_server(
         hoc_read=hoc_read,
         operation_manager=manager,
         config_service=runtime_config_service,
+        eval_read=eval_read or EvalReadService(hoc_read),
         prompt_service=prompt_service or PromptService(root_path, settings.runtime_root, hoc_read.prompt_usage),
         runtime_root=settings.runtime_root,
     )
@@ -878,6 +891,7 @@ def _http_status_for_error(error_code: str) -> int:
         "invalid_path_parameter",
         "invalid_query",
         "invalid_phase",
+        "eval_compare_invalid",
         "invalid_request",
         "config_invalid",
         "config_read_only",

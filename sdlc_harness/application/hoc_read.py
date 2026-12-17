@@ -483,7 +483,9 @@ class HocReadService:
                             preview=False)
 
     def phase(self, run_id, phase):
-        run = self._find(run_id)
+        return self._public(self._phase_for_run(self._find(run_id), phase))
+
+    def _phase_for_run(self, run, phase):
         if phase not in _PHASE_RECORDS:
             raise HarnessError("invalid_phase", "Unknown phase.")
         stem, time_key, keys = _PHASE_RECORDS[phase]
@@ -492,10 +494,9 @@ class HocReadService:
         paths = [artifacts[k] for k in keys if artifacts.get(k)]
         flow = _json(run, f"artifacts/{stem}_flow_v1.json")
         prefixes = self._run_prefixes(run)
-        return self._public({"phase": phase, "status": _phase_status(state, phase),
-                             "flow": _run_refs(flow, run, prefixes),
-                             "approved": {"at": artifacts.get(time_key), "paths": _run_refs(paths, run, prefixes)}
-                             if paths else None, "documents": _phase_documents(run, phase)})
+        return {"phase": phase, "status": _phase_status(state, phase), "flow": _run_refs(flow, run, prefixes),
+                "approved": {"at": artifacts.get(time_key), "paths": _run_refs(paths, run, prefixes)} if paths else None,
+                "documents": _phase_documents(run, phase)}
 
     def diff(self, run_id, a, b):
         for path in (a, b):
@@ -541,19 +542,22 @@ class HocReadService:
                 records = [record for _, record in _records(data.splitlines(keepends=True))]
                 if name == "commands.jsonl":
                     result["commands"] = records
-                    blocked = sum(cmd.get("error_code") == "hoc_forbidden_command" for cmd in records)
-                    result["g15_blocked"] = blocked or None
                 else:
                     result.setdefault("mcp", []).extend(records)
             else:
                 result[name.split(".")[0]] = data.decode("utf-8", errors="replace")
+        logged = result.get("commands", []) + result.get("mcp", [])
+        # Logs written before the G15 mark cannot tell "none blocked" from "not recorded".
+        result["g15_blocked"] = sum(row.get("error_code") == "hoc_forbidden_command" for row in logged) or None
         measurements = [e["data"] for e in _calls(run) if e["data"].get("turn_id") == turn_id]
         if len(measurements) == 1:
             result["measurement"] = measurements[0]
         return self._public(result)
 
     def cost(self, run_id):
-        run = self._find(run_id)
+        return self._public(self._cost_for_run(self._find(run_id)))
+
+    def _cost_for_run(self, run):
         total = _total()
         groups = {name: defaultdict(_total) for name in ("model", "model_effort", "role", "phase")}
         for event in _calls(run):
@@ -573,10 +577,9 @@ class HocReadService:
             if any(round(reported[k], 8) != round(measured[k], 8) for k in ("turns", "minutes", *_TOKENS)):
                 mismatch = {"events": measured, "metrics": reported}
         pairs = groups.pop("model_effort")
-        return self._public({"total": total, **{"by_" + key: {value or "unknown": v for value, v in rows.items()}
-                                                for key, rows in groups.items()},
-                             "by_model_effort": [{"model": m, "effort": e, **v} for (m, e), v in pairs.items()],
-                             "mismatch": mismatch})
+        return {"total": total, **{"by_" + key: {value or "unknown": v for value, v in rows.items()}
+                                   for key, rows in groups.items()},
+                "by_model_effort": [{"model": m, "effort": e, **v} for (m, e), v in pairs.items()], "mismatch": mismatch}
 
     def prompt_usage(self):
         rows = []

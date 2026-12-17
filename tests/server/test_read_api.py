@@ -560,6 +560,32 @@ class HttpReadApiTests(ReadApiFixture):
                      base + "/hoc/journal?stage=x&stage=y", "/api/v1/ops/runs?root=unregistered"):
             self.assertEqual(self.request(path, token=self.api_token)[0], 400)
 
+    def test_eval_routes(self) -> None:
+        ids = (self.run_id, "other_run")
+        for run_id in ids:
+            self.store.write_state({**self.state, "run_id": run_id, "use_case": "UC4"})
+            self.store.write_json_artifact(run_id, "harness_manifest_requirement_v1.json", {"phase": "requirement"})
+        base = "/api/v1/eval"
+        compare = base + "/compare?runs=" + ",".join(ids)
+        card = f"/api/v1/runs/{self.run_id}/eval"
+        for path, key in ((base + "/runs?use_case=UC4", "runs"), (compare, "factors"), (card, "diagnostics")):
+            with self.subTest(path=path):
+                self.assertEqual(self.request(path)[0], 401)
+                status, _, data = self.request(path, token=self.api_token)
+                self.assertEqual(status, 200)
+                self.assertIn(key, data)
+        for path, status, code in (
+            (base + "/runs?x=1", 400, "invalid_query"),
+            (base + "/runs?use_case=x&use_case=y", 400, "invalid_query"),
+            (base + "/compare", 400, "invalid_query"), (compare + "&other=1", 400, "invalid_query"),
+            (card + "?x=1", 400, "invalid_query"), (base + "/compare?runs=one", 400, "eval_compare_invalid"),
+            (base + "/compare?runs=other_run,absent", 404, "run_not_found"),
+            ("/api/v1/runs/absent/eval", 404, "run_not_found"),
+        ):
+            with self.subTest(path=path):
+                actual, _, data = self.request(path, token=self.api_token)
+                self.assertEqual((actual, data["error_code"]), (status, code))
+
     def test_ops_reads_runtime_roots_from_startup_config(self) -> None:
         with patch.dict(os.environ, {"SDLC_OPS_RUNTIME_ROOTS": str(self.runtime_root) + ";missing-ops-root"}):
             other = create_server(config=ApiServerConfig(port=0), root=self.root, runtime_root=self.runtime_root)
