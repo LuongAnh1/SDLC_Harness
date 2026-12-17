@@ -395,6 +395,16 @@ class HocReadService:
                          "prompt_source": "custom" if custom else "default" if manifests else "unknown"})
         return self._public({"runs": runs})
 
+    def _writable(self, run):
+        return run.parent.parent.resolve() == Path(self.runtime_root).resolve()
+
+    def pending(self, run_id):
+        run = self._find(run_id)
+        state = _json(run, "state.json")
+        return self._public({"run_id": run.name, "status": state.get("status"), "writable": self._writable(run),
+                             "allowed_next_actions": state.get("allowed_next_actions") or [],
+                             "pending_checkpoint": state.get("pending_checkpoint")}, preview=False)
+
     def run_header(self, run_id):
         run = self._find(run_id)
         state = _json(run, "state.json")
@@ -430,7 +440,7 @@ class HocReadService:
                     add_files(step, phase)
         for dirname in ("hoc_execution", "hoc_execution_inputs"):
             add_files(_path(run, dirname), "execution")
-        return self._public({**_summary(run, state), "run_locked": locked,
+        return self._public({**_summary(run, state), "run_locked": locked, "writable": self._writable(run),
                              **{key: state.get(key) for key in ("allowed_next_actions", "last_error", "recoveries", "hoc_call_active")},
                              "phases": phases, "flow": _json(run, "hoc_execution/flow_v1.json")})
 

@@ -98,6 +98,29 @@ def test_runs_and_header(ops):
     assert exc.value.error_code == "run_ambiguous"
 
 
+def test_pending_checkpoint_preserves_full_questions_and_checks_runtime_root(ops):
+    original, run = ops
+    service = HocReadService(original.root, original.locations.values(), runtime_root=run.parent / "..")
+    question = {"id": "Q-1", "question": "ấ" * (MAX_TEXT + 1), "category": "scope", "proposed_blocking": True,
+                "recommended_option": "B", "suggested_answer": "Một gợi ý",
+                "options": [{"key": "B", "answer": "Giữ bản nháp"}]}
+    checkpoint = {"checkpoint": "requirement_markdown_questions", "questions": [question],
+                  "artifact_path": str(run / "artifacts"), "note": "fake-api-token"}
+    write(run / "state.json", {"status": "waiting_requirement_clarification", "pending_checkpoint": checkpoint,
+                               "allowed_next_actions": ["answer_markdown_questions"]})
+    pending = service.pending("run_a")
+    assert pending["writable"] is service.run_header("run_a")["writable"] is True
+    assert pending["run_id"] == "run_a" and pending["status"] == "waiting_requirement_clarification"
+    assert pending["allowed_next_actions"] == ["answer_markdown_questions"]
+    assert pending["pending_checkpoint"]["questions"] == [question]
+    assert "truncated" not in pending
+    assert str(original.root) not in pending["pending_checkpoint"]["artifact_path"]
+    assert pending["pending_checkpoint"]["note"] == "********"
+    foreign = service.pending("run_b")
+    assert foreign["writable"] is service.run_header("run_b")["writable"] is False
+    assert foreign["pending_checkpoint"] is None and foreign["allowed_next_actions"] == []
+
+
 def test_journal_turns_cost_and_file(ops):
     service, run = ops
     page = service.journal("run_a", cursor=1, type="StageStarted", stage="S1", limit=1)

@@ -348,3 +348,97 @@ test("turn detail shows the sent prompt as text, or says the turn kept none", as
   assert.ok(sent.includes("<summary>Prompt đã gửi</summary><pre>&lt;b&gt;Do it&lt;/b&gt;</pre>"));
   assert.match(String(await turns(ctx({ id: "a_1", role: "a", files: {} }))), /Lượt này không lưu prompt/);
 });
+
+const { actionContent, answerSummary, approvalMatches } = await import(opsModule("actions.js"));
+const ownerQuestions = [
+  { id: "Q-1", question: "Có <b>nháp</b>?", category: "<scope>", proposed_blocking: true, recommended_option: "A",
+    options: [{ key: "A", answer: "Có" }, { key: "B", answer: "<Chưa>" }] },
+  { id: "Q-2", recommended_option: "A", options: [{ key: "A", answer: "Có" }] },
+  { id: "Q-3", question: "Tên?", options: [] },
+  { id: "Q-4", suggested_answer: "Bản nháp", options: [] },
+];
+
+test("keeps recommended answers implicit and counts explicit answers and missing IDs", () => {
+  const draft = new Map([["choice-Q-1", "B"], ["choice-Q-2", "A"], ["choice-Q-3", ""], ["text-Q-3", "  "]]);
+  let summary = answerSummary(ownerQuestions, draft);
+  assert.deepEqual({ ...summary.answers }, { "Q-1": "B" });
+  assert.deepEqual(summary.missing, ["Q-3"]);
+  assert.equal(summary.written, 1);
+  assert.equal(summary.recommended, 2);
+  draft.set("text-Q-3", "  Tên mới  ");
+  summary = answerSummary(ownerQuestions, draft);
+  assert.deepEqual({ ...summary.answers }, { "Q-1": "B", "Q-3": "Tên mới" });
+  assert.deepEqual(summary.missing, []);
+  assert.equal(summary.written, 2);
+  assert.equal(summary.recommended, 2);
+});
+
+test("requires a typed NFC-equivalent approval in Vietnamese or English", () => {
+  for (const value of ["duyệt", "Duyệt", " APPROVE ", "duyệt".normalize("NFD")]) assert.ok(approvalMatches(value));
+  for (const value of ["duyet", "ok", "", "duyệt hai"]) assert.equal(approvalMatches(value), false);
+});
+
+test("renders escaped owner questions, restores choices and text, and isolates read-only runs", () => {
+  const pending = { writable: true, run_id: "r", status: "waiting_requirement_clarification",
+    pending_checkpoint: { questions: ownerQuestions }, allowed_next_actions: ["answer_markdown_questions", "continue_run"] };
+  assert.doesNotMatch(String(actionContent({ ...pending, writable: false })), /<form|<button/);
+  const readonly = String(actionContent({ ...pending, writable: false }));
+  assert.match(readonly, /--runtime-root/);
+  const draft = new Map();
+  let body = String(actionContent(pending, [], draft));
+  assert.match(body, /Có &lt;b&gt;nháp&lt;\/b&gt;\?/);
+  assert.match(body, /value="A" checked>[\s\S]*đề xuất/);
+  assert.match(body, /Cần trả lời: Q-3/);
+  assert.match(body, /Gợi ý: Bản nháp/);
+  assert.doesNotMatch(body, /data-action="continue_run"|id="other-Q-4" value="" checked/);
+  draft.set("choice-Q-1", "B");
+  draft.set("choice-Q-3", "");
+  draft.set("text-Q-3", "<Tên mới>");
+  body = String(actionContent(pending, [], draft));
+  assert.match(body, /value="B" checked>/);
+  assert.match(body, /id="other-Q-3" value="" checked>/);
+  assert.match(body, /&lt;Tên mới&gt;<\/textarea>/);
+  assert.doesNotMatch(body, /Cần trả lời|class="primary" disabled/);
+  assert.match(String(actionContent(pending, [], draft, "resume_execution")), /class="primary" disabled/);
+});
+
+test("shows the consequence for each checkpoint and scopes confirmation to its ID", () => {
+  for (const [type, consequence] of [
+    ["requirement_approval", "Phase 2 Design bắt đầu ngay: Harness gọi Codex thật (Designer và reviewer)."],
+    ["design_approval", "Phase 3 Plan bắt đầu ngay: Harness gọi Codex thật (Planner)."],
+    ["implementation_plan_review", "Ghim cấu hình Phase 4, đóng băng Requirement, Design, Plan và bắt đầu S0: Harness gọi Codex thật."],
+    ["hoc_base_review", "Base được duyệt, Harness chạy tiếp từ S3: gọi Codex thật."],
+    ["hoc_execution_review", "Run kết thúc ở hoc_execution_approved, không gọi Codex."],
+    ["other", "Harness chạy bước tiếp theo của run."],
+  ]) {
+    const pending = { writable: true, run_id: "r", allowed_next_actions: ["approve_checkpoint"],
+      pending_checkpoint: { type, checkpoint_id: "current", artifact_path: ".runtime/test/runs/r/artifacts/report.md",
+        review_projection_ref: "artifacts/review.md", counts: { units: 2 }, review_limit_reached: true } };
+    const body = String(actionContent(pending, [], new Map([["confirm-previous", "duyệt"]])));
+    assert.ok(body.includes(consequence));
+    assert.match(body, /disabled>Duyệt/);
+    assert.match(body, /đạt giới hạn vòng review/);
+    assert.match(body, /path=artifacts%2Freport.md/);
+    assert.match(body, /path=artifacts%2Freview.md/);
+    assert.doesNotMatch(String(actionContent(pending, [], new Map([["confirm-current", "approve"]]))), /disabled>Duyệt/);
+  }
+});
+
+test("shows only permitted short actions and requires a reason and an integer repair limit", () => {
+  const pending = { writable: true, run_id: "r", allowed_next_actions: ["adjust_budget", "restart_plan", "rerun_qa"] };
+  const draft = new Map([["reason-adjust_budget", "thêm lượt"], ["reason-restart_plan", "  "], ["limit", "1.5"]]);
+  const render = () => String(actionContent(pending, [], draft));
+  assert.match(render(), /disabled>Gửi adjust_budget/);
+  assert.match(render(), /disabled>Gửi restart_plan/);
+  assert.doesNotMatch(render(), /data-action="(?:rerun_qa|resume_execution|restart_execution|rerun_qa_review|approve_checkpoint|answer_markdown_questions)"/);
+  draft.set("limit", "0");
+  draft.set("budget_id", "hoc_ux_repairs");
+  assert.doesNotMatch(render(), /disabled>Gửi adjust_budget/);
+  assert.match(render(), /value="hoc_ux_repairs" selected/);
+  const busy = String(actionContent(pending, [{ command: "restart-plan", operation_status: "running", error_code: "<mã>" }],
+    draft, "restart-plan"));
+  assert.match(busy, /Đang chạy restart-plan/);
+  assert.match(busy, /tắt server là ngắt/);
+  assert.match(busy, /&lt;mã&gt;/);
+  assert.match(busy, /disabled>Gửi adjust_budget/);
+});

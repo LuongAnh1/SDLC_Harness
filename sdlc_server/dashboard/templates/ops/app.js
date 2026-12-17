@@ -1,4 +1,5 @@
 import { cadence, href } from "./format.js";
+import { actionsTab } from "./actions.js";
 import { evalPage, evalTab } from "./eval.js";
 import { promptsPage } from "./prompts.js";
 import { configPage } from "./config.js";
@@ -25,16 +26,18 @@ function show(id, fragment) {
   const target = byId(id);
   const opened = new Map(Array.from(target.querySelectorAll("details[data-keep]"), d => [d.dataset.keep, d.open]));
   const focused = target.contains(document.activeElement) ? document.activeElement : null;
+  const selection = focused?.selectionStart != null ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
   target.innerHTML = text; // Callers supply only escaped html templates or the empty string.
   for (const detail of target.querySelectorAll("details[data-keep]")) {
     if (opened.has(detail.dataset.keep)) detail.open = opened.get(detail.dataset.keep);
   }
   if (focused) {
-    const replacement = [...target.querySelectorAll("a, button, input, select, summary")].find(el =>
+    const replacement = [...target.querySelectorAll("a, button, input, textarea, select, summary")].find(el =>
       (focused.id && el.id === focused.id) || (focused.href && el.href === focused.href) ||
       (focused.dataset.event && el.dataset.event === focused.dataset.event) ||
       (focused.tagName === "SUMMARY" && el.tagName === "SUMMARY" && el.parentNode.dataset.keep === focused.parentNode.dataset.keep));
     replacement?.focus({ preventScroll: true });
+    if (selection && replacement?.setSelectionRange) replacement.setSelectionRange(...selection);
   }
   previous.set(id, text);
 }
@@ -52,13 +55,16 @@ function tokenDialog() {
   byId("api-token").focus();
 }
 
-async function writeJson(method, path, payload) {
+async function writeJson(method, path, payload, extraHeaders = {}) {
   const token = sessionStorage.getItem(tokenKey);
-  const headers = { "Content-Type": "application/json" };
+  const headers = { "Content-Type": "application/json", ...extraHeaders };
   if (token) headers.Authorization = "Bearer " + token;
   const response = await fetch("/api/v1" + path, { method, headers, redirect: "error", body: JSON.stringify(payload) });
   const data = await response.json();
-  if (!response.ok) throw new Error((data.error_code ?? response.status) + ": " + (data.message ?? response.statusText));
+  if (!response.ok) {
+    const message = (data.error_code ?? response.status) + ": " + (data.message ?? response.statusText);
+    throw Object.assign(new Error(message), { status: response.status });
+  }
   return data;
 }
 
@@ -155,6 +161,12 @@ async function refresh(selectionOnly = false) {
       let body;
       switch (tab) {
         case "overview": body = overview(ctx, data); break;
+        case "actions":
+          await actionsTab(ctx, data, writeJson, () => {
+            previous.delete("content"); // Restore live form controls after submitting the same draft again.
+            return refresh();
+          });
+          break;
         case "requirement":
         case "design":
         case "plan": body = await phaseTab(ctx); break;
@@ -167,7 +179,7 @@ async function refresh(selectionOnly = false) {
         case "turns": body = await turns(ctx); break;
         case "files": body = await files(ctx); break;
       }
-      ctx.show("content", body);
+      if (body !== undefined) ctx.show("content", body);
       if (ctx.download) byId("artifact-download").onclick = ctx.download;
       if (selectionOnly) byId("journal-detail")?.focus();
     }

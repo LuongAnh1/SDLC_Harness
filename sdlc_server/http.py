@@ -47,7 +47,7 @@ from sdlc_harness.workflows.retirement import require_run_command_allowed
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
 _RUN_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)$")
-_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/phases/[^/]+|/diff|/stages|/journal|/turns(?:/[^/]+)?)?|cost|manifest|config|eval|files(?:/.+)?)")
+_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/phases/[^/]+|/diff|/stages|/pending|/journal|/turns(?:/[^/]+)?)?|cost|manifest|config|eval|files(?:/.+)?)")
 _PROMPT_READ_ROUTE = re.compile(r"/api/v1/prompts(?:/([^/]+)(?:/versions/([^/]+))?)?")
 _PROMPT_POST_ROUTE = re.compile(r"/api/v1/prompts/([^/]+)/(versions|export)")
 _PROMPT_ACTIVE_ROUTE = re.compile(r"/api/v1/prompts/([^/]+)/active")
@@ -321,7 +321,7 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
                 elif route.startswith("hoc/turns/"):
                     result = service.turn(run_id, unquote(route[len("hoc/turns/"):]))
                 else:
-                    read = {"hoc": service.run_header, "hoc/turns": service.turns, "hoc/stages": service.stages,
+                    read = {"hoc": service.run_header, "hoc/pending": service.pending, "hoc/turns": service.turns, "hoc/stages": service.stages,
                             "cost": service.cost, "manifest": service.manifest, "config": service.run_config,
                             "eval": self.server.eval_read.scorecard}
                     result = read[route](run_id)

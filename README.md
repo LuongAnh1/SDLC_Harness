@@ -214,28 +214,85 @@ python -m sdlc_server                          # API tại http://127.0.0.1:7788
 curl http://127.0.0.1:7788/api/v1/health
 ```
 
-Trang ops cho run H-OC ở `http://127.0.0.1:7788/ops`, chỉ đọc: danh sách run, rồi từng run theo phase (Requirement,
-Design, Plan), artifact (Markdown, so hai phiên bản, bản đã khóa bởi checkpoint), chi phí theo model, nhật ký, lượt
-Codex, bản kê phiên bản và file của run. Chọn các runtime root muốn xem rồi bật server:
-
-```bash
-export SDLC_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
-echo "$SDLC_API_TOKEN"                         # dán vào nút Token trên trang
-SDLC_OPS_RUNTIME_ROOTS=".runtime/conduit-uc4-hoc-r6-retry2;.runtime/conduit-uc4-o0-r1" \
-  python -m sdlc_server --port 7788
-```
-
-- `SDLC_OPS_RUNTIME_ROOTS`: các runtime root cách nhau bằng `;`, tính từ thư mục repo; bỏ trống thì trang chỉ xem
-  runtime root của server. Đổi danh sách thì bật lại server.
-- Token chỉ giữ trong tab trình duyệt, gửi qua header, không nằm trong URL. Không đặt `SDLC_API_TOKEN` thì API không đòi
-  token: chỉ nên vậy khi server nghe ở `127.0.0.1`.
-
-Mọi lệnh ghi đều trả `202 Accepted` kèm URL operation để poll, và cần header `Idempotency-Key`. Khi đặt
-`SDLC_API_TOKEN`, mọi endpoint ngoài health đều cần bearer token. Niko chỉ gọi HTTP API, không gọi CLI.
+Lệnh tạo run và action trên run trả `202 Accepted` kèm URL operation để poll, và cần header `Idempotency-Key`. Khi
+đặt `SDLC_API_TOKEN`, mọi endpoint ngoài health đều cần bearer token. Niko chỉ gọi HTTP API, không gọi CLI.
 
 Lưu ý: Niko hiện chỉ biết status và action của H-API cũ; trên run mới, các action riêng của H-API bị từ chối. Status H-OC
 (`hoc_executing`, `waiting_hoc_base_review`, `waiting_hoc_execution_review`, `hoc_execution_approved`) và các owner
 action H-OC chưa được đưa sang Niko. Trang cũ ở `/` còn dựng cho H-API và sẽ được bỏ khi trang `/ops` đủ phần ghi.
+
+### Trang ops
+
+Trang ops cho run H-OC ở `http://127.0.0.1:7788/ops`:
+
+| Trang | Dùng để |
+| --- | --- |
+| Runs | Danh sách run của các runtime root đang xem. Mỗi run có tab: Tổng quan, Hành động, Requirement, Design, Plan, Thực thi (từng stage S0–S6, SQ, SA, SU), Artifact (Markdown, so hai phiên bản, dấu khóa checkpoint), Chi phí theo model, Eval, Nhật ký, Lượt Codex (kèm prompt đã gửi), Phiên bản (bản kê), File |
+| Eval | Bảng 6 tiêu chí của các run cùng UC; so 2–6 run có bản kê và chỉ ra yếu tố khác nhau |
+| Prompt | Prompt Phase 1–3: lưu bản sửa (mỗi lần lưu là một phiên bản), chọn bản dùng cho run mới, so với bản mặc định, xuất ra file trong repo |
+| Cấu hình | Xem và sửa cấu hình runtime theo phase; so giá trị một run đã ghim với cấu hình hiện tại |
+
+Tab **Hành động** của một run: trả lời câu hỏi Phase 1, duyệt checkpoint (phải gõ "duyệt" hoặc "approve") và owner
+action ngắn có lý do (`resume_execution`, `restart_execution`, `restart_plan`, `rerun_qa_review`, `adjust_budget`).
+
+- Chỉ run thuộc runtime root của server mới thao tác được; run ở root khác chỉ xem. Cách bật server cho một root ở
+  dưới.
+- Trả lời câu hỏi và duyệt (trừ duyệt cuối) cho Codex chạy tiếp ngay trong tiến trình server. Tắt server giữa chừng là
+  ngắt run; chạy lại bằng `continue-run`.
+- `continue-run`, `rerun-qa`, `rerun-ux`, `acceptance-lane` vẫn chạy bằng CLI.
+
+Trang Cấu hình ghi file cấu hình runtime. Trang Prompt ghi kho prompt và có thể xuất bản sửa vào file prompt mặc định
+trong repo (tự xem diff rồi commit).
+
+**Bật server để xem run.** Từ thư mục repo, trong Git Bash:
+
+```bash
+export SDLC_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
+echo "$SDLC_API_TOKEN"                         # chép chuỗi này
+SDLC_OPS_RUNTIME_ROOTS=".runtime/conduit-uc4-hoc-r6-retry2;.runtime/conduit-uc4-o3b-r1" \
+  python -m sdlc_server --port 7788
+```
+
+Hoặc trong PowerShell (biến `$env:` giữ tới khi đóng cửa sổ, nên lần sau trong cùng cửa sổ chỉ cần dòng cuối):
+
+```powershell
+$env:SDLC_API_TOKEN = python -c "import secrets; print(secrets.token_urlsafe(24))"
+$env:SDLC_API_TOKEN                            # chép chuỗi này
+$env:SDLC_OPS_RUNTIME_ROOTS = ".runtime/conduit-uc4-hoc-r6-retry2;.runtime/conduit-uc4-o3b-r1"
+python -m sdlc_server --port 7788
+```
+
+1. Mở `http://127.0.0.1:7788/ops`, bấm nút **Token**, dán chuỗi vừa chép. Token chỉ giữ trong tab trình duyệt.
+2. Trang run tự làm mới: 5 giây một lần khi run đang chạy, 30 giây khi run rảnh. Trang Eval, Prompt, Cấu hình không
+   tự làm mới (để không mất chữ đang gõ). Nút **Làm mới** tải lại ngay.
+3. Dừng server: `Ctrl+C` trong cửa sổ đang chạy server.
+
+- `SDLC_OPS_RUNTIME_ROOTS`: các runtime root muốn xem, cách nhau bằng `;` (nhớ để trong dấu nháy), tính từ thư mục repo
+  hoặc đường dẫn tuyệt đối. Bỏ trống thì trang chỉ xem runtime root của server. Đổi danh sách thì bật lại server.
+- Cổng 7788 đang bận thì đổi `--port`.
+- Không đặt `SDLC_API_TOKEN` thì API không đòi token: chỉ nên vậy khi server nghe ở `127.0.0.1` (mặc định).
+
+**Bật server để thao tác trên run, sửa cấu hình và prompt của một runtime root.** Runtime root của server (`--runtime-root`, mặc định
+`.runtime`) quyết định trang ghi vào đâu:
+
+- trang Cấu hình ghi vào `<runtime root>/config.json` (trừ khi đặt `SDLC_RUNTIME_CONFIG_FILE`);
+- trang Prompt lưu bản sửa ở `<thư mục chứa file cấu hình>/prompts/`.
+
+Run tạo bằng CLI với cùng `--runtime-root` đọc đúng file cấu hình và kho prompt đó. Ví dụ làm việc với root của một run
+(phải dùng Git Bash, vì `env.sh` là script bash):
+
+```bash
+source .runtime/conduit-uc4-o3b-r1/env.sh       # cấu hình của root đó (repo đích, model...)
+export SDLC_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"; echo "$SDLC_API_TOKEN"
+SDLC_OPS_RUNTIME_ROOTS="$SDLC_RUNTIME_ROOT_UC1;.runtime/conduit-uc4-hoc-r6-retry2" \
+  python -m sdlc_server --runtime-root "$SDLC_RUNTIME_ROOT_UC1" --port 7788
+```
+
+- Thứ tự ưu tiên cấu hình, nguồn sau đè nguồn trước: mặc định trong code → `.env` → `config.json` của runtime → biến
+  môi trường → tham số lệnh (ví dụ `--sync-mode`).
+- Vì vậy sau khi `source env.sh`, các khóa có trong `env.sh` bị khóa trên trang Cấu hình (biến môi trường đè
+  `config.json`). Muốn đổi khóa đó thì sửa `env.sh` rồi bật lại server.
+- Trường cần khởi động lại (có dấu trên trang) chỉ có hiệu lực sau khi bật lại server.
 
 ## Tài liệu
 

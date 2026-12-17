@@ -18,6 +18,7 @@ _ASSETS = {
     "/assets/ops/format.js": ("ops/format.js", "text/javascript; charset=utf-8"),
     "/assets/ops/runs.js": ("ops/runs.js", "text/javascript; charset=utf-8"),
     "/assets/ops/run.js": ("ops/run.js", "text/javascript; charset=utf-8"),
+    "/assets/ops/actions.js": ("ops/actions.js", "text/javascript; charset=utf-8"),
     "/assets/ops/eval.js": ("ops/eval.js", "text/javascript; charset=utf-8"),
     "/assets/ops/prompts.js": ("ops/prompts.js", "text/javascript; charset=utf-8"),
     "/assets/ops/config.js": ("ops/config.js", "text/javascript; charset=utf-8"),

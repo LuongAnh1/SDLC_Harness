@@ -1,6 +1,6 @@
 import { checkpoint, empty, fileLink, href, html, pretty, sourceLabel, table, time } from "./format.js";
 
-export const tabs = { overview: "Tổng quan", requirement: "Requirement", design: "Design", plan: "Plan", execution: "Thực thi", artifact: "Artifact",
+export const tabs = { overview: "Tổng quan", actions: "Hành động", requirement: "Requirement", design: "Design", plan: "Plan", execution: "Thực thi", artifact: "Artifact",
   cost: "Chi phí", eval: "Eval", journal: "Nhật ký", turns: "Lượt", manifest: "Phiên bản", files: "File" };
 const phaseNames = { requirement: "Requirement", design: "Design", plan: "Plan", execution: "Thực thi" };
 const phaseStates = { done: "Đã xong", current: "Hiện tại", not_started: "Chưa bắt đầu" };
@@ -13,7 +13,8 @@ export function header(ctx, run) {
     <div class="title-line"><h1>${run.use_case || "Run"}</h1><span class="chip">${run.status}</span></div>
     <p class="mono subtitle">${run.run_id} · ${run.dataset}</p>
     <dl class="facts">${fields.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>
-    <p class="actions"><strong>Hành động được phép</strong> ${(run.allowed_next_actions || []).join(" · ") || "—"}</p>`);
+    <p class="actions"><strong>Hành động được phép</strong> ${(run.allowed_next_actions || []).join(" · ") || "—"}
+    ${run.writable && run.pending_checkpoint ? html`<a href="${href(ctx.id, "actions")}">Việc chờ anh →</a>` : ""}</p>`);
   ctx.show("tabs", html`${Object.entries(tabs).map(([key, label]) => html`<a aria-current="${ctx.tab === key ? "page" : "false"}"
     aria-label="${label}" href="${href(ctx.id, key)}">${label}</a>`)}`);
 }
