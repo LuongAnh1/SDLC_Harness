@@ -290,7 +290,8 @@ class WriteApiTests(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertEqual(error["error_code"], "idempotency_conflict")
 
-    def test_operation_result_and_dashboard_are_public_projections(self) -> None:
+    def test_operation_result_and_run_history_are_public_projections(self) -> None:
+        self.read_service.store.write_state({"run_id": "run_public", "status": "waiting_requirement_approval"})
         status, _, receipt = self.request(
             "/api/v1/runs/run_public/actions",
             method="POST",
@@ -305,12 +306,12 @@ class WriteApiTests(unittest.TestCase):
         self.assertNotIn(str(self.root), encoded)
         self.assertEqual(operation["result"]["workspace"]["worktree_path"], "<local-path>")
 
-        status, _, snapshot = self.request(
-            "/api/v1/dashboard/snapshot?limit=10",
+        status, _, history = self.request(
+            "/api/v1/runs/run_public/operations",
             token=self.token,
         )
         self.assertEqual(status, 200)
-        self.assertTrue(any(item["operation_id"] == receipt["operation_id"] for item in snapshot["operations"]))
+        self.assertTrue(any(item["operation_id"] == receipt["operation_id"] for item in history["operations"]))
 
     def test_write_validation_auth_and_missing_operation_errors_are_json(self) -> None:
         valid = {"action": "sync_run", "requested_by": "owner"}

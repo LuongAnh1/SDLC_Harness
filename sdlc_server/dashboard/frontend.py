@@ -1,4 +1,4 @@
-"""Đọc HTML, CSS và JavaScript của trang quản trị cũ bằng thư viện chuẩn.
+"""Đọc HTML, CSS và JavaScript của trang ops bằng thư viện chuẩn.
 `read_dashboard_asset` chỉ phục vụ các đường dẫn đã khai báo, lấy nội dung từ `templates/` cạnh module."""
 
 from __future__ import annotations
@@ -9,9 +9,7 @@ from pathlib import Path
 
 _TEMPLATE_ROOT = Path(__file__).resolve().parent / "templates"
 _ASSETS = {
-    "/": ("dashboard.html", "text/html; charset=utf-8"),
-    "/assets/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
-    "/assets/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
+    "/": ("ops/index.html", "text/html; charset=utf-8"),
     "/ops": ("ops/index.html", "text/html; charset=utf-8"),
     "/assets/ops/ops.css": ("ops/ops.css", "text/css; charset=utf-8"),
     "/assets/ops/app.js": ("ops/app.js", "text/javascript; charset=utf-8"),

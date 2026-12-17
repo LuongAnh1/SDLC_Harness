@@ -15,7 +15,6 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from sdlc_harness.application import ApplicationReadService
-from sdlc_harness.application.action_specs import ACTION_SPECS
 from sdlc_harness.application.read_service import MAX_ARTIFACT_BYTES, _sanitize_value
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore
@@ -639,23 +638,6 @@ class HttpReadApiTests(ReadApiFixture):
         self.assertEqual(status, 200)
         self.assertEqual(artifact["content"]["stable_id"], "UC-S2")
 
-        status, _, snapshot = self.request(
-            "/api/v1/dashboard/snapshot?limit=1",
-            token=self.api_token,
-        )
-        self.assertEqual(status, 200)
-        self.assertEqual(snapshot["run_count"], 1)
-        self.assertEqual(snapshot["operations"], [])
-
-        status, _, schema = self.request(
-            "/api/v1/dashboard/schema",
-            token=self.api_token,
-        )
-        self.assertEqual(status, 200)
-        self.assertEqual(schema["version"], "dashboard_schema_v1")
-        self.assertEqual(set(schema["actions"]), set(ACTION_SPECS))
-        self.assertEqual([node["id"] for node in schema["workflow"]["nodes"]], ["requirement", "design", "plan", "execution"])
-
     def test_browser_evidence_route_returns_png_bytes_and_requires_auth(self) -> None:
         content, _ = self.install_browser_evidence()
         path = (
@@ -696,24 +678,23 @@ class HttpReadApiTests(ReadApiFixture):
         self.assertNotIn("private-target", encoded)
         self.assertNotIn("private-main", encoded)
 
-    def test_dashboard_assets_are_same_origin_public_and_hardened(self) -> None:
-        response = urlopen(f"{self.base_url}/", timeout=3)
-        html = response.read().decode("utf-8")
-        headers = dict(response.headers)
-        self.assertEqual(response.status, 200)
-        self.assertIn("SDLC OPS", html)
-        self.assertIn("/assets/dashboard.js", html)
-        self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
-        self.assertEqual(headers["X-Frame-Options"], "DENY")
+    def test_ops_entry_points_and_retired_routes(self) -> None:
+        pages = []
+        for path in ("/", "/ops"):
+            with self.subTest(path=path), urlopen(f"{self.base_url}{path}", timeout=3) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn("default-src 'self'", response.headers["Content-Security-Policy"])
+                self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+                pages.append(response.read())
+        self.assertEqual(pages[0], pages[1])
+        self.assertIn(b"/assets/ops/app.js", pages[0])
 
-        for path, media_type in (
-            ("/assets/dashboard.css", "text/css"),
-            ("/assets/dashboard.js", "text/javascript"),
-        ):
-            asset = urlopen(f"{self.base_url}{path}", timeout=3)
-            self.assertEqual(asset.status, 200)
-            self.assertTrue(asset.headers["Content-Type"].startswith(media_type))
-            self.assertTrue(asset.read())
+        retired = "dashboard"
+        for path in (f"/assets/{retired}.css", f"/assets/{retired}.js",
+                     f"/api/v1/{retired}/snapshot", f"/api/v1/{retired}/schema"):
+            with self.subTest(path=path):
+                status, _, error = self.request(path, token=self.api_token)
+                self.assertEqual((status, error["error_code"]), (404, "route_not_found"))
 
     def test_run_operations_route_filters_other_runs(self) -> None:
         store = self.server.operation_manager.store
@@ -861,7 +842,7 @@ class HttpReadApiTests(ReadApiFixture):
             f"/api/v1/runs/{self.run_id}",
             f"/api/v1/runs/{self.run_id}/artifacts/requirement_model",
             f"/api/v1/runs/{self.run_id}/events",
-            "/api/v1/dashboard/snapshot",
+            f"/api/v1/runs/{self.run_id}/hoc",
         ):
             status, _, _ = self.request(path, token=self.api_token)
             self.assertEqual(status, 200)

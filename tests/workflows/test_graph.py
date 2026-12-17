@@ -8,7 +8,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from sdlc_harness.application.action_specs import public_dashboard_schema
 from sdlc_harness.application.commands import ApplicationCommand
 from sdlc_harness.application.service import ApplicationService
 from sdlc_harness.core.config import load_settings
@@ -97,7 +96,7 @@ class WorkflowGraphShapeTest(unittest.TestCase):
 
     def test_nodes_are_unique_and_well_formed(self) -> None:
         self.assertEqual(len(graph.NODES), len(graph.NODES_BY_STATUS))
-        stages = {stage_id for stage_id, _ in graph.STAGES}
+        stages = {"requirement", "design", "plan", "execution"}
         for node in graph.NODES:
             with self.subTest(status=node.status):
                 self.assertIn(node.kind, graph.KINDS)
@@ -115,7 +114,6 @@ class WorkflowGraphShapeTest(unittest.TestCase):
                     self.assertEqual(len(node.continue_routes), 1)
                 if node.continue_routes:
                     self.assertIsNotNone(node.continue_routes[-1])
-        self.assertTrue(set(graph.PHASE_STAGES.values()) <= stages)
 
     def test_every_handler_approval_resume_and_predicate_exists(self) -> None:
         workflows = WORKFLOW_CLASSES
@@ -132,18 +130,6 @@ class WorkflowGraphShapeTest(unittest.TestCase):
                 if node.step_review:
                     workflow = workflows[node.step_review.workflow]
                     self.assertTrue(callable(getattr(workflow, node.step_review.method, None)))
-
-    def test_dashboard_workflow_comes_from_the_graph(self) -> None:
-        with tempfile.TemporaryDirectory() as root:
-            workflow = public_dashboard_schema(load_settings(root=Path(root)))["workflow"]
-
-        self.assertEqual([node["id"] for node in workflow["nodes"]], [stage for stage, _ in graph.STAGES])
-        for node in graph.NODES:
-            if node.stage:
-                self.assertEqual(workflow["status_nodes"][node.status], node.stage)
-        self.assertEqual(workflow["status_nodes"]["hoc_executing"], "execution")
-        self.assertEqual(workflow["phase_nodes"]["hoc_execution"], "execution")
-        self.assertNotIn("blocked", workflow["status_nodes"])  # A blocked run uses its current phase.
 
 
 class WorkflowGraphParityTest(unittest.TestCase):

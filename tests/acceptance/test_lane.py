@@ -767,9 +767,9 @@ def test_design_approval_starts_the_lane_before_design_only_when_enabled(rig, mo
     assert shown["checks_ref"].endswith("/acceptance/checks.md")
     assert shown["addendum"][0]["check"] == "AC-1.1"
     reader = ApplicationReadService(root=rig.store.repo_root, runtime_root=rig.store.runtime_root)
-    dashboard = reader.dashboard_snapshot()["runs"][0]
-    assert dashboard["pending_checkpoint"]["acceptance_lane"] == shown
-    assert "approve_checkpoint" in dashboard["allowed_next_actions"]
+    summary = reader.list_runs(limit=1)["runs"][0]
+    assert summary["pending_checkpoint"]["acceptance_lane"] == shown
+    assert "approve_checkpoint" in summary["allowed_next_actions"]
     assert rig.store.read_state(RUN) == legacy
 
 

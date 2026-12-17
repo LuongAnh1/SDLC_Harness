@@ -1,4 +1,4 @@
-"""Chọn dữ liệu run, sự kiện và artifact để công bố qua HTTP và trang quản trị cũ.
+"""Chọn dữ liệu run, sự kiện và artifact để công bố qua HTTP.
 
 Chỉ mở artifact qua khóa đã công bố của run. Ảnh bằng chứng trình duyệt còn phải
 khớp bản ghi trong manifest. Dịch vụ lọc dữ liệu nội bộ trước khi trả kết quả đọc run.
@@ -19,13 +19,12 @@ from urllib.parse import quote
 
 from .commands import ApplicationCommand
 from .service import ApplicationService
-from .action_specs import public_dashboard_schema
 from ..core.config import load_settings, repo_root as default_repo_root
 from ..core.errors import HarnessError
 from ..events import DEFAULT_EVENT_LIMIT, EventStore
 from ..profiles import profile_status_metadata
 from ..workflows.retirement import public_allowed_actions, public_run_summary
-from ..storage.runtime import RuntimeStore, utc_now_iso
+from ..storage.runtime import RuntimeStore
 from ..workflows.acceptance.lane import pending_checkpoint_view
 
 
@@ -163,33 +162,6 @@ class ApplicationReadService:
     ) -> dict[str, object]:
         run_id = _validated_identifier(run_id, kind="run id")
         return self._sanitize(self.event_store.read(run_id=run_id, after=after, limit=limit))
-
-    def dashboard_snapshot(
-        self,
-        *,
-        limit: int = DEFAULT_RUN_LIMIT,
-        operations: list[dict[str, object]] | None = None,
-    ) -> dict[str, object]:
-        runs = self.list_runs(limit=limit)
-        return {
-            "ok": True,
-            "generated_at": utc_now_iso(),
-            "runs": runs["runs"],
-            "run_count": runs["count"],
-            "operations": operations or [],
-            "config": {
-                "api_host": self.settings.api_host,
-                "api_port": self.settings.api_port,
-                "auth_enabled": bool(self.settings.api_token),
-            },
-            "capabilities": api_capabilities(),
-        }
-
-    def dashboard_schema(self) -> dict[str, object]:
-        """Return UI metadata without exposing secrets or filesystem settings."""
-
-        settings = load_settings(root=self.root, runtime_root=self.settings.runtime_root)
-        return public_dashboard_schema(settings)
 
     def read_artifact(self, *, run_id: str, artifact_key: str) -> dict[str, object]:
         run_id = _validated_identifier(run_id, kind="run id")

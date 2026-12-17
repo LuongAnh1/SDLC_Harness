@@ -1,4 +1,4 @@
-"""Cung cấp các file tĩnh của trang quản trị cũ, sẽ được viết lại cho H-OC.
+"""Cung cấp các file tĩnh của trang ops cho run H-OC.
 
     `frontend.py` ánh xạ các đường dẫn được phép sang HTML, CSS và JavaScript trong `templates/`.
 

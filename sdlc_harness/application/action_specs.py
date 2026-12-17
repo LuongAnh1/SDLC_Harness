@@ -1,14 +1,8 @@
-"""Khai báo lệnh và đối số cho các thao tác HTTP trên run.
-
-API dùng `ACTION_SPECS` để kiểm yêu cầu. `public_dashboard_schema` cung cấp cho
-trang quản trị cũ các đối số bắt buộc, tùy chọn và mức xác nhận của từng thao tác."""
+"""Khai báo lệnh và đối số để API kiểm các yêu cầu thao tác trên run."""
 
 from __future__ import annotations
 
 from typing import Any
-
-from ..core.config import Settings
-from ..workflows.graph import dashboard_workflow
 
 
 ACTION_SPECS: dict[str, dict[str, Any]] = {
@@ -93,28 +87,3 @@ ACTION_SPECS: dict[str, dict[str, Any]] = {
         "confirmation": "type_run_id",
     },
 }
-
-
-
-def public_dashboard_schema(settings: Settings) -> dict[str, object]:
-    """Return safe declarative metadata consumed by the browser dashboard."""
-
-    actions: dict[str, object] = {}
-    for action, spec in ACTION_SPECS.items():
-        actions[action] = {
-            "required_arguments": sorted(spec["required"]),
-            "optional_arguments": sorted(spec["optional"]),
-            "integer_overrides": [],
-            "confirmation": spec["confirmation"],
-        }
-    return {
-        "ok": True,
-        "version": "dashboard_schema_v1",
-        "run_sources": {
-            "dataset": {"required": ["dataset", "use_case"]},
-            "jira": {"required": ["issue_key"]},
-        },
-        "actions": actions,
-        "workflow": dashboard_workflow(),
-        "refresh_seconds": {"snapshot": 5, "active_run": 3, "operation": 2},
-    }

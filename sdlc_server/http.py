@@ -189,20 +189,6 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
                 limit = self._read_limit(parsed.query)
                 self._write_json(200, self.server.read_service.list_runs(limit=limit))
                 return
-            if path == "/api/v1/dashboard/snapshot":
-                limit = self._read_limit(parsed.query)
-                self._write_json(
-                    200,
-                    self.server.read_service.dashboard_snapshot(
-                        limit=limit,
-                        operations=self.server.operation_manager.list_public_summaries(limit=limit),
-                    ),
-                )
-                return
-            if path == "/api/v1/dashboard/schema":
-                self._require_no_query(parsed.query)
-                self._write_json(200, self.server.read_service.dashboard_schema())
-                return
             operation_match = _OPERATION_ROUTE.fullmatch(path)
             if operation_match:
                 self._require_no_query(parsed.query)

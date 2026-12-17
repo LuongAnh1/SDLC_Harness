@@ -12,7 +12,7 @@ from urllib.parse import unquote
 
 import pytest
 
-from sdlc_harness.application.action_specs import public_dashboard_schema
+from sdlc_harness.application.action_specs import ACTION_SPECS
 from sdlc_harness.application.commands import ApplicationCommand
 from sdlc_harness.application.service import ApplicationService
 from sdlc_harness.core.config import load_settings
@@ -473,7 +473,7 @@ def test_cleanup_bundles_unmerged_agents_before_removing_h(run, monkeypatch):
     assert GIT(owner, "bundle", "list-heads", str(bundle)).split()[0] == tip
 
 
-def test_restart_execution_cli_arguments_and_dashboard_config(tmp_path):
+def test_restart_execution_cli_arguments_and_config(tmp_path):
     parsed = build_parser().parse_args(["restart-execution", "--run-id", RUN, "--reason", "reset", "--runtime-root", "dry"])
     assert (parsed.run_id, parsed.reason, parsed.runtime_root) == (RUN, "reset", "dry")
     resumed = build_parser().parse_args(["resume-execution", "--run-id", RUN, "--reason", "fixed"])
@@ -484,8 +484,8 @@ def test_restart_execution_cli_arguments_and_dashboard_config(tmp_path):
     assert load_settings(root=tmp_path, overrides={"SDLC_HOC_TEST_FIRST": "off"}).hoc_test_first is False
     with pytest.raises(HarnessError, match="SDLC_HOC_TEST_FIRST must be a boolean"):
         load_settings(root=tmp_path, overrides={"SDLC_HOC_TEST_FIRST": "typo"})
-    assert public_dashboard_schema(settings)["actions"]["restart_execution"]["required_arguments"] == ["reason"]
-    assert public_dashboard_schema(settings)["actions"]["resume_execution"]["required_arguments"] == ["reason"]
+    assert ACTION_SPECS["restart_execution"]["required"] == {"reason"}
+    assert ACTION_SPECS["resume_execution"]["required"] == {"reason"}
     with pytest.raises(HarnessError, match="SDLC_HOC_BASE_REVIEW_PAUSE must be a boolean"):
         load_settings(root=tmp_path, overrides={"SDLC_HOC_BASE_REVIEW_PAUSE": "typo"})
 
@@ -870,9 +870,9 @@ def test_rerun_ux_cli_config_and_action_metadata(tmp_path):
     assert budget.budget_id == "hoc_ux_repairs"
     assert load_settings(root=tmp_path).hoc_ux_enabled is False
     assert load_settings(root=tmp_path, overrides={"SDLC_HOC_UX_ENABLED": "on"}).hoc_ux_enabled is True
-    action = public_dashboard_schema(load_settings(root=tmp_path))["actions"]["rerun_ux"]
+    action = ACTION_SPECS["rerun_ux"]
     assert action["confirmation"] == "confirm"
-    assert action["required_arguments"] == ["reason"] and action["optional_arguments"] == ["from_commit"]
+    assert action["required"] == {"reason"} and action["optional"] == {"from_commit"}
 
 
 def test_rerun_qa_cli_and_default(tmp_path):

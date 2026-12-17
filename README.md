@@ -140,7 +140,7 @@ SDLC_Harness/
 ├── sdlc_server/                 dịch vụ HTTP, dùng sdlc_harness
 │   ├── http.py                  API /api/v1 cho Niko (python -m sdlc_server)
 │   ├── operations/              hàng đợi operation bền vững
-│   └── dashboard/               trang ops: /ops cho run H-OC (chỉ đọc), / là trang cũ của H-API
+│   └── dashboard/               trang ops cho run H-OC tại / và /ops
 ├── tests/                       test theo package và phase: core/, …, execution/, server/, sync/
 └── fixtures/                    nội dung use case (conduit/, etour/)
 ```
@@ -219,7 +219,7 @@ Lệnh tạo run và action trên run trả `202 Accepted` kèm URL operation đ
 
 Lưu ý: Niko hiện chỉ biết status và action của H-API cũ; trên run mới, các action riêng của H-API bị từ chối. Status H-OC
 (`hoc_executing`, `waiting_hoc_base_review`, `waiting_hoc_execution_review`, `hoc_execution_approved`) và các owner
-action H-OC chưa được đưa sang Niko. Trang cũ ở `/` còn dựng cho H-API và sẽ được bỏ khi trang `/ops` đủ phần ghi.
+action H-OC chưa được đưa sang Niko. Trang ops có ở cả `/` và `/ops`.
 
 ### Trang ops
 
