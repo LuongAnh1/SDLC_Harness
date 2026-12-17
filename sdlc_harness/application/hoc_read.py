@@ -12,7 +12,10 @@ import stat
 from ..core.config import load_settings
 from ..core.config_schema import CONFIG_SECTIONS, config_field_index, typed_config_value
 from ..core.errors import HarnessError
-from ..storage.runtime import RuntimeStore
+from ..core.files import retry_sharing
+from ..storage.locks import RuntimeActionLock
+from ..workspaces.agent_worktrees import AgentWorktrees
+from ..workflows.execution.workflow import HocExecutionWorkflow
 from .read_service import DEFAULT_RUN_LIMIT, _sanitize_value, _validated_identifier, _validated_limit
 
 
@@ -82,8 +85,10 @@ def _bytes(path):
     if not path.is_file():
         raise HarnessError("artifact_not_found", "Run file not found.")
     if path.stat().st_size <= MAX_FILE_BYTES:
-        with path.open("rb") as stream:
-            data = stream.read(MAX_FILE_BYTES + 1)
+        def read():
+            with path.open("rb") as stream:
+                return stream.read(MAX_FILE_BYTES + 1)
+        data = retry_sharing(read)  # a run process may be replacing the file right now
         if len(data) <= MAX_FILE_BYTES:
             return data
     raise HarnessError("artifact_too_large", "Run file exceeds the 5 MiB limit.")
@@ -183,7 +188,28 @@ def _phase_status(state, phase):
     return "current" if phase == current else "not_started"
 
 
+def _lock_held(path):
+    try:
+        handle = path.open("rb")
+    except FileNotFoundError:
+        return False
+    with handle:
+        try:
+            RuntimeActionLock._acquire(handle)
+        except OSError as exc:
+            if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                raise
+            return True
+    return False
+
+
+def _run_locked(run):
+    return _lock_held(_path(run.parent.parent, f"locks/run-{run.name}.lock"))
+
+
 def _file_path(run, path):
+    if re.fullmatch(r"ops_processes/op_[a-zA-Z0-9_]+/output\.log", path):
+        return _path(run, path)
     if path not in _TOP_FILES and path.split("/")[0] not in _DIRS:
         raise HarnessError("invalid_path_parameter", "File outside allowlist.")
     target = _path(run, path)
@@ -405,24 +431,43 @@ class HocReadService:
                              "allowed_next_actions": state.get("allowed_next_actions") or [],
                              "pending_checkpoint": state.get("pending_checkpoint")}, preview=False)
 
+    def rerun_commits(self, run_id, kind):
+        if kind not in ("qa", "ux"):
+            raise HarnessError("invalid_query", "kind must be qa or ux.")
+        run = self._find(run_id)
+        state = _json(run, "state.json")
+        available = self._writable(run) and "rerun_" + kind in (state.get("allowed_next_actions") or [])
+        rows = []
+        if available:
+            settings = load_settings(root=self.root, runtime_root=self.runtime_root)
+            worktrees = AgentWorktrees(settings, run_id=run_id)
+            h = worktrees.root(None)
+            execution = _path(run, "hoc_execution")
+            flow = _json(run, "hoc_execution/flow_v1.json", {})
+            context_error = None
+            try:
+                head, sq = HocExecutionWorkflow._rerun_heads(worktrees, h, execution, run_id, kind, state, flow)
+            except HarnessError as exc:
+                context_error = exc.message
+                head, sq = "HEAD", None
+            commits = worktrees._git(h, "log", "--first-parent", "-30", "--format=%H%x00%h%x00%cI%x00%s", head)
+            for line in commits.stdout.decode("utf-8", errors="replace").splitlines():
+                sha, short, at, subject = line.split("\0", 3)
+                reason = context_error
+                if reason is None:
+                    try:
+                        if kind == "ux":
+                            HocExecutionWorkflow._ux_rerun_target(worktrees, h, head, sq, sha, run_id)
+                        else:
+                            HocExecutionWorkflow._qa_rerun_target(worktrees, h, sq or head, sha, run_id)
+                    except HarnessError as exc:
+                        reason = exc.message
+                rows.append(dict(sha=sha, short=short, committed_at=at, subject=subject, valid=reason is None, reason=reason))
+        return self._public({"kind": kind, "available": available, "commits": rows}, preview=False)
+
     def run_header(self, run_id):
         run = self._find(run_id)
         state = _json(run, "state.json")
-        lock = RuntimeStore(repo_root=self.root, runtime_root=run.parent.parent).run_lock(run.name)
-        locked = False
-        lock_path = _path(run.parent.parent, "locks/" + lock.path.name)
-        try:
-            handle = lock_path.open("rb")
-        except FileNotFoundError:
-            pass
-        else:
-            with handle:  # Closing releases the probe without creating or writing the lock file.
-                try:
-                    lock._acquire(handle)
-                except OSError as exc:
-                    if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
-                        raise
-                    locked = True
         phases = {p: {"status": _phase_status(state, p), "artifacts": []} for p in _PHASES}
 
         def add_files(directory, phase=None):
@@ -440,7 +485,8 @@ class HocReadService:
                     add_files(step, phase)
         for dirname in ("hoc_execution", "hoc_execution_inputs"):
             add_files(_path(run, dirname), "execution")
-        return self._public({**_summary(run, state), "run_locked": locked, "writable": self._writable(run),
+        return self._public({**_summary(run, state), "run_locked": _run_locked(run),
+                             "stop_request": _json(run, "stop_request.json"), "writable": self._writable(run),
                              **{key: state.get(key) for key in ("allowed_next_actions", "last_error", "recoveries", "hoc_call_active")},
                              "phases": phases, "flow": _json(run, "hoc_execution/flow_v1.json")})
 
@@ -650,14 +696,19 @@ class HocReadService:
 
     def list_files(self, run_id, dir=""):
         run = self._find(run_id)
-        if dir and dir.split("/")[0] not in _DIRS:
+        process_dir = re.fullmatch(r"ops_processes(?:/op_[a-zA-Z0-9_]+)?", dir)
+        if dir and dir.split("/")[0] not in _DIRS and not process_dir:
             raise HarnessError("invalid_path_parameter", "Directory outside allowlist.")
         directory = _path(run, dir.rstrip("/")) if dir else run
         if not directory.is_dir():
             raise HarnessError("artifact_not_found", "Directory not found.")
         files = []
         for path in sorted(_children(directory)):
-            if not dir and path.name not in _DIRS | _TOP_FILES:
+            if dir == "ops_processes" and not (path.is_dir() and re.fullmatch(r"op_[a-zA-Z0-9_]+", path.name)):
+                continue
+            if process_dir and dir != "ops_processes" and not (path.is_file() and path.name == "output.log"):
+                continue
+            if not dir and path.name not in _DIRS | _TOP_FILES | {"ops_processes"}:
                 continue
             info = path.stat()
             if stat.S_ISDIR(info.st_mode):

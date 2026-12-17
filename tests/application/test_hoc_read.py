@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -357,3 +358,61 @@ def test_run_config_compares_typed_values_before_masking_paths(tmp_path, monkeyp
     assert "private-" not in str(result) and str(target) not in str(result)
     assert service.manifest("run_a")["phases"]["requirement"]["config"]["values"][repo] == "../conduit"
     assert service.run_config("run_b") == {"known": False}
+
+def test_rerun_commit_choices_use_git_history_and_engine_rules(ops, tmp_path, monkeypatch):
+    from sdlc_harness.workspaces.agent_worktrees import AgentWorktrees
+
+    original, run = ops
+    service = HocReadService(original.root, original.locations.values(), runtime_root=run.parent.parent)
+    h = tmp_path / "worktree"
+    h.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(h), "-c", "user.name=Test", "-c", "user.email=test@localhost",
+                                        "-c", "commit.gpgsign=false", *args], text=True).strip()
+
+    def commit(path, subject):
+        dest = h / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(subject)
+        git("add", path)
+        git("commit", "-qm", subject)
+        return git("rev-parse", "HEAD")
+
+    assert service.rerun_commits(run.name, "qa") == {"kind": "qa", "available": False, "commits": []}
+    write(run / "state.json", {"allowed_next_actions": ["rerun_qa", "rerun_ux"]})
+    write(original.root / "two/runs/run_b/state.json", {"allowed_next_actions": ["rerun_qa"]})
+    assert not service.rerun_commits("run_b", "qa")["available"]
+    monkeypatch.setattr(AgentWorktrees, "root", lambda self, agent: h)
+    git("init", "-q")
+    base = commit("product.txt", "base")
+    product = commit("product.txt", "feature")
+    sq = commit("tests/qa/check.txt", "journey")
+    ux = commit("ui.txt", "H-OC ux-refine")
+    write(run / "hoc_execution/flow_v1.json", {"qa_done": True, "ux_epoch": 1})
+    write(run / "hoc_execution/qa_evidence_v1.json", {"status": "passed", "head": sq})
+
+    for kind, valid in [("qa", {sq, product}), ("ux", {ux, sq})]:
+        result = service.rerun_commits(run.name, kind)
+        assert result["available"] and result["kind"] == kind
+        assert [row["sha"] for row in result["commits"]] == [ux, sq, product, base]
+        assert {r["sha"] for r in result["commits"] if r["valid"]} == valid
+        for row in result["commits"]:
+            assert row["sha"].startswith(row["short"]) and row["subject"] and row["committed_at"]
+            assert bool(row["reason"]) != row["valid"]
+
+
+def test_process_files_only_expose_masked_log(ops):
+    service, run = ops
+    directory = run / "ops_processes/op_1"
+    directory.mkdir(parents=True)
+    (directory / "output.log").write_text("secret: fake-api-token")
+    (directory / "job.json").write_text("{}")
+    (directory / "result.json").write_text("{}")
+    assert [r["name"] for r in service.list_files(run.name, "ops_processes")["files"]] == ["op_1"]
+    assert [r["name"] for r in service.list_files(run.name, "ops_processes/op_1")["files"]] == ["output.log"]
+    raw, mime = service.read_file(run.name, "ops_processes/op_1/output.log")
+    assert mime.startswith("text/plain") and b"fake-api-token" not in raw
+    for name in ("job.json", "result.json", "../op_1/output.log"):
+        with pytest.raises(HarnessError):
+            service.read_file(run.name, "ops_processes/op_1/" + name)

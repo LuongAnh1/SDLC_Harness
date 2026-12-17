@@ -294,7 +294,7 @@ class _Lane:
         self.tests = set()
         self.outputs = set()
         self.worker = CodexWorker(settings, run_id=run_id, model=pins["model"], effort=pins["effort"],
-                                  reviewer_model=pins["reviewer_model"], reviewer_effort=pins["reviewer_effort"])
+                                  reviewer_model=pins["reviewer_model"], reviewer_effort=pins["reviewer_effort"], check_stop=False)
 
     def _set_status(self, status: str, **fields) -> dict:
         progress = lane_state(status, step=self.step, **fields)

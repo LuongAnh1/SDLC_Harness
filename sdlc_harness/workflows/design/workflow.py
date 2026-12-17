@@ -34,7 +34,7 @@ from .flow import DESIGN_FLOW_VERSION, TRACE_ARTIFACT as HOC_DESIGN_TRACE, run_m
 # H-OC runs: these statuses mean the Markdown design flow may resume from its record.
 _HOC_DESIGN_RESUMABLE = frozenset({"design_paused", "design_investigating"})
 # Transport and environment failures pause (continue_run retries the same turn); everything else blocks fail-closed.
-_HOC_DESIGN_PAUSE_CODES = frozenset({"llm_transport_failed", "run_workspace_locked"})
+_HOC_DESIGN_PAUSE_CODES = frozenset({"llm_transport_failed", "run_stop_requested", "run_workspace_locked"})
 
 ALLOWED_DESIGN_PAUSED_ACTIONS = [
     "continue_run",
@@ -204,6 +204,7 @@ class HocDesignWorkflow(DesignWorkflowState):
                     "summary_for_user": (
                         f"Design LLM {exc.progress['review_stage']} {exc.progress['call_id']} chờ anh duyệt."
                         if isinstance(exc, LlmStepReviewRequired)
+                        else "Đã dừng theo yêu cầu của owner. Chạy tiếp bằng continue_run." if exc.error_code == "run_stop_requested"
                         else f"Design tạm dừng: {exc.message}" if paused else f"Design bị chặn: {exc.message}"
                     ),
                 }

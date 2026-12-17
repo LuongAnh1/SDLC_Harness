@@ -232,14 +232,18 @@ Trang ops cho run H-OC ở `http://127.0.0.1:7788/ops`:
 | Prompt | Prompt Phase 1–3: lưu bản sửa (mỗi lần lưu là một phiên bản), chọn bản dùng cho run mới, so với bản mặc định, xuất ra file trong repo |
 | Cấu hình | Xem và sửa cấu hình runtime theo phase; so giá trị một run đã ghim với cấu hình hiện tại |
 
-Tab **Hành động** của một run: trả lời câu hỏi Phase 1, duyệt checkpoint (phải gõ "duyệt" hoặc "approve") và owner
-action ngắn có lý do (`resume_execution`, `restart_execution`, `restart_plan`, `rerun_qa_review`, `adjust_budget`).
+Tab **Hành động** hiển thị các thao tác run đang cho phép. Có thể trả lời câu hỏi Phase 1, gõ "duyệt" hoặc "approve"
+để duyệt checkpoint, chạy công đoạn kế tiếp bằng `continue_run`, hoặc chọn commit và ghi lý do để chạy lại QA/UX.
+Bảng thao tác hiển thị trạng thái, PID và liên kết tới log của từng tiến trình.
 
 - Chỉ run thuộc runtime root của server mới thao tác được; run ở root khác chỉ xem. Cách bật server cho một root ở
   dưới.
-- Trả lời câu hỏi và duyệt (trừ duyệt cuối) cho Codex chạy tiếp ngay trong tiến trình server. Tắt server giữa chừng là
-  ngắt run; chạy lại bằng `continue-run`.
-- `continue-run`, `rerun-qa`, `rerun-ux`, `acceptance-lane` vẫn chạy bằng CLI.
+- Action dài chạy thành tiến trình riêng. Tắt server thì run vẫn chạy. Khi bật lại, server tiếp tục theo dõi.
+  Log nằm ở `runs/<id>/ops_processes/<op>/output.log`.
+- **Dừng sau lượt này** cho lượt Codex đang chạy làm xong và dừng trước lượt kế tiếp. Dùng được cả với run chạy bằng CLI.
+  Luồng nghiệm thu (`acceptance-lane`) bỏ qua yêu cầu này: dừng nó bằng **Dừng ngay** rồi chạy lại với `--resume`.
+- **Dừng ngay** kết thúc cả cây tiến trình do trang mở. Tiếp tục bằng `continue_run`, hoặc chạy lại SQ/SU bằng
+  `rerun_qa`/`rerun_ux`. Thao tác `acceptance-lane` vẫn dùng CLI hoặc API.
 
 Trang Cấu hình ghi file cấu hình runtime. Trang Prompt ghi kho prompt và có thể xuất bản sửa vào file prompt mặc định
 trong repo (tự xem diff rồi commit).

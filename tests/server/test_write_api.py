@@ -60,6 +60,10 @@ class WriteApiTests(unittest.TestCase):
         )
         self.env.start()
         self.read_service = ApplicationReadService(root=self.root, runtime_root=self.runtime_root)
+        # These tests capture the translated application commands. Child dispatch has separate process tests.
+        dispatch = patch("sdlc_server.operations.process.PROCESS_ACTIONS", frozenset())
+        dispatch.start()
+        self.addCleanup(dispatch.stop)
         self.recording_service = RecordingService(secret=self.token, root=self.root)
         self.manager = OperationManager(
             store=OperationStore(runtime_root=self.runtime_root),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -853,3 +854,33 @@ def test_find_codex_uses_path_then_the_windows_install_location(monkeypatch, tmp
     assert codex._find_codex() == str(fallback)
     fallback.unlink()
     assert codex._find_codex() is None
+
+@pytest.mark.parametrize("condition", ["current", "corrupt", "stale"])
+def test_stop_request_before_codex_turn(worker, monkeypatch, condition):
+    transport, root = worker
+    run = transport.store.run_dir(RUN)
+    run.mkdir(parents=True, exist_ok=True)
+    stamp = "2000-01-01T00:00:00Z" if condition == "stale" else datetime.now(timezone.utc).isoformat()
+    content = "{" if condition == "corrupt" else json.dumps({"requested_at": stamp, "reason": "pause"})
+    request = run / "stop_request.json"
+    request.write_text(content, encoding="utf-8")
+    calls = fake_turn(monkeypatch, [started(), completed()])
+    if condition in {"current", "corrupt"}:
+        for _ in range(2):
+            with pytest.raises(HarnessError) as exc:
+                transport.turn(role="agent-1", root=root, task="prompt", timeout=2)
+            assert exc.value.error_code == "run_stop_requested"
+        assert not calls and not (run / "artifacts").exists()
+        assert request.read_text() == content
+        if condition == "current":
+            from sdlc_harness.workflows.acceptance.lane import _Lane
+            settings = load_settings(root=transport.store.repo_root, runtime_root=transport.store.runtime_root)
+            lane = _Lane(settings, transport.store, RUN, dict(target="x", model="m", effort="high",
+                         reviewer_model="m", reviewer_effort="high"))
+            lane.worker.turn(role="agent-1", root=root, task="prompt", timeout=2)
+            assert len(calls) == 1 and request.read_text() == content
+    else:
+        transport.turn(role="agent-1", root=root, task="prompt", timeout=2)
+        assert len(calls) == 1
+        archived, = (run / "audit").glob("stop_request_*_stale.json")
+        assert archived.read_text() == content and not request.exists()

@@ -5,6 +5,21 @@ export const tabs = { overview: "Tổng quan", actions: "Hành động", require
 const phaseNames = { requirement: "Requirement", design: "Design", plan: "Plan", execution: "Thực thi" };
 const phaseStates = { done: "Đã xong", current: "Hiện tại", not_started: "Chưa bắt đầu" };
 
+const clock = value => new Date(value).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+
+export function stopMessage(mode, pid) {
+  return mode === "now" ? `Giết tiến trình ${pid} và mọi tiến trình con (Codex, Docker, Playwright). Lượt đang chạy mất phần dở. Sau đó chạy tiếp bằng continue_run; nếu đang ở SQ hoặc SU thì rerun_qa hoặc rerun_ux.` :
+    "Run dừng trước lượt Codex kế tiếp; lượt đang chạy được làm xong. Chạy tiếp bằng continue_run.";
+}
+
+export function stopControls(run) {
+  const process = run.active_process, request = run.stop_request;
+  return html`${process || run.run_locked ? html`<p>${process ? html`Đang chạy <code>${process.command}</code> từ ${clock(process.started_at)} (tiến trình ${process.pid}) · ${fileLink(run.run_id, process.log, "Xem log")}` : "Đang chạy ngoài trang (CLI)"}</p>` : ""}
+    ${request ? html`<p role="status">Đã yêu cầu dừng lúc ${clock(request.requested_at)}: ${request.reason}. Run dừng khi lượt Codex đang chạy xong.</p>` : ""}
+    ${run.writable && run.run_locked && !request && process?.command !== "acceptance_lane" ? html`<button data-stop="after_turn">Dừng sau lượt này</button>` : ""}
+    ${run.writable && process ? html`<button data-stop="now">Dừng ngay</button>` : ""}`;
+}
+
 export function header(ctx, run) {
   const fields = [["Phase / Stage", [run.current_phase, run.stage].filter(Boolean).join(" / ")],
     ["Checkpoint đang chờ", checkpoint(run.pending_checkpoint)], ["Khóa run", run.run_locked ? "Harness đang giữ khóa" : "Đang rảnh"],
@@ -13,7 +28,7 @@ export function header(ctx, run) {
     <div class="title-line"><h1>${run.use_case || "Run"}</h1><span class="chip">${run.status}</span></div>
     <p class="mono subtitle">${run.run_id} · ${run.dataset}</p>
     <dl class="facts">${fields.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>
-    <p class="actions"><strong>Hành động được phép</strong> ${(run.allowed_next_actions || []).join(" · ") || "—"}
+    ${stopControls(run)}<p class="actions"><strong>Hành động được phép</strong> ${(run.allowed_next_actions || []).join(" · ") || "—"}
     ${run.writable && run.pending_checkpoint ? html`<a href="${href(ctx.id, "actions")}">Việc chờ anh →</a>` : ""}</p>`);
   ctx.show("tabs", html`${Object.entries(tabs).map(([key, label]) => html`<a aria-current="${ctx.tab === key ? "page" : "false"}"
     aria-label="${label}" href="${href(ctx.id, key)}">${label}</a>`)}`);

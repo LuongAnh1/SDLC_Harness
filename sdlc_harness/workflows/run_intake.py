@@ -350,7 +350,7 @@ class RunIntake:
             self.store.write_state(state)
             return self._status_response(state, created_new_run=not resume)
         if exc.error_code in {
-            "llm_transport_failed",
+            "llm_transport_failed", "run_stop_requested",
             "workspace_fetch_failed",
             "workspace_creation_failed",
             "target_repo_codegraph_failed",
@@ -365,6 +365,7 @@ class RunIntake:
                     "pending_checkpoint": None,
                     "allowed_next_actions": list(ALLOWED_REQUIREMENT_DRAFTING_ACTIONS),
                     "summary_for_user": (
+                        "Đã dừng theo yêu cầu của owner. Chạy tiếp bằng continue_run." if exc.error_code == "run_stop_requested" else
                         f"Requirement tạm dừng: {exc.message} "
                         "Có thể dùng continue_run để tiếp tục trên cùng run."
                     ),

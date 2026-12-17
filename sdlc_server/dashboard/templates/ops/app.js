@@ -4,7 +4,7 @@ import { evalPage, evalTab } from "./eval.js";
 import { promptsPage } from "./prompts.js";
 import { configPage } from "./config.js";
 import { runs } from "./runs.js";
-import { header, manifest, overview, tabs } from "./run.js";
+import { header, manifest, overview, stopMessage, tabs } from "./run.js";
 import { cost } from "./cost.js";
 import { journal, journalState } from "./journal.js";
 import { turns } from "./turns.js";
@@ -192,6 +192,31 @@ async function refresh(selectionOnly = false) {
   }
 }
 
+const stopping = new Set();
+byId("heading").addEventListener("click", async event => {
+  const mode = event.target.closest("button[data-stop]")?.dataset.stop;
+  if (!mode || !lastHeader) return;
+  const { run_id, active_process } = lastHeader;
+  if (stopping.has(run_id)) return;
+  const warning = stopMessage(mode, active_process?.pid);
+  const reason = window.prompt(warning + "\nLý do dừng (1–500 ký tự)")?.trim();
+  if (!reason) return;
+  if (reason.length > 500) {
+    window.alert("Lý do dài tối đa 500 ký tự.");
+    return;
+  }
+  if (!window.confirm(warning + "\n" + run_id + " · " + reason)) return;
+  stopping.add(run_id);
+  try {
+    await writeJson("POST", "/runs/" + encodeURIComponent(run_id) + "/stop", { mode, reason },
+      mode === "now" ? { "If-Match": '"' + active_process.operation_id + '"' } : {});
+  } catch (err) {
+    window.alert(err.message);
+  } finally {
+    stopping.delete(run_id);
+    refresh();
+  }
+});
 byId("refresh").onclick = () => refresh();
 byId("token").onclick = tokenDialog;
 byId("cancel").onclick = () => auth.close();

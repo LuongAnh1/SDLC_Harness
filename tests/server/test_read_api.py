@@ -518,6 +518,30 @@ class HttpReadApiTests(ReadApiFixture):
         payload = json.loads(body.decode("utf-8")) if body else None
         return response.status, dict(response.headers), payload
 
+    def test_stop_route_requires_token_and_cli_lock(self):
+        base = "/api/v1/runs/" + self.run_id
+
+        def stop(mode, reason, token):
+            return self.request(base + "/stop", method="POST", token=token,
+                                headers={"Content-Type": "application/json"},
+                                data=json.dumps({"mode": mode, "reason": reason}).encode())
+
+        self.assertEqual(stop("now", "pause", None)[0], 401)
+        for mode, reason in [("later", "x"), ("now", " "), ("after_turn", "x" * 501)]:
+            status, _, error = stop(mode, reason, self.api_token)
+            self.assertEqual((status, error["error_code"]), (400, "invalid_request"))
+        self.assertEqual(stop("after_turn", "x", self.api_token)[2]["error_code"], "run_not_running")
+        with self.store.run_lock(self.run_id):
+            self.assertEqual(stop("now", "x", self.api_token)[2]["error_code"], "run_process_not_found")
+            for reason in ("pause", "changed reason"):
+                status, _, body = stop("after_turn", reason, self.api_token)
+                self.assertEqual(status, 200)
+                self.assertEqual(body["stop_request"]["requested_by"], "owner")
+            header = self.request(base + "/hoc", token=self.api_token)[2]
+            self.assertIsNone(header["active_process"])
+            self.assertEqual(header["stop_request"]["reason"], "changed reason")
+            self.assertEqual(header["stop_request"]["version"], "stop_request_v1")
+
     def test_health_is_unauthenticated_and_declares_slice_capabilities(self) -> None:
         status, headers, payload = self.request("/api/v1/health")
 

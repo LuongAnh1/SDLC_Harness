@@ -336,6 +336,19 @@ def test_worker_transport_failure_leaves_turn_resumable(run, role):
     assert not store.read_state(RUN)["hoc_call_active"]
 
 
+def test_owner_stop_in_execution_leaves_turn_resumable(run):
+    execute, _, _, _, _, _, fakes = run
+
+    def stop(*args):
+        raise HarnessError("run_stop_requested", "pause")
+
+    fakes["turn"] = stop
+    result = execute("approve-checkpoint")
+    assert result["status"] == RUNNING and "continue_run" in result["allowed_next_actions"]
+    assert result["last_error"]["error_code"] == "run_stop_requested"
+    assert result["summary_for_user"] == "Đã dừng theo yêu cầu của owner. Chạy tiếp bằng continue_run."
+
+
 def test_non_transport_worker_failure_blocks_and_is_persisted(run):
     execute, _, _, _, _, _, fakes = run
 
@@ -572,6 +585,13 @@ def test_rerun_qa_starts_a_new_sa_epoch_and_bundles_the_lane(run, monkeypatch):
     assert (audit / flow.acceptance.EVIDENCE_JSON).is_file()
     assert (audit / "sa" / "sa-0" / report.name).read_bytes() == b"{}"
     assert GIT(root, "bundle", "list-heads", str(audit / "acceptance.bundle")).split()[0] == GIT(root, "rev-parse", "HEAD")
+
+
+def test_stopped_sq_uses_current_head_before_passing_evidence_exists(workspace, tmp_path):
+    worktrees, _, h, _ = workspace
+    head, sq_head = wiring.HocExecutionWorkflow._rerun_heads(
+        worktrees, h, tmp_path, RUN, "qa", {}, {"final_review_done": True, "ux_epoch": 1})
+    assert head == GIT(h, "rev-parse", "HEAD") and sq_head is None
 
 
 @pytest.mark.parametrize("blocked", [False, True])

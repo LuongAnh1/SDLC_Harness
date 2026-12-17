@@ -58,13 +58,13 @@ def run_bounded(
     return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 
-def kill_process_tree(process: subprocess.Popen[str]) -> None:
+def kill_process_group(pid: int) -> None:
     if os.name == "nt":
         # shortcut: taskkill /T follows parent PIDs, so a descendant whose parent already exited
         # escapes it; use a Job Object if verification ever leaks such processes.
         try:
             subprocess.run(
-                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
                 capture_output=True,
                 timeout=_KILL_GRACE_SECONDS,
                 check=False,
@@ -73,9 +73,13 @@ def kill_process_tree(process: subprocess.Popen[str]) -> None:
             pass
     else:
         try:
-            os.killpg(process.pid, signal.SIGKILL)
+            os.killpg(pid, signal.SIGKILL)
         except OSError:
             pass
+
+
+def kill_process_tree(process: subprocess.Popen[str]) -> None:
+    kill_process_group(process.pid)
     try:
         process.kill()
     except OSError:

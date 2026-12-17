@@ -14,10 +14,10 @@ import json
 from pathlib import Path
 import re
 from threading import RLock
-import time
 from uuid import uuid4
 
 from sdlc_harness.core.errors import HarnessError
+from sdlc_harness.core.files import retry_sharing
 from sdlc_harness.storage.runtime_readme import ensure_runtime_readme
 
 
@@ -160,7 +160,7 @@ class OperationStore:
         interrupted: list[str] = []
         now = utc_now_iso()
         for record in self.list_operations():
-            if record.get("status") not in NONTERMINAL_OPERATION_STATUSES:
+            if record.get("status") not in NONTERMINAL_OPERATION_STATUSES or record.get("process"):
                 continue
             record.update(
                 {
@@ -209,14 +209,7 @@ class OperationStore:
                     json.dumps(value, ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
                 )
-                for attempt in range(20):
-                    try:
-                        temp_path.replace(path)
-                        break
-                    except PermissionError:
-                        if attempt == 19:
-                            raise
-                        time.sleep(0.01)
+                retry_sharing(lambda: temp_path.replace(path))
         except OSError as exc:
             raise HarnessError("operation_store_failed", "Operation state could not be persisted.") from exc
         finally:

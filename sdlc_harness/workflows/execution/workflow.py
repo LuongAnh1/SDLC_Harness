@@ -247,8 +247,7 @@ class HocExecutionWorkflow:
                 cleanup_staged_sources(h)
             marker = state.get("hoc_ux_rerun")
             if marker is None:
-                sq = self._sq_head(execution, run_id, acceptance=_uses_sa(state))
-                head = worktrees._git(h, "rev-parse", "HEAD").stdout.decode().strip()
+                head, sq = self._rerun_heads(worktrees, h, execution, run_id, "ux", state, record)
                 target = self._ux_rerun_target(worktrees, h, head, sq, from_commit or head, run_id)
                 if (state["status"] in {_FINAL_REVIEW, "hoc_execution_approved"}
                         and worktrees._git(h, "status", "--porcelain").stdout.strip()):
@@ -284,6 +283,16 @@ class HocExecutionWorkflow:
             })
             self._running(state)
         return self._advance(run_id)
+
+    @classmethod
+    def _rerun_heads(cls, worktrees, h, execution, run_id, kind, state, record):
+        sa = _uses_sa(state)
+        sq = cls._sq_head(execution, run_id, acceptance=sa) if kind == "ux" else None
+        head = worktrees._git(h, "rev-parse", "HEAD").stdout.decode().strip()
+        if kind == "qa" and record.get("acceptance_head" if sa else "qa_done") and "ux_epoch" in record:
+            sq = cls._sq_head(execution, run_id, acceptance=sa)
+            cls._ux_rerun_target(worktrees, h, head, sq, sq, run_id)
+        return head, sq
 
     @staticmethod
     def _sq_head(execution, run_id, *, acceptance=False):
@@ -382,11 +391,7 @@ class HocExecutionWorkflow:
             if not marker:
                 if not (record.get("execution_ready") or stopped_in_sq):
                     raise HarnessError("qa_rerun_unavailable", "The H-OC checkpoint is incomplete.", run_id=run_id)
-                head = worktrees._git(h, "rev-parse", "HEAD").stdout.decode().strip()
-                completed = record.get("acceptance_head" if sa else "qa_done")
-                sq = self._sq_head(execution, run_id, acceptance=sa) if completed and "ux_epoch" in record else None
-                if sq:
-                    self._ux_rerun_target(worktrees, h, head, sq, sq, run_id)
+                head, sq = self._rerun_heads(worktrees, h, execution, run_id, "qa", state, record)
                 target = self._qa_rerun_target(worktrees, h, sq or head, from_commit, run_id) if from_commit else None
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
                 marker = {"from_status": state["status"], "reason": reason.strip(), "h_from": head,
@@ -641,12 +646,13 @@ class HocExecutionWorkflow:
         state["hoc_call_active"] = False
         if result is not None:
             state["latest_artifacts"].update({f"hoc_{key}": ref for key, ref in result.artifacts.items()})
-        if failure is not None and failure.error_code == "llm_transport_failed":
+        if failure is not None and failure.error_code in {"llm_transport_failed", "run_stop_requested"}:
             actions = state.get("allowed_next_actions", _RUN_ACTIONS)
             if self.can_rerun_ux(state) and "rerun_ux" not in actions:
                 actions = [*actions, "rerun_ux"]
             return self._update(state, last_error=failure.to_response(), allowed_next_actions=actions,
-                                summary_for_user="Worker bị gián đoạn. Anh có thể tiếp tục lượt đang dở.")
+                                summary_for_user=("Đã dừng theo yêu cầu của owner. Chạy tiếp bằng continue_run." if failure.error_code == "run_stop_requested"
+                                                  else "Worker bị gián đoạn. Anh có thể tiếp tục lượt đang dở."))
         known_results = {"base_done", "wave_done", "integration_done", "base_review_pending",
                          "final_review_done", "execution_review_pending"}
         if failure is None and result.status not in known_results | {"stopped"}:

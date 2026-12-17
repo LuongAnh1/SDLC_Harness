@@ -213,7 +213,7 @@ class HocPlanWorkflow(PlanWorkflowState):
         except LlmStepReviewRequired as exc:
             return self._pause_for_plan_step_review(run_id=run_id, progress=exc.progress)
         except HarnessError as exc:
-            transient = exc.error_code == "llm_transport_failed"
+            transient = exc.error_code in {"llm_transport_failed", "run_stop_requested"}
             state = self.store.read_state(run_id)
             state.update(
                 {
@@ -225,6 +225,7 @@ class HocPlanWorkflow(PlanWorkflowState):
                     "allowed_next_actions": ["continue_run", "get_status", "cancel_run"] if transient
                     else ["get_status", "cancel_run"],
                     "summary_for_user": (
+                        "Đã dừng theo yêu cầu của owner. Chạy tiếp bằng continue_run." if exc.error_code == "run_stop_requested" else
                         f"Plan H-OC tạm dừng (lỗi truyền tải): {exc.message}" if transient
                         else f"Plan H-OC bị chặn: {exc.message}"
                     ),

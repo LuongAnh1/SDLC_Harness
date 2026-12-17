@@ -349,7 +349,7 @@ test("turn detail shows the sent prompt as text, or says the turn kept none", as
   assert.match(String(await turns(ctx({ id: "a_1", role: "a", files: {} }))), /Lượt này không lưu prompt/);
 });
 
-const { actionContent, answerSummary, approvalMatches } = await import(opsModule("actions.js"));
+const { actionContent, answerSummary, approvalMatches, shortArguments } = await import(opsModule("actions.js"));
 const ownerQuestions = [
   { id: "Q-1", question: "Có <b>nháp</b>?", category: "<scope>", proposed_blocking: true, recommended_option: "A",
     options: [{ key: "A", answer: "Có" }, { key: "B", answer: "<Chưa>" }] },
@@ -390,7 +390,7 @@ test("renders escaped owner questions, restores choices and text, and isolates r
   assert.match(body, /value="A" checked>[\s\S]*đề xuất/);
   assert.match(body, /Cần trả lời: Q-3/);
   assert.match(body, /Gợi ý: Bản nháp/);
-  assert.doesNotMatch(body, /data-action="continue_run"|id="other-Q-4" value="" checked/);
+  assert.doesNotMatch(body, /id="other-Q-4" value="" checked/);
   draft.set("choice-Q-1", "B");
   draft.set("choice-Q-3", "");
   draft.set("text-Q-3", "<Tên mới>");
@@ -430,7 +430,7 @@ test("shows only permitted short actions and requires a reason and an integer re
   const render = () => String(actionContent(pending, [], draft));
   assert.match(render(), /disabled>Gửi adjust_budget/);
   assert.match(render(), /disabled>Gửi restart_plan/);
-  assert.doesNotMatch(render(), /data-action="(?:rerun_qa|resume_execution|restart_execution|rerun_qa_review|approve_checkpoint|answer_markdown_questions)"/);
+  assert.doesNotMatch(render(), /data-action="(?:resume_execution|restart_execution|rerun_qa_review|approve_checkpoint|answer_markdown_questions)"/);
   draft.set("limit", "0");
   draft.set("budget_id", "hoc_ux_repairs");
   assert.doesNotMatch(render(), /disabled>Gửi adjust_budget/);
@@ -438,7 +438,55 @@ test("shows only permitted short actions and requires a reason and an integer re
   const busy = String(actionContent(pending, [{ command: "restart-plan", operation_status: "running", error_code: "<mã>" }],
     draft, "restart-plan"));
   assert.match(busy, /Đang chạy restart-plan/);
-  assert.match(busy, /tắt server là ngắt/);
+  assert.match(busy, />server</);
   assert.match(busy, /&lt;mã&gt;/);
   assert.match(busy, /disabled>Gửi adjust_budget/);
+});
+
+const { stopControls, stopMessage } = await import(opsModule("run.js"));
+
+test("stop controls follow the run lock, process owner and pending request", () => {
+  const run = { run_id: "r", writable: true, run_locked: true };
+  assert.match(String(stopControls(run)), /ngoài trang \(CLI\).*Dừng sau lượt này/s);
+  assert.doesNotMatch(String(stopControls(run)), /Dừng ngay/);
+  assert.doesNotMatch(String(stopControls({ ...run, writable: false })), /<button/);
+  assert.doesNotMatch(String(stopControls({ ...run, run_locked: false })), /<button/);
+  run.active_process = { command: "continue_run", pid: 345, started_at: 0, log: "ops_processes/op_1/output.log" };
+  assert.match(String(stopControls(run)), /continue_run.*345.*Xem log.*Dừng sau lượt này.*Dừng ngay/s);
+  run.stop_request = { requested_at: 0, reason: "<nghỉ>" };
+  assert.match(String(stopControls(run)), /Đã yêu cầu dừng.*&lt;nghỉ&gt;.*Dừng ngay/s);
+  assert.doesNotMatch(String(stopControls(run)), /Dừng sau lượt này/);
+  delete run.stop_request;
+  run.active_process.command = "acceptance_lane";
+  run.run_locked = false;
+  assert.doesNotMatch(String(stopControls(run)), /Dừng sau lượt này/);
+  assert.match(String(stopControls(run)), /Dừng ngay/);
+  assert.match(stopMessage("now", 345), /345.*mọi tiến trình con.*mất phần dở.*continue_run.*rerun_qa.*rerun_ux/);
+  assert.match(stopMessage("after_turn"), /trước lượt Codex kế tiếp.*được làm xong.*continue_run/);
+});
+
+test("rerun forms accept only listed valid commits and show the operation process", () => {
+  const actions = ["continue_run", "rerun_qa", "rerun_ux"];
+  const pending = { writable: true, run_id: "r", allowed_next_actions: actions, process_actions: actions };
+  const commits = [{ sha: "123", short: "123", subject: "QA", valid: true },
+    { sha: "456", short: "456", subject: "Product", valid: false, reason: "would drop product code" }];
+  const reruns = Object.fromEntries(actions.slice(1).map(a => [a, { available: true, commits }]));
+  const draft = new Map();
+  const history = [{ operation_status: "interrupted", error_code: "operation_killed", process: { pid: 42, log: "ops_processes/op_1/output.log" } }];
+  const body = String(actionContent(pending, history, draft, "", "", null, reruns));
+  assert.match(body, /data-action="continue_run".*Chạy công đoạn tiếp theo, gọi Codex thật, có thể lâu/s);
+  assert.match(body, /Chạy nền \(tiến trình riêng\)/);
+  assert.match(body, /Tiến trình.*đã dừng ngay.*42.*path=ops_processes%2Fop_1%2Foutput.log/s);
+  assert.match(body, /Giữ H như hiện tại.*value="456"\s+disabled.*would drop product code/s);
+  assert.deepEqual(shortArguments("continue_run", draft), {});
+  for (const action of actions.slice(1)) {
+    assert.match(body, new RegExp('select name="commit-' + action + '"'));
+    assert.equal(shortArguments(action, draft, reruns), null);
+    draft.set("reason-" + action, "  chạy lại ");
+    assert.deepEqual(shortArguments(action, draft, reruns), { reason: "chạy lại" });
+    for (const sha of ["456", "unknown", "123"]) {
+      draft.set("commit-" + action, sha);
+      assert.deepEqual(shortArguments(action, draft, reruns), sha === "123" ? { reason: "chạy lại", from_commit: sha } : null);
+    }
+  }
 });

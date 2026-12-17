@@ -41,13 +41,14 @@ from sdlc_harness.events import DEFAULT_EVENT_LIMIT, MAX_EVENT_LIMIT
 from sdlc_harness.core.config import Settings, load_settings, repo_root
 from sdlc_harness.core.errors import HarnessError
 from .operations import OperationManager, OperationStore
+from .operations.process import PROCESS_ACTIONS
 from .dashboard.frontend import read_dashboard_asset
 from sdlc_harness.workflows.retirement import require_run_command_allowed
 
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
 _RUN_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)$")
-_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/phases/[^/]+|/diff|/stages|/pending|/journal|/turns(?:/[^/]+)?)?|cost|manifest|config|eval|files(?:/.+)?)")
+_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/phases/[^/]+|/diff|/stages|/pending|/rerun-commits|/journal|/turns(?:/[^/]+)?)?|cost|manifest|config|eval|files(?:/.+)?)")
 _PROMPT_READ_ROUTE = re.compile(r"/api/v1/prompts(?:/([^/]+)(?:/versions/([^/]+))?)?")
 _PROMPT_POST_ROUTE = re.compile(r"/api/v1/prompts/([^/]+)/(versions|export)")
 _PROMPT_ACTIVE_ROUTE = re.compile(r"/api/v1/prompts/([^/]+)/active")
@@ -303,6 +304,8 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
             route = match[2]
             if route == "hoc/journal":
                 result = service.journal(run_id, **self._ops_query(query, {"cursor", "type", "stage", "limit"}))
+            elif route == "hoc/rerun-commits":
+                result = service.rerun_commits(run_id, self._ops_query(query, {"kind"}).get("kind"))
             elif route == "hoc/diff":
                 args = self._ops_query(query, {"a", "b"})
                 if not args.get("a") or not args.get("b"):
@@ -325,6 +328,10 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
                             "cost": service.cost, "manifest": service.manifest, "config": service.run_config,
                             "eval": self.server.eval_read.scorecard}
                     result = read[route](run_id)
+                    if route == "hoc":
+                        result["active_process"] = self.server.operation_manager.active_process(run_id) if result["writable"] else None
+                    elif route == "hoc/pending":
+                        result["process_actions"] = sorted(PROCESS_ACTIONS.intersection(result["allowed_next_actions"]))
         self._write_json(200, result)
         return True
 
@@ -364,6 +371,21 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/v1/config/reset":
                 self._write_json(200, self._reset_config(body))
+                return
+            stop = re.fullmatch(r"/api/v1/runs/([^/]+)/stop", path)
+            if stop:
+                _require_fields(body, allowed={"mode", "reason", "requested_by"}, required={"mode", "reason"})
+                mode = _required_text(body, "mode")
+                reason = _required_text(body, "reason")
+                if mode not in ("after_turn", "now") or len(reason) > 500:
+                    raise HarnessError("invalid_request", "Invalid stop mode or reason (maximum 500 characters).")
+                owner = _required_text(body, "requested_by") if "requested_by" in body else "owner"
+                hoc = self.server.hoc_read
+                run = hoc._find(unquote(stop[1]))
+                if not hoc._writable(run):
+                    raise HarnessError("run_read_only", "Run belongs to another runtime root.")
+                result = self.server.operation_manager.stop_run(run, mode, reason, owner, self.headers.get("If-Match"))
+                self._write_json(200, hoc._public(result, preview=False))
                 return
             idempotency_key = self.headers.get("Idempotency-Key", "")
             if path == "/api/v1/runs":
@@ -869,6 +891,9 @@ def _http_status_for_error(error_code: str) -> int:
         "idempotency_conflict",
         "run_ambiguous",
         "run_operation_in_progress",
+        "run_read_only",
+        "run_not_running",
+        "run_process_not_found",
         "run_action_locked",
         "source_action_locked",
         "config_busy",
