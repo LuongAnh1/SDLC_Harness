@@ -59,6 +59,7 @@ def ops(tmp_path, monkeypatch):
     write(artifacts / (prefix + "commands.jsonl"), [{"event": "item.started", "command": "test"}])
     write(artifacts / (prefix + "mcp.jsonl"), [{"tool": "snapshot"}])
     (artifacts / (prefix + "stderr.txt")).touch()
+    (artifacts / (prefix + "prompt.txt")).write_text("Sent <prompt>", encoding="utf-8")
     return HocReadService(root=tmp_path, runtime_roots=roots), run
 
 
@@ -108,6 +109,7 @@ def test_journal_turns_cost_and_file(ops):
     turn = service.turn("run_a", row["id"])
     assert turn["commands"][0]["command"] == "test" and turn["mcp"][0]["tool"] == "snapshot"
     assert turn["stderr"] == "" and turn["g15_blocked"] is None and "measurement" not in turn
+    assert turn["prompt"] == "Sent <prompt>" and row["files"]["prompt.txt"].endswith("_prompt.txt")
     assert turn["truncated"] and "fake-atlassian-token" not in turn["answer"]
     answer, mime = service.read_file("run_a", row["files"]["answer.txt"])
     assert mime.startswith("text/plain") and len(answer) > MAX_TEXT and b"fake-atlassian-token" not in answer

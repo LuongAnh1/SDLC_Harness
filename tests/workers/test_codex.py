@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -266,6 +267,27 @@ def test_a_continuation_replaces_the_task_only_when_a_saved_thread_is_resumed(wo
     calls = fake_turn(monkeypatch, [started(), completed(320, 200, 30, 8)])
     transport.turn(role="qa-g1", root=root, task="Next task", timeout=10)
     assert calls[0][2] == "Next task"  # an ordinary next turn still sends its task
+
+
+def test_each_turn_keeps_the_exact_prompt_it_sends(worker, monkeypatch):
+    """Codex reads the task from a deleted spool, so the turn keeps its stdin beside the answer: written before Codex
+    starts (a stopped turn keeps it), and a resumed turn keeps the continuation it sent."""
+
+    transport, root = worker
+    calls = fake_turn(monkeypatch, [started(), completed()])
+    transport.turn(role="qa-g1", root=root, task="Việc đầy đủ\r\n{{X}}", timeout=10, continuation="Tiếp tục")
+    answer = calls[0][4]
+    assert answer.with_name(answer.name.replace("_answer.txt", "_prompt.txt")).read_bytes() == "Việc đầy đủ\r\n{{X}}".encode()
+    seen = []
+
+    def run(argv, *, root, task, timeout, on_line, stderr_path, env=None):
+        seen.append(stderr_path.with_name(stderr_path.name.replace("_stderr.txt", "_prompt.txt")).read_bytes())
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(codex, "_run_turn", run)
+    with pytest.raises(HarnessError):
+        transport.turn(role="qa-g1", root=root, task="Việc đầy đủ", timeout=10, continuation="Tiếp tục")
+    assert seen == ["Tiếp tục".encode()]
 
 
 def test_resume_requires_the_saved_thread_id(worker, monkeypatch):

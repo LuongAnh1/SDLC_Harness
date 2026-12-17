@@ -248,6 +248,8 @@ class CodexWorker:
         expected, previous = self._saved(session_name, root, mode, model=model, effort=effort)
         if expected and continuation:
             task = continuation
+        # Codex reads the task from a spool that is deleted: keep the exact stdin beside the answer (ops, evaluation).
+        answer.with_name(answer.name.replace("_answer.txt", "_prompt.txt")).write_bytes(task.encode("utf-8"))
         argv = [executable, "exec"]
         if expected:
             argv += ["resume", expected]

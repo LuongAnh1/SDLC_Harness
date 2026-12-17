@@ -16,6 +16,8 @@ export async function turns(ctx) {
   const commands = turn.commands ?? [];
   return html`<div class="turn-layout">${summary}<section class="sheet turn-detail"><h2>${turn.role}</h2>
     <p class="mono">${turn.id}</p><p>Lệnh bị G15 chặn · ${turn.g15_blocked ?? "Không rõ"}</p>
+    <details data-keep="turn-prompt"><summary>Prompt đã gửi</summary><pre>${turn.prompt ??
+      "Lượt này không lưu prompt (chạy trước khi Harness lưu prompt đã gửi)."}</pre></details>
     <h3>Câu trả lời</h3><pre>${turn.answer ?? "Chưa có câu trả lời."}</pre>
     <h3>Lệnh shell</h3>${commands.length ? table("Lệnh shell", ["Sự kiện", "Lệnh", "Mã thoát"],
       commands.map(c => [c.event, c.command, c.exit_code])) : empty("Chưa có lệnh shell.")}

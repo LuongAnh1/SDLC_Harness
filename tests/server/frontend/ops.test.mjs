@@ -289,3 +289,13 @@ test("prompt slot check compares sets, ignores lowercase and reports missing and
   assert.equal(slotCheck("no slots", []), "Chỗ điền: đủ");
   assert.equal(slotCheck("{{EXTRA_2}}", ["{{A}}"]), "Thiếu: {{A}}; Thừa: {{EXTRA_2}}");
 });
+
+const { turns } = await import(opsModule("turns.js"));
+
+test("turn detail shows the sent prompt as text, or says the turn kept none", async () => {
+  const ctx = turn => ({ id: "r", base: "/runs/r", params: new URLSearchParams("turn=a_1"),
+    json: async url => url.endsWith("/hoc/turns") ? { turns: [{ id: "a_1", role: "a", mtime: 0, files: {} }] } : turn });
+  const sent = String(await turns(ctx({ id: "a_1", role: "a", files: {}, prompt: "<b>Do it</b>" })));
+  assert.ok(sent.includes("<summary>Prompt đã gửi</summary><pre>&lt;b&gt;Do it&lt;/b&gt;</pre>"));
+  assert.match(String(await turns(ctx({ id: "a_1", role: "a", files: {} }))), /Lượt này không lưu prompt/);
+});

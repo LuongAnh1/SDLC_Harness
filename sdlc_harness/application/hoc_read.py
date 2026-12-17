@@ -24,7 +24,7 @@ _DIRS = {"artifacts", "hoc_execution", "hoc_execution_inputs", "requirement_exec
 _TOP_FILES = {"state.json", "events.jsonl"}
 _MIME = {".json": "application/json", ".jsonl": "application/x-ndjson", ".md": "text/markdown",
          ".txt": "text/plain", ".mmd": "text/plain", ".diff": "text/plain", ".log": "text/plain", ".html": "text/html", ".png": "image/png"}
-_TURN = re.compile(r"codex_(?P<role>[a-zA-Z0-9_-]+)_(?P<uid>[a-zA-Z0-9-]+)_(?P<file>answer\.txt|commands\.jsonl|mcp[\w-]*\.jsonl|stderr\.(?:txt|log))")
+_TURN = re.compile(r"codex_(?P<role>[a-zA-Z0-9_-]+)_(?P<uid>[a-zA-Z0-9-]+)_(?P<file>prompt\.txt|answer\.txt|commands\.jsonl|mcp[\w-]*\.jsonl|stderr\.(?:txt|log))")
 _TOKENS = ("prompt_tokens", "cached_input_tokens", "completion_tokens", "reasoning_output_tokens", "total_tokens")
 _JOURNAL = "hoc_execution/agent_events.jsonl"
 
