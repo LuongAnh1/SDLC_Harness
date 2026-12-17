@@ -87,11 +87,12 @@ export async function artifact(ctx, header) {
         ${choices.sort(order.compare).map(p => html`<option value="${p}" ${compare === p ? "selected" : ""}>${p}</option>`)}</select></label>
         ${compare ? diffLines(await ctx.cached(diffUrl, () => ctx.json(diffUrl))) : ""}</section>`;
     }
+    const content = file.image ? html`<img class="evidence" src="${file.image}" alt="${basename(path)}">` :
+      md && !raw ? markdown(file.text) : html`<pre>${file.text}</pre>`;
     body = html`<h2>${basename(path)}</h2><p class="mono">${path}</p>${lockBadge(locked.get(path))}
       <div class="artifact-actions"><button id="artifact-download" type="button">Tải bản gốc</button>
       ${md ? html`<a href="${href(ctx.id, "artifact", toggle)}">${raw ? "Xem Markdown" : "Xem chữ gốc"}</a>` : ""}</div>
-      ${file.image ? html`<img class="evidence" src="${file.image}" alt="${basename(path)}">` :
-        md && !raw ? markdown(file.text) : html`<pre>${file.text}</pre>`}${comparison}`;
+      ${comparison}${comparison && compare ? html`<details data-keep="artifact-body"><summary>Nội dung file</summary>${content}</details>` : content}`;
   }
   return html`<div class="artifact-layout"><nav aria-label="Artifact theo phase" class="sheet artifact-index"><h2>Artifact</h2>${nav}</nav>
     <section class="sheet artifact-reader">${body}</section></div>`;

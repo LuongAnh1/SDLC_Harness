@@ -28,6 +28,32 @@ _TOKENS = ("prompt_tokens", "cached_input_tokens", "completion_tokens", "reasoni
 _JOURNAL = "hoc_execution/agent_events.jsonl"
 
 
+_STAGE_DOCS = {
+    "S0-S2": ("hoc_execution/base_report_v1.json",),
+    "S3": (), "S4": (), "S5": (),
+    "SQ": ("hoc_execution/qa_evidence_v1.md", "hoc_execution/qa_evidence_v1.json"),
+    "SA": ("hoc_execution/acceptance_evidence_v1.md", "hoc_execution/acceptance_evidence_v1.json",
+           "acceptance/checks.md", "acceptance/journal.jsonl"),
+    "SU": ("hoc_execution/ux_evidence_v1.html", "hoc_execution/ux_evidence_v1.json"),
+    "S6": ("hoc_execution/hoc_execution_report_v1.md", "hoc_execution/hoc_execution_report_v1.json",
+           "hoc_execution/hoc_execution_metrics_v1.json"),
+}
+_STAGE_GROUP = {**{s: s for s in _STAGE_DOCS if s != "S0-S2"}, **dict.fromkeys(("S0", "S1", "S2"), "S0-S2")}
+_NESTED_FIELDS = {
+    "TurnStarted": ("groups",), "TurnMeasured": ("usage",), "TurnChecked": ("groups", "files", "causes", "gate"),
+    "ScopeExtended": ("groups", "files"), "TestFirstChecked": ("groups", "files"),
+    "TestFirstSkipped": ("groups",), "TestDispute": ("groups",),
+    "MergeFinished": ("gate", "held", "released", "suspects"), "FixRequested": ("groups", "requests", "findings"),
+    "PipelineFinished": ("stages",), "FinalReview": ("findings",), "FindingDisposition": ("units",),
+    "FindingRepairStarted": ("finding_ids", "reasons"), "QaTurnStarted": ("group",), "QaRepairStarted": ("group",),
+    "QaTurnChecked": ("group", "issues"), "QaEvidenceRun": ("failed_specs",), "QaReview": ("group", "verdicts"),
+    "QaFlakyRerun": ("specs",), "UxFlakyRerun": ("specs",), "UxReview": ("findings", "outside_web"),
+    "UxFixAnswer": ("rows",), "UxTurnChecked": ("rows", "files", "gate"), "UxCommit": ("rows", "files"),
+    "AccAdapterReview": ("findings",), "AccAdapterAcceptedWithFindings": ("findings",),
+    "AccTriage": ("verdicts",), "AccRepairStarted": ("verdicts",),
+}
+
+
 def _linked(path):
     return path.is_symlink() or os.path.isjunction(path)
 
@@ -156,6 +182,14 @@ def _file_path(run, path):
     return target
 
 
+def _readable_file(run, relative):
+    try:
+        path = _file_path(run, relative)
+        return path.is_file() and path.stat().st_size <= MAX_FILE_BYTES
+    except (HarnessError, OSError):
+        return False
+
+
 def _run_refs(value, run, prefixes):
     if isinstance(value, list):
         return [_run_refs(item, run, prefixes) for item in value]
@@ -166,12 +200,8 @@ def _run_refs(value, run, prefixes):
         for prefix in prefixes:
             if os.path.normcase(normalized).startswith(os.path.normcase(prefix)):
                 relative = normalized[len(prefix):]
-                try:
-                    path = _file_path(run, relative)
-                    if path.is_file() and path.stat().st_size <= MAX_FILE_BYTES:
-                        return relative
-                except (HarnessError, OSError):
-                    pass
+                if _readable_file(run, relative):
+                    return relative
                 break
     return value
 
@@ -383,6 +413,54 @@ class HocReadService:
                              **{key: state.get(key) for key in ("allowed_next_actions", "last_error", "recoveries", "hoc_call_active")},
                              "phases": phases, "flow": _json(run, "hoc_execution/flow_v1.json")})
 
+    def _run_prefixes(self, run):
+        prefixes = [run.as_posix() + "/"]
+        try:
+            prefixes.append(Path(os.path.relpath(run, self.root)).as_posix() + "/")
+        except ValueError:  # Different Windows drives have no relative path.
+            pass
+        return prefixes
+
+    def stages(self, run_id):
+        run = self._find(run_id)
+        stages = {key: {"status": "not_started", "spans": [], "rows": [],
+                        "documents": [p for p in paths if _readable_file(run, p)]}
+                  for key, paths in _STAGE_DOCS.items()}
+        unassigned = []
+        latest = {}
+        current = None
+        for line, row in _rows(run, _JOURNAL):
+            kind, stage = row["type"], row.get("stage")
+            group = _STAGE_GROUP.get(stage)
+            if kind == "StageStarted":
+                current = group
+                if group:
+                    previous = latest.get(stage)
+                    if previous and previous["status"] == "started":
+                        previous["status"] = "abandoned"
+                    epoch = row.get("qa_epoch") if stage in ("SQ", "SA") else None
+                    span = {"stage": stage, "epoch": row.get("ux_epoch") if stage == "SU" else epoch,
+                            "started_at": row.get("started_at"), "ended_at": None, "status": "started", "stops": 0}
+                    latest[stage] = span
+                    stages[group]["spans"].append(span)
+            elif kind == "StageFinished":
+                if stage in latest:
+                    span = latest[stage]
+                    span.update(status=row["status"], ended_at=row.get("ended_at"))
+                    span["stops"] += row["status"] == "stopped"
+            else:
+                nested = _NESTED_FIELDS.get(kind, ())
+                fields = {k: v for k, v in row.items() if k not in ("review_answer", "fix_packet", "finding_tests")
+                          and (not isinstance(v, (dict, list)) or k in nested)}
+                key = group or current
+                rows = stages[key]["rows"] if key else unassigned
+                rows.append({**fields, "line": line})
+        for stage, span in latest.items():
+            if stage not in ("S1", "S2"):
+                stages[_STAGE_GROUP[stage]]["status"] = span["status"]
+        return self._public(_run_refs({"stages": stages, "unassigned": unassigned}, run, self._run_prefixes(run)),
+                            preview=False)
+
     def phase(self, run_id, phase):
         run = self._find(run_id)
         if phase not in _PHASE_RECORDS:
@@ -392,11 +470,7 @@ class HocReadService:
         artifacts = state.get("approved_artifacts") or {}
         paths = [artifacts[k] for k in keys if artifacts.get(k)]
         flow = _json(run, f"artifacts/{stem}_flow_v1.json")
-        prefixes = [run.as_posix() + "/"]
-        try:
-            prefixes.append(Path(os.path.relpath(run, self.root)).as_posix() + "/")
-        except ValueError:  # Different Windows drives have no relative path.
-            pass
+        prefixes = self._run_prefixes(run)
         return self._public({"phase": phase, "status": _phase_status(state, phase),
                              "flow": _run_refs(flow, run, prefixes),
                              "approved": {"at": artifacts.get(time_key), "paths": _run_refs(paths, run, prefixes)}

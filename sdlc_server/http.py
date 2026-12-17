@@ -45,7 +45,7 @@ from sdlc_harness.workflows.retirement import require_run_command_allowed
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
 _RUN_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)$")
-_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/phases/[^/]+|/diff|/journal|/turns(?:/[^/]+)?)?|cost|manifest|files(?:/.+)?)")
+_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/phases/[^/]+|/diff|/stages|/journal|/turns(?:/[^/]+)?)?|cost|manifest|files(?:/.+)?)")
 _EVENT_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/events$")
 _RUN_OPERATIONS_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/operations$")
 _ARTIFACT_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/artifacts/([^/]+)$")
@@ -286,7 +286,7 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
                 elif route.startswith("hoc/turns/"):
                     result = service.turn(run_id, unquote(route[len("hoc/turns/"):]))
                 else:
-                    read = {"hoc": service.run_header, "hoc/turns": service.turns,
+                    read = {"hoc": service.run_header, "hoc/turns": service.turns, "hoc/stages": service.stages,
                             "cost": service.cost, "manifest": service.manifest}
                     result = read[route](run_id)
         self._write_json(200, result)

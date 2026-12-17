@@ -1,6 +1,6 @@
 import { artifactLink, empty, html, lockBadge, table } from "./format.js";
 
-function section(title, headings, rows) {
+export function section(title, headings, rows) {
   return html`<section class="sheet"><h3>${title}</h3>${rows.length ? table(title, headings, rows) : empty("Chưa có dữ liệu.")}</section>`;
 }
 const joined = values => values?.join(", ") || "—";

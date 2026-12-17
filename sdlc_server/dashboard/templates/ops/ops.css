@@ -57,8 +57,13 @@ dd {margin: 5px 0 0; overflow-wrap: anywhere; white-space: pre-wrap}
 table {border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; text-align: left}
 th {color: var(--faint); font-family: var(--mono); font-size: 11px; white-space: nowrap}
 th, td {padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top}
-td {font-size: 13px; overflow-wrap: anywhere; min-width: 65px}
+td {font-size: 13px; overflow-wrap: break-word; min-width: 65px} /* anywhere let long cells squeeze short ones mid-word */
 td:has(.mono) {min-width: 180px}
+table[aria-label="Danh sách run"] td:is(:first-child, :nth-child(3)) {white-space: nowrap}
+.stage-nav {display: flex; flex-wrap: wrap; gap: 8px}
+.stage-nav a {padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; text-decoration: none}
+.stage-nav a[aria-current="page"] {border-color: var(--accent); background: var(--accent-soft); font-weight: 700}
+.stage-nav small {display: block}
 td small {display: block; margin-top: 3px}
 td small:empty {display: none}
 tbody tr:hover {background: var(--raised)}

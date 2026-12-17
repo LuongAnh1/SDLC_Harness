@@ -6,6 +6,7 @@ import { journal, journalState } from "./journal.js";
 import { turns } from "./turns.js";
 import { files } from "./files.js";
 import { phaseTab } from "./phases.js";
+import { execution } from "./execution.js";
 import { artifact } from "./artifact.js";
 
 const byId = id => document.getElementById(id);
@@ -107,7 +108,7 @@ async function refresh(selectionOnly = false) {
     } else {
       const data = await json(ctx.base + "/hoc");
       check();
-      const version = JSON.stringify([id, data.updated_at]);
+      const version = JSON.stringify([id, data.updated_at, Boolean(data.run_locked || data.hoc_call_active)]);
       if (cacheVersion !== version) {
         cache.clear();
         cacheVersion = version;
@@ -129,6 +130,7 @@ async function refresh(selectionOnly = false) {
         case "requirement":
         case "design":
         case "plan": body = await phaseTab(ctx); break;
+        case "execution": body = await execution(ctx, data); break;
         case "artifact": body = await artifact(ctx, data); break;
         case "cost": body = cost(await json(ctx.base + "/cost")); break;
         case "manifest": body = manifest(await json(ctx.base + "/manifest")); break;

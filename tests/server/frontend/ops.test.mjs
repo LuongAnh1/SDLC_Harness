@@ -70,7 +70,7 @@ test("compares with the preceding numeric revision and opens Markdown as text on
     } };
   const body = String(await artifact(ctx, { phases: { plan: { artifacts: paths.map(path => ({ path })) } } }));
   assert.match(body, /<pre># Title<\/pre>/);
-  assert.match(body, /Hai bản giống nhau/);
+  assert.match(body, /Hai bản giống nhau[\s\S]*<details data-keep="artifact-body"><summary>Nội dung file<\/summary><pre># Title/);
   assert.equal(typeof ctx.download, "function");
 });
 
@@ -146,4 +146,68 @@ test("renders all cost groups and both Phase 4 totals only on a mismatch", () =>
   assert.doesNotMatch(markup, /không khớp/);
   data.mismatch = { events: total, metrics: { ...total, total_tokens: 93 } };
   assert.match(String(cost(data)), /không khớp.*?Sự kiện Codex.*?14.*?Báo cáo S6.*?93/s);
+});
+
+const { execution } = await import(opsModule("execution.js"));
+
+function executionView(stage, rows, header, selected) {
+  const stages = Object.fromEntries(["S0-S2", "S3", "S4", "S5", "SQ", "SA", "SU", "S6"].map(k =>
+    [k, { status: "not_started", rows: [], spans: [], documents: [] }]));
+  stages[stage] = { status: "started", spans: [{ stage, status: "started" }],
+    rows: rows.map((r, i) => ({ line: i + 1, ...r })), documents: [] };
+  const params = new URLSearchParams(selected === undefined ? {} : { stage: selected });
+  const ctx = { base: "/runs/a", id: "a", params, json: async () => ({ stages, unassigned: [] }), cached: (_, read) => read() };
+  return execution(ctx, header).then(String);
+}
+
+test("selects the header stage or latest stage with spans and labels interrupted work", async () => {
+  let view = await executionView("S5", [], { stage: "S1" });
+  assert.match(view, /aria-current="page">S0-S2/);
+  assert.match(view, /Stage chưa chạy ở run này/);
+  view = await executionView("S5", [], {});
+  assert.match(view, /aria-current="page">S5\s*<small>Dừng giữa chừng/);
+  for (const header of [{ run_locked: true }, { hoc_call_active: { role: "qa" } }])
+    assert.match(await executionView("SQ", [], header), /aria-current="page">SQ\s*<small>Đang chạy/);
+  await assert.rejects(executionView("S5", [], {}, "constructor"), /không hợp lệ/);
+});
+
+test("joins latest finding results, escapes problems and exposes unmatched events", async () => {
+  const rows = [
+    { type: "FinalReview", findings: [{ finding_id: "F-1", problem: "<img src=x onerror=bad>", units: ["U-1"] }] },
+    ...["red", "green", "coverage"].flatMap(phase => ["superseded", phase + "-last"].map(status =>
+      ({ type: "FindingTest", phase, finding_id: "F-1", status, test: "test.ts" }))),
+    ...["initial", "resolved"].map(result => ({ type: "FindingDisposition", finding_id: "F-1", result })),
+    ...["initial", "verified"].map(verdict => ({ type: "FindingRecheck", finding_id: "F-1", verdict })),
+    { type: "FindingDisposition", finding_id: "F-2", result: "new" }, { type: "Delivered", agent_id: "agent-1" },
+  ];
+  const view = await executionView("S5", rows, {});
+  assert.ok(view.includes(["F-1", "U-1", "&lt;img src=x onerror=bad&gt;", "test.ts", "red-last", "green-last", "coverage-last",
+    "resolved", "verified"].map(v => "<td>" + v + "</td>").join("")));
+  assert.match(view, /<td>F-2<\/td>/);
+  assert.doesNotMatch(view, /<img/);
+  const other = view.split('data-keep="other-S5"')[1];
+  assert.match(other, /<td>13<\/td><td>Delivered<\/td><td>agent-1<\/td>/);
+  assert.doesNotMatch(other, /<td>1<\/td><td>FinalReview/);
+});
+
+test("shows final SC × AC verdicts of the newest reviewed epoch and pending turns", async () => {
+  const review = (qa_epoch, ac, verdict) => ({ type: "QaReview", qa_epoch, verdicts: [{ sc: "SC-1", ac, verdict }] });
+  const turn = (type, step) => ({ type, step, qa_epoch: 4, group: ["SC-1"] });
+  const view = await executionView("SQ", [
+    review(3, "AC-1", "first"), review(3, "AC-2", "kept"), review(2, "AC-3", "old"),
+    review(3, "AC-1", "final"), turn("QaTurnStarted", "a"), { ...turn("QaTurnChecked", "a"), status: "ok" },
+    turn("QaTurnStarted", "a"), turn("QaTurnStarted", "b"), { type: "MergeStarted" },
+  ], {});
+  const matrix = view.split('<table aria-label="SC × AC · epoch 3">')[1].split("</table>")[0];
+  assert.match(matrix, /AC-1<\/td><td>final/);
+  assert.match(matrix, /AC-2<\/td><td>kept/);
+  assert.doesNotMatch(matrix, /first|AC-3/);
+  assert.equal(view.match(/Chưa có kết quả/g).length, 2);
+  assert.match(view.split('data-keep="other-SQ"')[1], /<td>9<\/td><td>MergeStarted/);
+});
+
+test("lists reviewer fix requests by finding when they name no failing check", async () => {
+  const view = await executionView("S5", [{ type: "FixRequested", route_id: "final-review:base",
+    findings: [{ finding_id: "F-1", units: ["U-5", "U-27"], test: "e2e.ts:1", problem: "<b>stale</b>" }] }], {});
+  assert.ok(view.includes("<td>final-review:base</td><td>U-5, U-27</td><td>F-1 · e2e.ts:1</td><td>&lt;b&gt;stale&lt;/b&gt;</td>"));
 });

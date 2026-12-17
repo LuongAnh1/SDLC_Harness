@@ -231,3 +231,59 @@ def test_redirected_directory(ops):
                 call()
     finally:
         os.rmdir(link) if os.name == "nt" else link.unlink()
+
+
+def test_stages_follow_markers_and_keep_only_display_fields(ops):
+    service, run = ops
+    log = "artifacts/gate.log"
+    (run / log).touch()
+    report = "hoc_execution/base_report_v1.json"
+    write(run / report, {})
+    journal = run / "hoc_execution/agent_events.jsonl"
+    write(journal, [
+        {"type": "Delivered"},
+        {"type": "StageFinished", "stage": "S5", "status": "done"},
+        {"type": "StageStarted", "stage": "S0", "qa_epoch": 0},
+        {"type": "StageStarted", "stage": "S1"},
+        {"type": "StageStarted", "stage": "S2"},
+        {"type": "StageFinished", "stage": "S0", "status": "done"},
+        {"type": "StageStarted", "stage": "S4"},
+        {"type": "PipelineFinished", "stage": "browser_e2e", "stages": [{"status": "failed"}]},
+        {"type": "AcceptanceWait", "stage": "S0", "finding_tests": None, "fix_packet": None},
+        {"type": "TurnChecked", "gate": {"log_ref": str(run / log)}, "fix_packet": {}, "finding_tests": [],
+         "review_answer": "omit", "ref": "other/runs/run_b/artifacts/x.md", "flag": False, "error": None},
+        {"type": "StageStarted", "stage": "SQ", "qa_epoch": 0, "started_at": "a"},
+        {"type": "StageFinished", "stage": "SQ", "status": "stopped", "ended_at": "b"},
+        {"type": "StageFinished", "stage": "SQ", "status": "stopped", "ended_at": "c"},
+        {"type": "StageStarted", "stage": "SQ", "qa_epoch": 1},
+        {"type": "StageStarted", "stage": "SQ", "qa_epoch": 2},
+        {"type": "StageStarted", "stage": "SA", "qa_epoch": 3},
+        {"type": "StageStarted", "stage": "SU", "qa_epoch": 3, "ux_epoch": 4},
+    ])
+    with journal.open("ab") as stream:
+        stream.write(b'{"type":')
+    view = service.stages("run_a")
+    assert view["unassigned"] == [{"line": 1, "type": "Delivered"}]
+    stages = view["stages"]
+    base = stages["S0-S2"]
+    assert base["status"] == "done" and base["documents"] == [report]
+    assert [s["stage"] for s in base["spans"]] == ["S0", "S1", "S2"]
+    assert all(s["epoch"] is None for s in base["spans"])
+    assert base["rows"] == [{"line": 9, "type": "AcceptanceWait", "stage": "S0"}]
+    assert stages["S4"]["rows"] == [
+        {"line": 8, "type": "PipelineFinished", "stage": "browser_e2e", "stages": [{"status": "failed"}]},
+        {"line": 10, "type": "TurnChecked", "gate": {"log_ref": log},
+         "ref": "other/runs/run_b/artifacts/x.md", "flag": False, "error": None},
+    ]
+    sq = stages["SQ"]
+    assert sq["documents"] == [] and sq["status"] == "started"
+    assert sq["spans"][0] == {"stage": "SQ", "started_at": "a", "ended_at": "c", "epoch": 0,
+                              "stops": 2, "status": "stopped"}
+    assert [s["status"] for s in sq["spans"]] == ["stopped", "abandoned", "started"]
+    assert stages["SA"]["spans"][0]["epoch"] == 3 and stages["SU"]["spans"][0]["epoch"] == 4
+
+    empty = service.stages("run_b")
+    assert list(empty["stages"]) == ["S0-S2", "S3", "S4", "S5", "SQ", "SA", "SU", "S6"]
+    assert not empty["unassigned"]
+    assert all(s == {"status": "not_started", "spans": [], "rows": [], "documents": []}
+               for s in empty["stages"].values())
