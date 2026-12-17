@@ -126,3 +126,11 @@ dialog {max-width: 400px; padding: 22px}
   .config-sections a {min-width: 145px}
 }
 #config-form fieldset {border: 0; margin: 0; padding: 0; min-width: 0}
+
+.prompt-index, .prompt-reader {overflow-wrap: anywhere}
+.prompt-index small {display: block; color: var(--muted)}
+.prompt-index a[aria-current="page"] {font-weight: 700}
+.prompt-index li + li {margin-top: 8px}
+.prompt-reader fieldset {min-width: 0; margin: 0; padding: 0; border: 0}
+.prompt-reader legend {font-weight: 700; margin-block: 1em .5em}
+#prompt-form textarea {width: 100%; box-sizing: border-box; resize: vertical; font-family: var(--mono)}

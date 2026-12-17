@@ -280,6 +280,16 @@ def _turns(run):
     return turns
 
 
+def display_path(root, value):
+    if not value:
+        return value
+    try:
+        relative = Path(os.path.relpath(root / value, root))
+    except ValueError:  # Different drives on Windows.
+        return "<local-path>"
+    return "<local-path>" if relative.parts[:2] == ("..", "..") else relative.as_posix()
+
+
 class HocReadService:
     def __init__(self, root, runtime_roots, *, runtime_root=None, secrets=()):
         self.root = Path(root).resolve()
@@ -568,14 +578,15 @@ class HocReadService:
                              "by_model_effort": [{"model": m, "effort": e, **v} for (m, e), v in pairs.items()],
                              "mismatch": mismatch})
 
-    def _display_path(self, value):
-        if not value:
-            return value
-        try:
-            relative = Path(os.path.relpath(self.root / value, self.root))
-        except ValueError:  # Different drives on Windows.
-            return "<local-path>"
-        return "<local-path>" if relative.parts[:2] == ("..", "..") else relative.as_posix()
+    def prompt_usage(self):
+        rows = []
+        for label, location in self.locations.items():
+            for run in self._runs(location):
+                for phase, manifest in _manifests(run).items():
+                    for prompt in manifest.get("prompts", []):
+                        rows.append({"run_id": run.name, "root": label, "phase": phase,
+                                     **{k: prompt.get(k) for k in ("id", "source", "version", "sha256")}})
+        return self._public(rows, preview=False)
 
     def run_config(self, run_id):
         manifests = _manifests(self._find(run_id))
@@ -596,8 +607,8 @@ class HocReadService:
                         return os.path.normcase(os.path.abspath(self.root / value)) if value else value
 
                     differs = any(comparable(v) != comparable(current) for v in pinned.values() if v is not None)
-                    current = self._display_path(current)
-                    pinned = {phase: self._display_path(v) for phase, v in pinned.items()}
+                    current = display_path(self.root, current)
+                    pinned = {phase: display_path(self.root, v) for phase, v in pinned.items()}
                 else:
                     differs = any(v != current for v in pinned.values() if v is not None)
                 fields.append({"name": name, "section": section["id"], "pinned": pinned, "current": current,
@@ -621,7 +632,7 @@ class HocReadService:
             values = manifest.get("config", {}).get("values", {})
             for name in values:
                 if schema.get(name, {}).get("kind") == "path":
-                    values[name] = self._display_path(values[name])
+                    values[name] = display_path(self.root, values[name])
         return self._public({"known": True, "phases": phases}) if phases else {"known": False}
 
     def list_files(self, run_id, dir=""):

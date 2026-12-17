@@ -1,4 +1,5 @@
 import { cadence, href } from "./format.js";
+import { promptsPage } from "./prompts.js";
 import { configPage } from "./config.js";
 import { runs } from "./runs.js";
 import { header, manifest, overview, tabs } from "./run.js";
@@ -50,7 +51,7 @@ function tokenDialog() {
   byId("api-token").focus();
 }
 
-async function writeConfig(method, path, payload) {
+async function writeJson(method, path, payload) {
   const token = sessionStorage.getItem(tokenKey);
   const headers = { "Content-Type": "application/json" };
   if (token) headers.Authorization = "Bearer " + token;
@@ -60,14 +61,16 @@ async function writeConfig(method, path, payload) {
   return data;
 }
 
-const configRoute = () => location.hash.split("?")[0] === "#/config";
+function editorPage() {
+  return ({ "#/config": configPage, "#/prompts": promptsPage })[location.hash.split("?")[0]];
+}
 
 async function refresh(selectionOnly = false) {
   stop();
   if (document.hidden || auth.open) return;
   const signal = (controller = new AbortController()).signal;
   const hash = location.hash || "#/runs";
-  const isConfig = configRoute();
+  const editor = editorPage();
   const check = () => {
     if (signal.aborted || hash !== (location.hash || "#/runs") || document.hidden) throw new DOMException("", "AbortError");
   };
@@ -101,9 +104,9 @@ async function refresh(selectionOnly = false) {
   try {
     const url = new URL(hash.slice(1), location.origin);
     const match = /^\/runs(?:\/([A-Za-z0-9_-]+)(?:\/([a-z]+))?)?\/?$/.exec(url.pathname);
-    if (!isConfig && (!match || (match[2] && !Object.hasOwn(tabs, match[2])))) throw new Error("Đường dẫn trang ops không hợp lệ.");
+    if (!editor && (!match || (match[2] && !Object.hasOwn(tabs, match[2])))) throw new Error("Đường dẫn trang ops không hợp lệ.");
     for (const link of document.querySelectorAll(".views a")) {
-      link.setAttribute("aria-current", link.hash === (isConfig ? "#/config" : "#/runs") ? "page" : "false");
+      link.setAttribute("aria-current", link.hash === (editor ? hash.split("?")[0] : "#/runs") ? "page" : "false");
     }
     const [, id, tab = "overview"] = match ?? [];
     const ctx = { id, tab, params: url.searchParams, base: "/runs/" + encodeURIComponent(id || ""),
@@ -121,8 +124,8 @@ async function refresh(selectionOnly = false) {
       throw err;
     }
     let notice = "";
-    if (isConfig) {
-      notice = await configPage(ctx, writeConfig, () => {
+    if (editor) {
+      notice = await editor(ctx, writeJson, () => {
         route = null; // Rebuild the form after a write, including writes completed while hidden.
         return refresh();
       });
@@ -170,7 +173,7 @@ async function refresh(selectionOnly = false) {
   } catch (err) {
     if (!signal.aborted && err.name !== "AbortError") byId("message").textContent = "Không tải được dữ liệu. " + err.message;
   } finally {
-    if (!isConfig && !signal.aborted && !document.hidden && !auth.open) timer = setTimeout(refresh, cadence(lastHeader));
+    if (!editor && !signal.aborted && !document.hidden && !auth.open) timer = setTimeout(refresh, cadence(lastHeader));
   }
 }
 
@@ -179,8 +182,8 @@ byId("token").onclick = tokenDialog;
 byId("cancel").onclick = () => auth.close();
 auth.addEventListener("close", () => {
   byId("api-token").value = "";
-  if (auth.returnValue === "saved" || (configRoute() && route !== location.hash)) refresh();
-  else if (!configRoute() && !document.hidden) timer = setTimeout(refresh, cadence(lastHeader));
+  if (auth.returnValue === "saved" || (editorPage() && route !== location.hash)) refresh();
+  else if (!editorPage() && !document.hidden) timer = setTimeout(refresh, cadence(lastHeader));
 });
 byId("auth-form").onsubmit = event => {
   event.preventDefault();
@@ -219,6 +222,6 @@ byId("content").addEventListener("click", e => {
 window.addEventListener("hashchange", () => refresh());
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) stop();
-  else if (!configRoute() || route !== location.hash || !byId("config-form")) refresh();
+  else if (!editorPage() || route !== location.hash || !document.querySelector("#config-form, #prompt-form")) refresh();
 });
 refresh();

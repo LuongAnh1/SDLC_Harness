@@ -253,3 +253,39 @@ test("configUpdates collects changed editable draft values across sections", () 
   draft.set("secret", "replacement");
   assert.deepEqual(configUpdates(sections, draft), { ...expected, secret: "replacement" });
 });
+
+const { promptContent, slotCheck } = await import(opsModule("prompts.js"));
+
+test("prompt page groups phases, marks slots, escapes prompt text and shows version and usage status", () => {
+  const prompts = [
+    { id: "a.md", phase: "requirement", active: 1, used_by: 3, default_changed: true },
+    { id: "b.md", phase: "design", active: null, used_by: 0 },
+    { id: "c.md", phase: "plan", active: null, used_by: 2 },
+  ];
+  const p = { ...prompts[0], placeholders: ["{{A}}"], default_sha256: "abcdef0123456",
+    versions: [1, 2, 3, 4].map(n => ({ version: n, sha256: "1234", note: "<b>note", intact: n !== 4,
+      same_as_default: n === 2, made_from_old_default: n <= 2, placeholder_errors: n === 3 ? ["Missing {{A}}"] : [] })),
+    usage: ["store_version", "current_default", "other"].map((matches, i) =>
+      ({ run_id: "run" + i, phase: "requirement", root: "root", source: i ? "default" : "custom", version: 1, matches })) };
+  const body = String(promptContent(prompts, p, "1", "<b> {{A}}", "", null));
+  assert.match(body, /Requirement[\s\S]+a\.md[\s\S]+Design[\s\S]+b\.md[\s\S]+Plan[\s\S]+c\.md/);
+  for (const text of ["v1 · 3 run · Mặc định đã đổi", "Mặc định · 0 run", "Đang dùng", "Giống mặc định",
+    "Tạo từ bản mặc định cũ", "Lệch chỗ điền: Missing {{A}}", "File hỏng", "Dùng bản mặc định",
+    "Bản v1 trong kho này", "Giống mặc định hiện tại", "Không còn trong kho này", "#/runs/run0/manifest",
+    "&lt;b&gt;note", "&lt;b&gt; <mark>{{A}}</mark>", 'id="prompt-form"', 'maxlength="500"'])
+    assert.ok(body.includes(text), text);
+  assert.doesNotMatch(body, /<b>/);
+  assert.ok(!body.includes("Giống mặc định · Tạo từ"), "an exported version is not from an old default");
+  for (const n of [1, 3, 4]) assert.ok(body.includes('data-use="' + n + '" disabled'));
+  assert.doesNotMatch(body, /data-use="2" disabled/);
+  assert.match(body, /data-use="4"[\s\S]+data-use="3"[\s\S]+data-use="2"[\s\S]+data-use="1"/);
+  const diff = (a, b) => String(promptContent(prompts, p, "1", b, "default", a));
+  assert.match(diff("one\r\ntwo\r\n", "one\ntwo\n"), /Hai bản giống nhau/);
+  assert.match(diff("first\n<b>old\nlast", "first\n<b>new\nlast"), /diff-remove">-&lt;b&gt;old[\s\S]+diff-add">\+&lt;b&gt;new/);
+});
+
+test("prompt slot check compares sets, ignores lowercase and reports missing and extra names", () => {
+  assert.equal(slotCheck("{{A}} {{A}} {{lower}}", ["{{A}}"]), "Chỗ điền: đủ");
+  assert.equal(slotCheck("no slots", []), "Chỗ điền: đủ");
+  assert.equal(slotCheck("{{EXTRA_2}}", ["{{A}}"]), "Thiếu: {{A}}; Thừa: {{EXTRA_2}}");
+});

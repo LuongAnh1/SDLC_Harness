@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from sdlc_harness.core.config import load_settings
+from sdlc_harness.workflows.prompt_store import PHASE_PROMPT_DIRS
 from sdlc_server.http import ApiServerConfig, create_server
 
 
@@ -67,6 +68,43 @@ class ConfigApiTests(unittest.TestCase):
             response = exc
         payload = json.loads(response.read().decode("utf-8"))
         return response.status, payload
+
+    def test_prompt_routes(self) -> None:
+        directory = self.root / "defaults"
+        directory.mkdir()
+        source = directory / "a.md"
+        source.write_bytes(b"{{A}}\r\n")
+        catalog = "/api/v1/prompts"
+        prompt = catalog + "/a.md"
+        routes = [
+            ("GET", catalog, None), ("GET", prompt, None),
+            ("POST", prompt + "/versions", {"text": "v1 {{A}}", "note": "edit"}),
+            ("GET", prompt + "/versions/1", None), ("PUT", prompt + "/active", {"version": 1}),
+            ("POST", prompt + "/export", {"version": 1}),
+        ]
+        with patch.dict(PHASE_PROMPT_DIRS, {"requirement": directory}, clear=True):
+            for method, path, body in routes:
+                with self.subTest(path=path):
+                    self.assertEqual(self.request(path, method=method)[0], 401)
+                    invalid = self.request(path + "?x=1", method=method, token=self.token)
+                    self.assertEqual((invalid[0], invalid[1]["error_code"]), (400, "invalid_query"))
+                    status, result = self.request(path, method=method, body=body, token=self.token)
+                    self.assertEqual(status, 200, result)
+            self.assertEqual(source.read_bytes(), b"v1 {{A}}")
+            source.write_bytes(b"{{NEW}}")
+            for method, path, body, status, code in [
+                ("GET", catalog + "/..%2Fa.md", None, 404, "prompt_unknown"),
+                ("GET", prompt + "/versions/9", None, 404, "prompt_version_missing"),
+                ("GET", prompt + "/versions/a", None, 404, "prompt_version_missing"),
+                ("GET", prompt + "/versions/0", None, 404, "prompt_version_missing"),
+                ("PUT", prompt + "/active", {"version": 1}, 409, "prompt_version_stale"),
+                ("POST", prompt + "/versions", {"text": "x"}, 400, "prompt_version_invalid"),
+                ("POST", prompt + "/versions", {"note": "x"}, 400, "invalid_request"),
+                ("POST", prompt + "/export", {"version": 1, "other": 2}, 400, "invalid_request"),
+            ]:
+                with self.subTest(path=path, code=code):
+                    got, result = self.request(path, method=method, body=body, token=self.token)
+                    self.assertEqual((got, result["error_code"]), (status, code))
 
     def test_get_requires_auth_returns_schema_and_never_leaks_secrets(self) -> None:
         status, unauthorized = self.request("/api/v1/config")

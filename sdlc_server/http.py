@@ -34,6 +34,7 @@ from sdlc_harness.application import (
 )
 from sdlc_harness.application.action_specs import ACTION_SPECS
 from sdlc_harness.application.hoc_read import HocReadService
+from sdlc_harness.application.prompt_service import PromptService
 from sdlc_harness.application.read_service import DEFAULT_RUN_LIMIT, api_capabilities
 from sdlc_harness.events import DEFAULT_EVENT_LIMIT, MAX_EVENT_LIMIT
 from sdlc_harness.core.config import Settings, load_settings, repo_root
@@ -46,6 +47,9 @@ from sdlc_harness.workflows.retirement import require_run_command_allowed
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
 _RUN_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)$")
 _HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/phases/[^/]+|/diff|/stages|/journal|/turns(?:/[^/]+)?)?|cost|manifest|config|files(?:/.+)?)")
+_PROMPT_READ_ROUTE = re.compile(r"/api/v1/prompts(?:/([^/]+)(?:/versions/([^/]+))?)?")
+_PROMPT_POST_ROUTE = re.compile(r"/api/v1/prompts/([^/]+)/(versions|export)")
+_PROMPT_ACTIVE_ROUTE = re.compile(r"/api/v1/prompts/([^/]+)/active")
 _EVENT_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/events$")
 _RUN_OPERATIONS_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/operations$")
 _ARTIFACT_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/artifacts/([^/]+)$")
@@ -110,6 +114,7 @@ class SdlcHttpServer(ThreadingHTTPServer):
         hoc_read: HocReadService,
         operation_manager: OperationManager,
         config_service: ConfigurationService,
+        prompt_service: PromptService,
         runtime_root: Path,
     ):
         self.config = config
@@ -117,6 +122,7 @@ class SdlcHttpServer(ThreadingHTTPServer):
         self.hoc_read = hoc_read
         self.operation_manager = operation_manager
         self.config_service = config_service
+        self.prompt_service = prompt_service
         self.runtime_root = runtime_root
         super().__init__(server_address, SdlcRequestHandler)
 
@@ -150,6 +156,25 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
                 self._write_json(200, self._health_payload())
                 return
             self._require_authorized()
+            prompt = _PROMPT_READ_ROUTE.fullmatch(path)
+            if prompt:
+                self._require_no_query(parsed.query)
+                service = self.server.prompt_service
+                if prompt[1] is None:
+                    result = service.catalog()
+                elif prompt[2] is None:
+                    result = service.detail(unquote(prompt[1]))
+                else:
+                    n = unquote(prompt[2])
+                    if not re.fullmatch(r"[0-9]+", n):
+                        raise HarnessError("prompt_version_missing", "Expected a positive prompt version.")
+                    try:
+                        version = int(n)
+                    except ValueError:
+                        raise HarnessError("prompt_version_missing", "Unknown prompt version.") from None
+                    result = service.version_text(unquote(prompt[1]), version)
+                self._write_json(200, result)
+                return
             if self._ops_get(path, parsed.query):
                 return
             if path == "/api/v1/config":
@@ -315,6 +340,17 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
             path = parsed.path.rstrip("/") or "/"
             self._require_no_query(parsed.query)
             body = self._read_json_body()
+            prompt = _PROMPT_POST_ROUTE.fullmatch(path)
+            if prompt:
+                prompt_id = unquote(prompt[1])
+                if prompt[2] == "versions":
+                    _require_fields(body, allowed={"text", "note"}, required={"text"})
+                    result = self.server.prompt_service.save(prompt_id, body["text"], body.get("note", ""))
+                else:
+                    _require_fields(body, allowed={"version"}, required={"version"})
+                    result = self.server.prompt_service.export(prompt_id, body["version"])
+                self._write_json(200, result)
+                return
             if path == "/api/v1/config/reset":
                 self._write_json(200, self._reset_config(body))
                 return
@@ -349,6 +385,12 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
             parsed = urlsplit(self.path)
             path = parsed.path.rstrip("/") or "/"
             self._require_no_query(parsed.query)
+            active = _PROMPT_ACTIVE_ROUTE.fullmatch(path)
+            if active:
+                body = self._read_json_body()
+                _require_fields(body, allowed={"version"}, required={"version"})
+                self._write_json(200, self.server.prompt_service.select(unquote(active[1]), body["version"]))
+                return
             if path != "/api/v1/config":
                 raise HarnessError("method_not_allowed", "HTTP method is not available for this API route.")
             body = self._read_json_body()
@@ -697,6 +739,7 @@ def create_server(
     read_service: ApplicationReadService | None = None,
     operation_manager: OperationManager | None = None,
     config_service: ConfigurationService | None = None,
+    prompt_service: PromptService | None = None,
 ) -> SdlcHttpServer:
     root_path = (root or repo_root()).resolve()
     settings = load_settings(root=root_path, runtime_root=runtime_root)
@@ -724,6 +767,7 @@ def create_server(
         hoc_read=hoc_read,
         operation_manager=manager,
         config_service=runtime_config_service,
+        prompt_service=prompt_service or PromptService(root_path, settings.runtime_root, hoc_read.prompt_usage),
         runtime_root=settings.runtime_root,
     )
 
@@ -801,7 +845,8 @@ def main(argv: list[str] | None = None) -> int:
 def _http_status_for_error(error_code: str) -> int:
     if error_code == "unauthorized":
         return 401
-    if error_code in {"run_not_found", "artifact_not_found", "operation_not_found", "route_not_found"}:
+    if error_code in {"run_not_found", "artifact_not_found", "operation_not_found", "route_not_found",
+                      "prompt_unknown", "prompt_version_missing"}:
         return 404
     if error_code == "method_not_allowed":
         return 405
@@ -815,6 +860,7 @@ def _http_status_for_error(error_code: str) -> int:
         "source_action_locked",
         "config_busy",
         "config_locked",
+        "prompt_version_stale",
         "legacy_execution_profile_retired",
         "legacy_contract_retired",
         "legacy_developer_executor_retired",
@@ -835,6 +881,7 @@ def _http_status_for_error(error_code: str) -> int:
         "invalid_request",
         "config_invalid",
         "config_read_only",
+        "prompt_version_invalid",
     }:
         return 400
     return 500
