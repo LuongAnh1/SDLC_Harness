@@ -402,5 +402,17 @@ class RepoEvidenceCheckerTest(unittest.TestCase):
             self.assertFalse(exists("../outside.md"))
 
 
+def test_owner_stop_in_requirement_remains_resumable(tmp_path, monkeypatch):
+    workflow = HocRequirementWorkflow(load_settings(root=tmp_path, runtime_root=tmp_path / "runtime"))
+    state = {"run_id": "run_x", "phase_worker_config": pin_phase_worker(workflow.settings),
+             "requirement_opencode_flow": "markdown_first_v3", "latest_artifacts": {}}
+    monkeypatch.setattr(workflow, "_prepare_requirement_inputs", lambda *a, **kw: ({}, None))
+    monkeypatch.setattr(workflow, "_run_markdown_requirement", Mock(side_effect=HarnessError("run_stop_requested", "pause")))
+    response = workflow._process_requirement(source=None, state=state, resume=True)
+    assert response["last_error"]["error_code"] == "run_stop_requested"
+    assert "continue_run" in response["allowed_next_actions"]
+    assert response["summary_for_user"] == "Đã dừng theo yêu cầu của owner. Chạy tiếp bằng continue_run."
+
+
 if __name__ == "__main__":
     unittest.main()

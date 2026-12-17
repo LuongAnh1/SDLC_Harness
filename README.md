@@ -140,12 +140,25 @@ SDLC_Harness/
 ├── sdlc_server/                 dịch vụ HTTP, dùng sdlc_harness
 │   ├── http.py                  API /api/v1 cho Niko (python -m sdlc_server)
 │   ├── operations/              hàng đợi operation bền vững
-│   └── dashboard/               trang ops cũ, sẽ viết lại cho H-OC
+│   └── dashboard/               trang ops cho run H-OC tại / và /ops
 ├── tests/                       test theo package và phase: core/, …, execution/, server/, sync/
 └── fixtures/                    nội dung use case (conduit/, etour/)
 ```
 
 Phụ thuộc một chiều: `sdlc_server` → `sdlc_sync` → `sdlc_harness`; engine không import hai package kia (`tests/test_import_contracts.py` kiểm luật tầng). `sdlc_sync` chỉ hiểu artifact của run H-API cũ; đặt `SDLC_SYNC_ENABLED=0` để tắt cả CLI và action HTTP `sync_run`.
+
+## Cài đặt
+
+Cần Python 3.10 trở lên. Harness chạy từ gốc repo (`python -m sdlc_harness.cli`, `python -m sdlc_server`), không cần
+cài thành package. Ngoài thư viện chuẩn, chỉ cần:
+
+```bash
+python -m pip install "pytest>=7.4,<9" "pytest-xdist>=3.6,<4"   # chạy test
+python -m pip install "Pillow>=10"                             # SQ ghi nhãn bước lên ảnh bằng chứng; thiếu thì ảnh không có nhãn
+```
+
+Các phiên bản này khai báo trong `pyproject.toml` (nhóm `test` và `qa`). File đó cũng chứa cấu hình pytest (thư mục
+`tests`, marker `integration` và `journey`), nên `python -m pytest` chạy được mà không cần thêm tham số.
 
 ## Chạy một run
 
@@ -194,7 +207,7 @@ Worker và model Phase 1-3 được ghim vào run lúc tạo run; config Phase 4
 
 ## Test
 
-Chỉ chạy các test phủ phần vừa sửa. Bộ test đầy đủ khoảng 1.300 test, mất khoảng 25 phút.
+Chỉ chạy các test phủ phần vừa sửa. Bộ test đầy đủ khoảng 1.380 test, mất khoảng 50 phút.
 
 ```bash
 python -m pytest tests/execution tests/workflows/test_fake_chain.py tests/plan/test_task_graph.py \
@@ -210,16 +223,93 @@ Trước khi commit: `docs/maintenance/a-d-tools/clean_check.sh <tests>` (tài l
 ## HTTP API và Niko
 
 ```bash
-python -m sdlc_server                          # API + trang ops tại http://127.0.0.1:7788/
+python -m sdlc_server                          # API tại http://127.0.0.1:7788/api/v1
 curl http://127.0.0.1:7788/api/v1/health
 ```
 
-Mọi lệnh ghi đều trả `202 Accepted` kèm URL operation để poll, và cần header `Idempotency-Key`. Khi đặt
-`SDLC_API_TOKEN`, mọi endpoint ngoài health đều cần bearer token. Niko chỉ gọi HTTP API, không gọi CLI.
+Lệnh tạo run và action trên run trả `202 Accepted` kèm URL operation để poll, và cần header `Idempotency-Key`. Khi
+đặt `SDLC_API_TOKEN`, mọi endpoint ngoài health đều cần bearer token. Niko chỉ gọi HTTP API, không gọi CLI.
 
 Lưu ý: Niko hiện chỉ biết status và action của H-API cũ; trên run mới, các action riêng của H-API bị từ chối. Status H-OC
 (`hoc_executing`, `waiting_hoc_base_review`, `waiting_hoc_execution_review`, `hoc_execution_approved`) và các owner
-action H-OC chưa được đưa sang Niko. Trang ops hiện tại còn dựng cho H-API và sẽ được thay bằng trang quản lý run H-OC.
+action H-OC chưa được đưa sang Niko. Trang ops có ở cả `/` và `/ops`.
+
+### Trang ops
+
+Trang ops cho run H-OC ở `http://127.0.0.1:7788/ops`:
+
+| Trang | Dùng để |
+| --- | --- |
+| Runs | Danh sách run của các runtime root đang xem. Mỗi run có tab: Tổng quan, Hành động, Requirement, Design, Plan, Thực thi (từng stage S0–S6, SQ, SA, SU), Artifact (Markdown, so hai phiên bản, dấu khóa checkpoint), Chi phí theo model, Eval, Nhật ký, Lượt Codex (kèm prompt đã gửi), Phiên bản (bản kê), File |
+| Eval | Bảng 6 tiêu chí của các run cùng UC; so 2–6 run có bản kê và chỉ ra yếu tố khác nhau |
+| Prompt | Prompt Phase 1–3: lưu bản sửa (mỗi lần lưu là một phiên bản), chọn bản dùng cho run mới, so với bản mặc định, xuất ra file trong repo |
+| Cấu hình | Xem và sửa cấu hình runtime theo phase; so giá trị một run đã ghim với cấu hình hiện tại |
+
+Tab **Hành động** hiển thị các thao tác run đang cho phép. Có thể trả lời câu hỏi Phase 1, gõ "duyệt" hoặc "approve"
+để duyệt checkpoint, chạy công đoạn kế tiếp bằng `continue_run`, hoặc chọn commit và ghi lý do để chạy lại QA/UX.
+Bảng thao tác hiển thị trạng thái, PID và liên kết tới log của từng tiến trình.
+
+- Chỉ run thuộc runtime root của server mới thao tác được; run ở root khác chỉ xem. Cách bật server cho một root ở
+  dưới.
+- Action dài chạy thành tiến trình riêng. Tắt server thì run vẫn chạy. Khi bật lại, server tiếp tục theo dõi.
+  Log nằm ở `runs/<id>/ops_processes/<op>/output.log`.
+- **Dừng sau lượt này** cho lượt Codex đang chạy làm xong và dừng trước lượt kế tiếp. Dùng được cả với run chạy bằng CLI.
+  Luồng nghiệm thu (`acceptance-lane`) bỏ qua yêu cầu này: dừng nó bằng **Dừng ngay** rồi chạy lại với `--resume`.
+- **Dừng ngay** kết thúc cả cây tiến trình do trang mở. Tiếp tục bằng `continue_run`, hoặc chạy lại SQ/SU bằng
+  `rerun_qa`/`rerun_ux`. Thao tác `acceptance-lane` vẫn dùng CLI hoặc API.
+
+Trang Cấu hình ghi file cấu hình runtime. Trang Prompt ghi kho prompt và có thể xuất bản sửa vào file prompt mặc định
+trong repo (tự xem diff rồi commit).
+
+**Bật server để xem run.** Từ thư mục repo, trong Git Bash:
+
+```bash
+export SDLC_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
+echo "$SDLC_API_TOKEN"                         # chép chuỗi này
+SDLC_OPS_RUNTIME_ROOTS=".runtime/conduit-uc4-hoc-r6-retry2;.runtime/conduit-uc4-o3b-r1" \
+  python -m sdlc_server --port 7788
+```
+
+Hoặc trong PowerShell (biến `$env:` giữ tới khi đóng cửa sổ, nên lần sau trong cùng cửa sổ chỉ cần dòng cuối):
+
+```powershell
+$env:SDLC_API_TOKEN = python -c "import secrets; print(secrets.token_urlsafe(24))"
+$env:SDLC_API_TOKEN                            # chép chuỗi này
+$env:SDLC_OPS_RUNTIME_ROOTS = ".runtime/conduit-uc4-hoc-r6-retry2;.runtime/conduit-uc4-o3b-r1"
+python -m sdlc_server --port 7788
+```
+
+1. Mở `http://127.0.0.1:7788/ops`, bấm nút **Token**, dán chuỗi vừa chép. Token chỉ giữ trong tab trình duyệt.
+2. Trang run tự làm mới: 5 giây một lần khi run đang chạy, 30 giây khi run rảnh. Trang Eval, Prompt, Cấu hình không
+   tự làm mới (để không mất chữ đang gõ). Nút **Làm mới** tải lại ngay.
+3. Dừng server: `Ctrl+C` trong cửa sổ đang chạy server.
+
+- `SDLC_OPS_RUNTIME_ROOTS`: các runtime root muốn xem, cách nhau bằng `;` (nhớ để trong dấu nháy), tính từ thư mục repo
+  hoặc đường dẫn tuyệt đối. Bỏ trống thì trang chỉ xem runtime root của server. Đổi danh sách thì bật lại server.
+- Cổng 7788 đang bận thì đổi `--port`.
+- Không đặt `SDLC_API_TOKEN` thì API không đòi token: chỉ nên vậy khi server nghe ở `127.0.0.1` (mặc định).
+
+**Bật server để thao tác trên run, sửa cấu hình và prompt của một runtime root.** Runtime root của server (`--runtime-root`, mặc định
+`.runtime`) quyết định trang ghi vào đâu:
+
+- trang Cấu hình ghi vào `<runtime root>/config.json` (trừ khi đặt `SDLC_RUNTIME_CONFIG_FILE`);
+- trang Prompt lưu bản sửa ở `<thư mục chứa file cấu hình>/prompts/`.
+
+Run tạo bằng CLI với cùng `--runtime-root` đọc đúng file cấu hình và kho prompt đó. Ví dụ làm việc với root của một run
+(phải dùng Git Bash, vì `env.sh` là script bash):
+
+```bash
+source .runtime/conduit-uc4-o3b-r1/env.sh       # cấu hình của root đó (repo đích, model...)
+export SDLC_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"; echo "$SDLC_API_TOKEN"
+SDLC_OPS_RUNTIME_ROOTS="$SDLC_RUNTIME_ROOT_UC1;.runtime/conduit-uc4-hoc-r6-retry2" \
+  python -m sdlc_server --runtime-root "$SDLC_RUNTIME_ROOT_UC1" --port 7788
+```
+
+- Thứ tự ưu tiên cấu hình, nguồn sau đè nguồn trước: mặc định trong code → `.env` → `config.json` của runtime → biến
+  môi trường → tham số lệnh (ví dụ `--sync-mode`).
+- Vì vậy sau khi `source env.sh`, các khóa có trong `env.sh` bị khóa trên trang Cấu hình (biến môi trường đè
+  `config.json`). Muốn đổi khóa đó thì sửa `env.sh` rồi bật lại server.
+- Trường cần khởi động lại (có dấu trên trang) chỉ có hiệu lực sau khi bật lại server.
 
 ## Tài liệu
 

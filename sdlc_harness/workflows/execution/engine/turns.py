@@ -175,7 +175,7 @@ class _Turns:
             return reply
         except Exception as exc:
             failure = str(exc)
-            if isinstance(exc, HarnessError) and exc.error_code == "llm_transport_failed":
+            if isinstance(exc, HarnessError) and exc.error_code in {"llm_transport_failed", "run_stop_requested"}:
                 transport_failed = True
                 with self.stop_lock:
                     if self.transport_error is None:

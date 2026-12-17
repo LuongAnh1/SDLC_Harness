@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from sdlc_harness.core.config import load_settings
+from sdlc_harness.workflows.prompt_store import PHASE_PROMPT_DIRS
 from sdlc_server.http import ApiServerConfig, create_server
 
 
@@ -68,6 +69,43 @@ class ConfigApiTests(unittest.TestCase):
         payload = json.loads(response.read().decode("utf-8"))
         return response.status, payload
 
+    def test_prompt_routes(self) -> None:
+        directory = self.root / "defaults"
+        directory.mkdir()
+        source = directory / "a.md"
+        source.write_bytes(b"{{A}}\r\n")
+        catalog = "/api/v1/prompts"
+        prompt = catalog + "/a.md"
+        routes = [
+            ("GET", catalog, None), ("GET", prompt, None),
+            ("POST", prompt + "/versions", {"text": "v1 {{A}}", "note": "edit"}),
+            ("GET", prompt + "/versions/1", None), ("PUT", prompt + "/active", {"version": 1}),
+            ("POST", prompt + "/export", {"version": 1}),
+        ]
+        with patch.dict(PHASE_PROMPT_DIRS, {"requirement": directory}, clear=True):
+            for method, path, body in routes:
+                with self.subTest(path=path):
+                    self.assertEqual(self.request(path, method=method)[0], 401)
+                    invalid = self.request(path + "?x=1", method=method, token=self.token)
+                    self.assertEqual((invalid[0], invalid[1]["error_code"]), (400, "invalid_query"))
+                    status, result = self.request(path, method=method, body=body, token=self.token)
+                    self.assertEqual(status, 200, result)
+            self.assertEqual(source.read_bytes(), b"v1 {{A}}")
+            source.write_bytes(b"{{NEW}}")
+            for method, path, body, status, code in [
+                ("GET", catalog + "/..%2Fa.md", None, 404, "prompt_unknown"),
+                ("GET", prompt + "/versions/9", None, 404, "prompt_version_missing"),
+                ("GET", prompt + "/versions/a", None, 404, "prompt_version_missing"),
+                ("GET", prompt + "/versions/0", None, 404, "prompt_version_missing"),
+                ("PUT", prompt + "/active", {"version": 1}, 409, "prompt_version_stale"),
+                ("POST", prompt + "/versions", {"text": "x"}, 400, "prompt_version_invalid"),
+                ("POST", prompt + "/versions", {"note": "x"}, 400, "invalid_request"),
+                ("POST", prompt + "/export", {"version": 1, "other": 2}, 400, "invalid_request"),
+            ]:
+                with self.subTest(path=path, code=code):
+                    got, result = self.request(path, method=method, body=body, token=self.token)
+                    self.assertEqual((got, result["error_code"]), (status, code))
+
     def test_get_requires_auth_returns_schema_and_never_leaks_secrets(self) -> None:
         status, unauthorized = self.request("/api/v1/config")
         self.assertEqual(status, 401)
@@ -80,9 +118,10 @@ class ConfigApiTests(unittest.TestCase):
             [section["id"] for section in payload["sections"]],
             [
                 "api",
-                "llm",
-                "validation",
-                "phase1_llm",
+                "phases",
+                "execution",
+                "qa_ux",
+                "acceptance",
                 "target",
                 "sync",
             ],
@@ -95,24 +134,12 @@ class ConfigApiTests(unittest.TestCase):
         self.assertEqual(profile_field["value"], "typescript_fullstack_v1")
         self.assertEqual(profile_field["source"], "default")
         self.assertEqual(profile_field["options"], ["typescript_fullstack_v1"])
-        validation_section = next(section for section in payload["sections"] if section["id"] == "validation")
-        validation_names = {field["name"] for field in validation_section["fields"]}
-        self.assertNotIn("SDLC_IMPLEMENTATION_VALIDATION_TRIALS", validation_names)
-        self.assertNotIn("SDLC_IMPLEMENTATION_VALIDATION_STEP_REVIEW_ENABLED", validation_names)
-        self.assertNotIn(
-            "SDLC_DESIGNER_LOOP_ENABLED",
-            {field["name"] for field in validation_section["fields"]},
-        )
-        # Design contracts are fixed, so the dashboard offers no version or mode switch for them.
-        self.assertFalse(
-            {"SDLC_VERTICAL_TRACE_MODE", "SDLC_DESIGNER_CONTRACT_VERSION", "SDLC_DESIGN_SEMANTIC_REVIEW_MODE"}
-            & {field["name"] for field in validation_section["fields"]}
-        )
-        design_step_review_field = next(
-            field
-            for field in validation_section["fields"]
-            if field["name"] == "SDLC_DESIGN_STEP_REVIEW_ENABLED"
-        )
+        names = {field["name"] for s in payload["sections"] for field in s["fields"]}
+        self.assertFalse({"SDLC_IMPLEMENTATION_VALIDATION_TRIALS", "SDLC_IMPLEMENTATION_VALIDATION_STEP_REVIEW_ENABLED",
+                          "SDLC_DESIGNER_LOOP_ENABLED", "SDLC_VERTICAL_TRACE_MODE", "SDLC_DESIGNER_CONTRACT_VERSION",
+                          "SDLC_DESIGN_SEMANTIC_REVIEW_MODE"} & names)
+        phases = next(s for s in payload["sections"] if s["id"] == "phases")
+        design_step_review_field = next(f for f in phases["fields"] if f["name"] == "SDLC_DESIGN_STEP_REVIEW_ENABLED")
         self.assertFalse(design_step_review_field["value"])
         self.assertEqual(design_step_review_field["source"], "default")
         path_field = next(
@@ -209,7 +236,7 @@ class ConfigApiTests(unittest.TestCase):
             "/api/v1/config/reset",
             method="POST",
             token=self.token,
-            body={"section": "llm", "keys": []},
+            body={"section": "phases", "keys": []},
         )
         self.assertEqual(status, 200)
         self.assertEqual(section["mutation"]["changed_keys"], ["SDLC_PHASE_CODEX_MODEL"])
@@ -245,7 +272,7 @@ class ConfigApiTests(unittest.TestCase):
                 "/api/v1/config/reset",
                 method="POST",
                 token=self.token,
-                body={"section": "llm"},
+                body={"section": "phases"},
             )
         finally:
             self.server.operation_manager._running_operation_id = None

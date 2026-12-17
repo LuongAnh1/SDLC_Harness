@@ -60,12 +60,28 @@ push): test `tests/test_sdlc_api_process_integration.py` chạy `-m sdlc_server`
 `~/.codex/sessions/2026/12/16/rollout-2026-12-16T07-55-25-01a27c58-d27c-7aa1-8ce3-9e9757f028e6.jsonl`.
 
 **O0 (16-12):** O0a commit `864c9c8` (bản kê phiên bản mỗi phase, prompt Phase 1–3 ghim theo run; `clean_check.sh` xanh
-98 test), O0b commit `b41d6b6` (kho prompt sửa có phiên bản cạnh cấu hình runtime; 108 test qua). Chưa push. Đã chứng
-minh bằng run thật `.runtime/conduit-uc4-o0-r1` (run `run_20261216_020737_47a47ad6`, UC4, model như N6): bản kê Phase 1
-đúng (commit `63b60ee`, `dirty: false`, 56 trường cấu hình không có secret, 8 prompt SHA khớp, draft là `custom` v1 giống
-hệt bản mặc định); lượt draft và lượt review nhận nguyên văn prompt đã ghim. Theo ý anh, dừng run khi Reviewer đã nhận
-draft (kill cây tiến trình); run đứng ở `requirement_drafting`, chỉ làm bằng chứng, không chạy tiếp. Bản kê Phase 2–4,
-restart, `prompt_version_stale`, export: chỉ test fake che. Việc sau: hỏi anh push, rồi tới O1.
+98 test), O0b commit `b41d6b6` (kho prompt sửa có phiên bản cạnh cấu hình runtime; 108 test qua). Đã push, PR #12
+vào `main` chờ anh merge (bộ đầy đủ 16-12: 1.326 qua, 5 bỏ qua, 0 hỏng). Chứng minh bằng run thật
+`.runtime/conduit-uc4-o0-r1` (run `run_20261216_020737_47a47ad6`, dừng khi Reviewer đã nhận draft Phase 1; chỉ làm bằng
+chứng): bản kê đúng, lượt draft và review nhận nguyên văn prompt đã ghim. Bản kê Phase 2–4, restart,
+`prompt_version_stale`, export: chỉ test fake che.
+
+**O1 (16-12), nhánh `feature/ops-o1` (tách từ `feature/ops-o0`), chưa push:** trang ops mới chỉ đọc ở `/ops` (trang cũ
+`/` giữ tới O7). Cách bật server và xem trang: README mục "HTTP API và Niko".
+- O1a `a8a65a5`: read model `application/hoc_read.py`, cấu hình `SDLC_OPS_RUNTIME_ROOTS`, route `ops/roots|runs`,
+  `runs/{id}/hoc|cost|manifest|files`, `hoc/journal|turns`.
+- O1b `43958a3`: khung trang, Runs, tiêu đề run, tab Tổng quan, Chi phí, Nhật ký, Lượt, Phiên bản, File.
+- O1c `91e75e5`: tab Requirement, Design, Plan, Artifact (Markdown render có escape, nhóm phiên bản, so hai bản, dấu
+  khóa checkpoint, tải bản gốc); route `hoc/phases/<phase>`, `hoc/diff`. Người dẫn sửa thêm: diff từng bị cắt ở 4.000
+  ký tự (lỗi của brief), nay giới hạn bằng giới hạn đọc file (5 MiB).
+- Kiểm mỗi lát: `clean_check.sh tests/server tests/application tests/test_import_contracts.py` (114 test ở O1c),
+  `o1c_smoke.py` (server thật trên r4, N6, o0-r1), chụp màn hình bằng `node docs/maintenance/codex-tools/ops_shots.cjs
+  <base> <token> <thư mục>` (Playwright trong `node_modules` của Conduit). Brief: `task-o1a|o1b|o1c-*.md`.
+- **Làm tiếp: O1d** tab Thực thi theo stage (S0–S2, S3, S4, S5, SQ, SA, SU, S6; plan 01-12 mục 2 bảng "Tab con của
+  Thực thi"), rồi push `feature/ops-o0` + `feature/ops-o1` (hỏi anh; bộ đầy đủ một lần trước push) và O2 Cấu hình.
+  Việc nhỏ ghi lại: khung so hai bản ở tab Artifact nằm dưới bài Markdown dài (nên đưa lên trên hoặc ẩn bài khi so);
+  cột run id/trạng thái ở bảng Runs ngắt dòng giữa chữ; header `hoc` của N6 nặng 76 KB và được hỏi lại 5 giây một lần
+  khi run chạy (danh sách artifact theo phase nằm trong header).
 
 **Báo cáo UC4 (A1, A2, H-OC).** Chờ anh xem bộ slide và góp ý.
 

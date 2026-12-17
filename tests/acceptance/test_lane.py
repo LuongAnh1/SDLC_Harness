@@ -422,7 +422,7 @@ def test_cli_uses_pinned_workers_and_replays_one_finished_commit(rig):
     assert [call[:2] for call in rig.calls] == [("acceptance", False), ("acceptance-reviewer", True)]
     assert [timeout for _, timeout in rig.timeouts] == [4200, 4200]
     assert rig.constructors[0] == {"run_id": RUN, "model": "gpt-6-luna", "effort": "max",
-                                   "reviewer_model": "gpt-6-sol", "reviewer_effort": "high"}
+                                   "reviewer_model": "gpt-6-sol", "reviewer_effort": "high", "check_stop": False}
     assert json.loads((rig.root / "checks.json").read_bytes())["checks"][0]["id"] == "AC-1.1"
     assert set(git_command(rig.root, "ls-tree", "--name-only", "HEAD").splitlines()) == set(lane._FILES)
     assert git_command(rig.root, "rev-list", "--count", "HEAD") == "1"
@@ -767,9 +767,9 @@ def test_design_approval_starts_the_lane_before_design_only_when_enabled(rig, mo
     assert shown["checks_ref"].endswith("/acceptance/checks.md")
     assert shown["addendum"][0]["check"] == "AC-1.1"
     reader = ApplicationReadService(root=rig.store.repo_root, runtime_root=rig.store.runtime_root)
-    dashboard = reader.dashboard_snapshot()["runs"][0]
-    assert dashboard["pending_checkpoint"]["acceptance_lane"] == shown
-    assert "approve_checkpoint" in dashboard["allowed_next_actions"]
+    summary = reader.list_runs(limit=1)["runs"][0]
+    assert summary["pending_checkpoint"]["acceptance_lane"] == shown
+    assert "approve_checkpoint" in summary["allowed_next_actions"]
     assert rig.store.read_state(RUN) == legacy
 
 

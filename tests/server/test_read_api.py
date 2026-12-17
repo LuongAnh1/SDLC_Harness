@@ -15,8 +15,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from sdlc_harness.application import ApplicationReadService
-from sdlc_harness.application.action_specs import ACTION_SPECS
-from sdlc_harness.application.read_service import MAX_ARTIFACT_BYTES
+from sdlc_harness.application.read_service import MAX_ARTIFACT_BYTES, _sanitize_value
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.events import EventStore
 from sdlc_server.http import ApiServerConfig, create_server
@@ -25,6 +24,16 @@ from sdlc_harness.storage.runtime import RuntimeStore
 from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS
 
 from tests._support import REPO_ROOT
+
+
+def test_windows_path_mask_preserves_text_after_paths():
+    for text, expected in (
+        (r"Cannot find D:\foo is broken", "Cannot find <local-path> is broken"),
+        (r"D:\Dự án cá nhân\Do_an_II\SDLC_Target_Conduit", "<local-path>"),
+        ("D:/Dự án cá nhân/Do_an_II/x.ts:12 failed", "<local-path> failed"),
+        (r"see D:\\Dự án cá nhân\\Do_an_II now", "see <local-path> now"),
+    ):
+        assert _sanitize_value(text, secrets=(), roots=()) == expected
 
 
 class ReadApiFixture(unittest.TestCase):
@@ -508,6 +517,30 @@ class HttpReadApiTests(ReadApiFixture):
         payload = json.loads(body.decode("utf-8")) if body else None
         return response.status, dict(response.headers), payload
 
+    def test_stop_route_requires_token_and_cli_lock(self):
+        base = "/api/v1/runs/" + self.run_id
+
+        def stop(mode, reason, token):
+            return self.request(base + "/stop", method="POST", token=token,
+                                headers={"Content-Type": "application/json"},
+                                data=json.dumps({"mode": mode, "reason": reason}).encode())
+
+        self.assertEqual(stop("now", "pause", None)[0], 401)
+        for mode, reason in [("later", "x"), ("now", " "), ("after_turn", "x" * 501)]:
+            status, _, error = stop(mode, reason, self.api_token)
+            self.assertEqual((status, error["error_code"]), (400, "invalid_request"))
+        self.assertEqual(stop("after_turn", "x", self.api_token)[2]["error_code"], "run_not_running")
+        with self.store.run_lock(self.run_id):
+            self.assertEqual(stop("now", "x", self.api_token)[2]["error_code"], "run_process_not_found")
+            for reason in ("pause", "changed reason"):
+                status, _, body = stop("after_turn", reason, self.api_token)
+                self.assertEqual(status, 200)
+                self.assertEqual(body["stop_request"]["requested_by"], "owner")
+            header = self.request(base + "/hoc", token=self.api_token)[2]
+            self.assertIsNone(header["active_process"])
+            self.assertEqual(header["stop_request"]["reason"], "changed reason")
+            self.assertEqual(header["stop_request"]["version"], "stop_request_v1")
+
     def test_health_is_unauthenticated_and_declares_slice_capabilities(self) -> None:
         status, headers, payload = self.request("/api/v1/health")
 
@@ -521,6 +554,70 @@ class HttpReadApiTests(ReadApiFixture):
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
         self.assertNotIn("Access-Control-Allow-Origin", headers)
+
+    def test_ops_read_routes(self) -> None:
+        answer = self.store.artifact_path(self.run_id, "codex_base_ab12_answer.txt")
+        answer.write_text("DONE", encoding="utf-8")
+        base = f"/api/v1/runs/{self.run_id}"
+        routes = [
+            ("/api/v1/ops/roots", "roots"), ("/api/v1/ops/runs?limit=1", "runs"),
+            (base + "/hoc", "phases"), (base + "/hoc/journal?cursor=0&type=StageStarted&stage=S0&limit=1", "rows"),
+            (base + "/hoc/pending", "pending_checkpoint"), (base + "/hoc/turns", "turns"), (base + "/hoc/turns/base_ab12", "answer"),
+            (base + "/cost", "total"), (base + "/manifest", "known"), (base + "/files?dir=artifacts", "files"),
+            (base + "/config", "known"), (base + "/hoc/stages", "stages"), (base + "/hoc/phases/requirement", "documents"),
+            (base + "/hoc/diff?a=state.json&b=state.json", "identical"),
+            (base + "/files/state.json", "run_id"),
+        ]
+        for route, key in routes:
+            with self.subTest(route=route):
+                self.assertEqual(self.request(route)[0], 401)
+                status, _, payload = self.request(route, token=self.api_token)
+                self.assertEqual(status, 200)
+                self.assertIn(key, payload)
+        for path in ("/api/v1/runs/unknown/config", "/api/v1/runs/unknown/hoc/stages", "/api/v1/runs/unknown/hoc/phases/plan", "/api/v1/runs/unknown/hoc/diff?a=state.json&b=state.json",
+                     "/api/v1/runs/unknown/hoc/pending", "/api/v1/runs/unknown/hoc", base + "/hoc/turns/missing", base + "/files/artifacts/missing.md"):
+            self.assertEqual(self.request(path, token=self.api_token)[0], 404)
+        for path in (base + "/hoc/pending?x=1", base + "/config?x=1", base + "/hoc/stages?x=1", base + "/hoc/phases/missing", base + "/hoc/diff?a=state.json",
+                     base + "/hoc/diff?a=x&a=y&b=z", base + "/hoc/diff?a=x&b=y&other=z",
+                     base + "/files/artifacts/%2e%2e/state.json", base + "/hoc/journal?cursor=-1",
+                     base + "/hoc/journal?stage=x&stage=y", "/api/v1/ops/runs?root=unregistered"):
+            self.assertEqual(self.request(path, token=self.api_token)[0], 400)
+
+    def test_eval_routes(self) -> None:
+        ids = (self.run_id, "other_run")
+        for run_id in ids:
+            self.store.write_state({**self.state, "run_id": run_id, "use_case": "UC4"})
+            self.store.write_json_artifact(run_id, "harness_manifest_requirement_v1.json", {"phase": "requirement"})
+        base = "/api/v1/eval"
+        compare = base + "/compare?runs=" + ",".join(ids)
+        card = f"/api/v1/runs/{self.run_id}/eval"
+        for path, key in ((base + "/runs?use_case=UC4", "runs"), (compare, "factors"), (card, "diagnostics")):
+            with self.subTest(path=path):
+                self.assertEqual(self.request(path)[0], 401)
+                status, _, data = self.request(path, token=self.api_token)
+                self.assertEqual(status, 200)
+                self.assertIn(key, data)
+        for path, status, code in (
+            (base + "/runs?x=1", 400, "invalid_query"),
+            (base + "/runs?use_case=x&use_case=y", 400, "invalid_query"),
+            (base + "/compare", 400, "invalid_query"), (compare + "&other=1", 400, "invalid_query"),
+            (card + "?x=1", 400, "invalid_query"), (base + "/compare?runs=one", 400, "eval_compare_invalid"),
+            (base + "/compare?runs=other_run,absent", 404, "run_not_found"),
+            ("/api/v1/runs/absent/eval", 404, "run_not_found"),
+        ):
+            with self.subTest(path=path):
+                actual, _, data = self.request(path, token=self.api_token)
+                self.assertEqual((actual, data["error_code"]), (status, code))
+
+    def test_ops_reads_runtime_roots_from_startup_config(self) -> None:
+        with patch.dict(os.environ, {"SDLC_OPS_RUNTIME_ROOTS": str(self.runtime_root) + ";missing-ops-root"}):
+            other = create_server(config=ApiServerConfig(port=0), root=self.root, runtime_root=self.runtime_root)
+        try:
+            roots = other.hoc_read.roots()["roots"]
+            self.assertEqual([r["exists"] for r in roots], [True, False])
+            self.assertEqual(roots[1]["root"], "missing-ops-root")
+        finally:
+            other.server_close()
 
     def test_all_read_routes_return_public_contracts(self) -> None:
         status, _, runs = self.request("/api/v1/runs?limit=1", token=self.api_token)
@@ -540,23 +637,6 @@ class HttpReadApiTests(ReadApiFixture):
         )
         self.assertEqual(status, 200)
         self.assertEqual(artifact["content"]["stable_id"], "UC-S2")
-
-        status, _, snapshot = self.request(
-            "/api/v1/dashboard/snapshot?limit=1",
-            token=self.api_token,
-        )
-        self.assertEqual(status, 200)
-        self.assertEqual(snapshot["run_count"], 1)
-        self.assertEqual(snapshot["operations"], [])
-
-        status, _, schema = self.request(
-            "/api/v1/dashboard/schema",
-            token=self.api_token,
-        )
-        self.assertEqual(status, 200)
-        self.assertEqual(schema["version"], "dashboard_schema_v1")
-        self.assertEqual(set(schema["actions"]), set(ACTION_SPECS))
-        self.assertEqual([node["id"] for node in schema["workflow"]["nodes"]], ["requirement", "design", "plan", "execution"])
 
     def test_browser_evidence_route_returns_png_bytes_and_requires_auth(self) -> None:
         content, _ = self.install_browser_evidence()
@@ -598,24 +678,23 @@ class HttpReadApiTests(ReadApiFixture):
         self.assertNotIn("private-target", encoded)
         self.assertNotIn("private-main", encoded)
 
-    def test_dashboard_assets_are_same_origin_public_and_hardened(self) -> None:
-        response = urlopen(f"{self.base_url}/", timeout=3)
-        html = response.read().decode("utf-8")
-        headers = dict(response.headers)
-        self.assertEqual(response.status, 200)
-        self.assertIn("SDLC OPS", html)
-        self.assertIn("/assets/dashboard.js", html)
-        self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
-        self.assertEqual(headers["X-Frame-Options"], "DENY")
+    def test_ops_entry_points_and_retired_routes(self) -> None:
+        pages = []
+        for path in ("/", "/ops"):
+            with self.subTest(path=path), urlopen(f"{self.base_url}{path}", timeout=3) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn("default-src 'self'", response.headers["Content-Security-Policy"])
+                self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+                pages.append(response.read())
+        self.assertEqual(pages[0], pages[1])
+        self.assertIn(b"/assets/ops/app.js", pages[0])
 
-        for path, media_type in (
-            ("/assets/dashboard.css", "text/css"),
-            ("/assets/dashboard.js", "text/javascript"),
-        ):
-            asset = urlopen(f"{self.base_url}{path}", timeout=3)
-            self.assertEqual(asset.status, 200)
-            self.assertTrue(asset.headers["Content-Type"].startswith(media_type))
-            self.assertTrue(asset.read())
+        retired = "dashboard"
+        for path in (f"/assets/{retired}.css", f"/assets/{retired}.js",
+                     f"/api/v1/{retired}/snapshot", f"/api/v1/{retired}/schema"):
+            with self.subTest(path=path):
+                status, _, error = self.request(path, token=self.api_token)
+                self.assertEqual((status, error["error_code"]), (404, "route_not_found"))
 
     def test_run_operations_route_filters_other_runs(self) -> None:
         store = self.server.operation_manager.store
@@ -763,7 +842,7 @@ class HttpReadApiTests(ReadApiFixture):
             f"/api/v1/runs/{self.run_id}",
             f"/api/v1/runs/{self.run_id}/artifacts/requirement_model",
             f"/api/v1/runs/{self.run_id}/events",
-            "/api/v1/dashboard/snapshot",
+            f"/api/v1/runs/{self.run_id}/hoc",
         ):
             status, _, _ = self.request(path, token=self.api_token)
             self.assertEqual(status, 200)

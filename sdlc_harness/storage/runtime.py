@@ -20,6 +20,7 @@ import re
 from uuid import uuid4
 
 from ..core.errors import HarnessError
+from ..core.files import retry_sharing
 from .artifact_index import index_artifact_changes
 from .locks import RuntimeActionLock
 from .runtime_readme import ensure_runtime_readme
@@ -348,7 +349,7 @@ class RuntimeStore:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             temp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            temp_path.replace(path)
+            retry_sharing(lambda: temp_path.replace(path))  # the ops server may be reading the file
         except OSError as exc:
             raise HarnessError("runtime_write_failed", str(exc)) from exc
         finally:

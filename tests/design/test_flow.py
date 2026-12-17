@@ -218,6 +218,18 @@ class DesignFlowTests(unittest.TestCase):
             component_roots={}, step_review=review,
         )
 
+    def test_owner_stop_in_design_remains_resumable(self):
+        trace = self.store.write_json_artifact(RUN_ID, "req.json", TRACE)
+        md = trace.with_suffix(".md")
+        md.write_text("# Requirement", encoding="utf-8")
+        self.store.write_state({"run_id": RUN_ID, "phase_worker_config": pin_phase_worker(self.settings),
+                                "approved_artifacts": {"requirement_trace": str(trace), "requirement_markdown": str(md)}})
+        with patch.object(FakeWorker, "turn", side_effect=HarnessError("run_stop_requested", "pause")):
+            response = HocDesignWorkflow(self.settings)._run_hoc_design(run_id=RUN_ID)
+        self.assertEqual(response["last_error"]["error_code"], "run_stop_requested")
+        self.assertIn("continue_run", response["allowed_next_actions"])
+        self.assertEqual(response["summary_for_user"], "Đã dừng theo yêu cầu của owner. Chạy tiếp bằng continue_run.")
+
     def test_the_whole_flow_with_step_review(self) -> None:
         mode = {"enabled": True, "review_input": False, "review_output": True}
         pauses: list[str] = []

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -266,6 +268,27 @@ def test_a_continuation_replaces_the_task_only_when_a_saved_thread_is_resumed(wo
     calls = fake_turn(monkeypatch, [started(), completed(320, 200, 30, 8)])
     transport.turn(role="qa-g1", root=root, task="Next task", timeout=10)
     assert calls[0][2] == "Next task"  # an ordinary next turn still sends its task
+
+
+def test_each_turn_keeps_the_exact_prompt_it_sends(worker, monkeypatch):
+    """Codex reads the task from a deleted spool, so the turn keeps its stdin beside the answer: written before Codex
+    starts (a stopped turn keeps it), and a resumed turn keeps the continuation it sent."""
+
+    transport, root = worker
+    calls = fake_turn(monkeypatch, [started(), completed()])
+    transport.turn(role="qa-g1", root=root, task="Việc đầy đủ\r\n{{X}}", timeout=10, continuation="Tiếp tục")
+    answer = calls[0][4]
+    assert answer.with_name(answer.name.replace("_answer.txt", "_prompt.txt")).read_bytes() == "Việc đầy đủ\r\n{{X}}".encode()
+    seen = []
+
+    def run(argv, *, root, task, timeout, on_line, stderr_path, env=None):
+        seen.append(stderr_path.with_name(stderr_path.name.replace("_stderr.txt", "_prompt.txt")).read_bytes())
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(codex, "_run_turn", run)
+    with pytest.raises(HarnessError):
+        transport.turn(role="qa-g1", root=root, task="Việc đầy đủ", timeout=10, continuation="Tiếp tục")
+    assert seen == ["Tiếp tục".encode()]
 
 
 def test_resume_requires_the_saved_thread_id(worker, monkeypatch):
@@ -672,7 +695,9 @@ def test_commands_are_logged_and_a_forbidden_start_stops_the_turn(worker, monkey
     assert error.value.error_code == "hoc_forbidden_command"
     assert "G15 forbidden command (container)" in str(error.value)
     (new,) = set(transport.store.run_dir(RUN).glob("artifacts/codex_agent-1_*_commands.jsonl")) - set(logs)
-    assert [json.loads(line)["event"] for line in new.read_text(encoding="utf-8").splitlines()] == ["item.started"]
+    row, = [json.loads(line) for line in new.read_text(encoding="utf-8").splitlines()]
+    assert (row["event"], row["error_code"], row["rule"]) == ("item.started", "hoc_forbidden_command", "container")
+    assert all("error_code" not in row for row in rows)  # allowed commands carry no mark
 
 
 @pytest.mark.parametrize("role", ["agent-1", "reviewer-final", "acceptance", "acceptance-adapter"])
@@ -752,7 +777,9 @@ def test_g15_mcp_start_kills_the_turn_and_keeps_the_thread(worker, monkeypatch, 
     assert error.value.error_code == "hoc_forbidden_command"
     assert str(error.value) == f"G15 forbidden MCP tool {server}/{tool}"
     assert len(killed) == 1 and session(transport, "ux")["thread_id"] == THREAD
-    assert not list(transport.store.run_dir(RUN).glob("artifacts/codex_ux_*_mcp.jsonl"))
+    log, = transport.store.run_dir(RUN).glob("artifacts/codex_ux_*_mcp.jsonl")
+    assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [
+        {"event": "item.started", "server": server, "tool": tool, "error_code": "hoc_forbidden_command"}]
 
 
 @pytest.mark.parametrize(("role", "read_only"), [("ux", False), ("reviewer-ux", True)])
@@ -827,3 +854,33 @@ def test_find_codex_uses_path_then_the_windows_install_location(monkeypatch, tmp
     assert codex._find_codex() == str(fallback)
     fallback.unlink()
     assert codex._find_codex() is None
+
+@pytest.mark.parametrize("condition", ["current", "corrupt", "stale"])
+def test_stop_request_before_codex_turn(worker, monkeypatch, condition):
+    transport, root = worker
+    run = transport.store.run_dir(RUN)
+    run.mkdir(parents=True, exist_ok=True)
+    stamp = "2000-01-01T00:00:00Z" if condition == "stale" else datetime.now(timezone.utc).isoformat()
+    content = "{" if condition == "corrupt" else json.dumps({"requested_at": stamp, "reason": "pause"})
+    request = run / "stop_request.json"
+    request.write_text(content, encoding="utf-8")
+    calls = fake_turn(monkeypatch, [started(), completed()])
+    if condition in {"current", "corrupt"}:
+        for _ in range(2):
+            with pytest.raises(HarnessError) as exc:
+                transport.turn(role="agent-1", root=root, task="prompt", timeout=2)
+            assert exc.value.error_code == "run_stop_requested"
+        assert not calls and not (run / "artifacts").exists()
+        assert request.read_text() == content
+        if condition == "current":
+            from sdlc_harness.workflows.acceptance.lane import _Lane
+            settings = load_settings(root=transport.store.repo_root, runtime_root=transport.store.runtime_root)
+            lane = _Lane(settings, transport.store, RUN, dict(target="x", model="m", effort="high",
+                         reviewer_model="m", reviewer_effort="high"))
+            lane.worker.turn(role="agent-1", root=root, task="prompt", timeout=2)
+            assert len(calls) == 1 and request.read_text() == content
+    else:
+        transport.turn(role="agent-1", root=root, task="prompt", timeout=2)
+        assert len(calls) == 1
+        archived, = (run / "audit").glob("stop_request_*_stale.json")
+        assert archived.read_text() == content and not request.exists()

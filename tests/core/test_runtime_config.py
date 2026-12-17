@@ -11,9 +11,15 @@ from unittest.mock import patch
 
 from sdlc_harness.application.config_service import ConfigurationService
 from sdlc_harness.core.config import load_settings
-from sdlc_harness.core.config_schema import config_field_index
+from sdlc_harness.core.config_schema import CONFIG_SECTIONS, config_field_index
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.core.runtime_config import RuntimeConfigStore
+
+
+def test_config_section_order_and_unique_fields():
+    assert [s["id"] for s in CONFIG_SECTIONS] == ["api", "phases", "execution", "qa_ux", "acceptance", "target", "sync"]
+    names = [f["name"] for s in CONFIG_SECTIONS for f in s["fields"]]
+    assert len(names) == len(set(names))
 
 
 def field_by_name(snapshot: dict[str, object], name: str) -> dict[str, object]:
@@ -302,7 +308,7 @@ class RuntimeConfigTests(unittest.TestCase):
         )
         by_key = self.service.reset(keys=["SDLC_HOC_QA_PARALLEL"])
         self.assertEqual(by_key["mutation"]["changed_keys"], ["SDLC_HOC_QA_PARALLEL"])
-        by_section = self.service.reset(section="llm")
+        by_section = self.service.reset(section="phases")
         self.assertEqual(
             by_section["mutation"]["changed_keys"],
             ["SDLC_PHASE_CODEX_EFFORT", "SDLC_PHASE_CODEX_MODEL"],
@@ -335,7 +341,7 @@ class RuntimeConfigTests(unittest.TestCase):
                     self.service.update({"SDLC_PHASE_CODEX_MODEL": "new"})
                     expected = {"SDLC_PHASE_CODEX_MODEL": "new"}
                 else:
-                    self.service.reset(section="llm")
+                    self.service.reset(section="phases")
                     expected = {}
                 self.assertEqual(json.loads(self.config_path.read_bytes()), expected)
         self.config_path.write_text(json.dumps({**old, "SDLC_UNKNOWN_WORKER_KEY": "x"}), encoding="utf-8")

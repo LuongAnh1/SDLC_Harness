@@ -33,17 +33,25 @@ from sdlc_harness.application import (
     ConfigurationService,
 )
 from sdlc_harness.application.action_specs import ACTION_SPECS
+from sdlc_harness.application.eval_read import EvalReadService
+from sdlc_harness.application.hoc_read import HocReadService
+from sdlc_harness.application.prompt_service import PromptService
 from sdlc_harness.application.read_service import DEFAULT_RUN_LIMIT, api_capabilities
 from sdlc_harness.events import DEFAULT_EVENT_LIMIT, MAX_EVENT_LIMIT
 from sdlc_harness.core.config import Settings, load_settings, repo_root
 from sdlc_harness.core.errors import HarnessError
 from .operations import OperationManager, OperationStore
+from .operations.process import PROCESS_ACTIONS
 from .dashboard.frontend import read_dashboard_asset
 from sdlc_harness.workflows.retirement import require_run_command_allowed
 
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
 _RUN_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)$")
+_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/phases/[^/]+|/diff|/stages|/pending|/rerun-commits|/journal|/turns(?:/[^/]+)?)?|cost|manifest|config|eval|files(?:/.+)?)")
+_PROMPT_READ_ROUTE = re.compile(r"/api/v1/prompts(?:/([^/]+)(?:/versions/([^/]+))?)?")
+_PROMPT_POST_ROUTE = re.compile(r"/api/v1/prompts/([^/]+)/(versions|export)")
+_PROMPT_ACTIVE_ROUTE = re.compile(r"/api/v1/prompts/([^/]+)/active")
 _EVENT_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/events$")
 _RUN_OPERATIONS_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/operations$")
 _ARTIFACT_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)/artifacts/([^/]+)$")
@@ -105,14 +113,20 @@ class SdlcHttpServer(ThreadingHTTPServer):
         *,
         config: ApiServerConfig,
         read_service: ApplicationReadService,
+        hoc_read: HocReadService,
         operation_manager: OperationManager,
         config_service: ConfigurationService,
+        prompt_service: PromptService,
+        eval_read: EvalReadService,
         runtime_root: Path,
     ):
         self.config = config
         self.read_service = read_service
+        self.hoc_read = hoc_read
         self.operation_manager = operation_manager
         self.config_service = config_service
+        self.prompt_service = prompt_service
+        self.eval_read = eval_read
         self.runtime_root = runtime_root
         super().__init__(server_address, SdlcRequestHandler)
 
@@ -146,6 +160,27 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
                 self._write_json(200, self._health_payload())
                 return
             self._require_authorized()
+            prompt = _PROMPT_READ_ROUTE.fullmatch(path)
+            if prompt:
+                self._require_no_query(parsed.query)
+                service = self.server.prompt_service
+                if prompt[1] is None:
+                    result = service.catalog()
+                elif prompt[2] is None:
+                    result = service.detail(unquote(prompt[1]))
+                else:
+                    n = unquote(prompt[2])
+                    if not re.fullmatch(r"[0-9]+", n):
+                        raise HarnessError("prompt_version_missing", "Expected a positive prompt version.")
+                    try:
+                        version = int(n)
+                    except ValueError:
+                        raise HarnessError("prompt_version_missing", "Unknown prompt version.") from None
+                    result = service.version_text(unquote(prompt[1]), version)
+                self._write_json(200, result)
+                return
+            if self._ops_get(path, parsed.query):
+                return
             if path == "/api/v1/config":
                 self._require_no_query(parsed.query)
                 self._write_json(200, self.server.config_service.snapshot())
@@ -153,20 +188,6 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/v1/runs":
                 limit = self._read_limit(parsed.query)
                 self._write_json(200, self.server.read_service.list_runs(limit=limit))
-                return
-            if path == "/api/v1/dashboard/snapshot":
-                limit = self._read_limit(parsed.query)
-                self._write_json(
-                    200,
-                    self.server.read_service.dashboard_snapshot(
-                        limit=limit,
-                        operations=self.server.operation_manager.list_public_summaries(limit=limit),
-                    ),
-                )
-                return
-            if path == "/api/v1/dashboard/schema":
-                self._require_no_query(parsed.query)
-                self._write_json(200, self.server.read_service.dashboard_schema())
                 return
             operation_match = _OPERATION_ROUTE.fullmatch(path)
             if operation_match:
@@ -246,6 +267,73 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
                 {"ok": False, "error_code": "internal_error", "message": "Internal server error."},
             )
 
+    def _ops_get(self, path: str, query: str) -> bool:
+        service = self.server.hoc_read
+        if path == "/api/v1/ops/roots":
+            self._require_no_query(query)
+            result = service.roots()
+        elif path == "/api/v1/eval/runs":
+            result = self.server.eval_read.runs(**self._ops_query(query, {"use_case"}))
+        elif path == "/api/v1/eval/compare":
+            args = self._ops_query(query, {"runs"})
+            if not args.get("runs"):
+                raise HarnessError("invalid_query", "Thiếu tham số runs.")
+            result = self.server.eval_read.compare(args["runs"].split(","))
+        elif path == "/api/v1/ops/runs":
+            args = self._ops_query(query, {"root", "limit"})
+            result = service.list_runs(**args)
+        else:
+            match = _HOC_ROUTE.fullmatch(path)
+            if not match:
+                return False
+            run_id = _validated_identifier(unquote(match[1]), kind="run ID")
+            route = match[2]
+            if route == "hoc/journal":
+                result = service.journal(run_id, **self._ops_query(query, {"cursor", "type", "stage", "limit"}))
+            elif route == "hoc/rerun-commits":
+                result = service.rerun_commits(run_id, self._ops_query(query, {"kind"}).get("kind"))
+            elif route == "hoc/diff":
+                args = self._ops_query(query, {"a", "b"})
+                if not args.get("a") or not args.get("b"):
+                    raise HarnessError("invalid_query", "Both diff paths are required.")
+                result = service.diff(run_id, **args)
+            elif route == "files":
+                result = service.list_files(run_id, **self._ops_query(query, {"dir"}))
+            else:
+                self._require_no_query(query)
+                if route.startswith("files/"):
+                    body, mime = service.read_file(run_id, unquote(route[6:]))
+                    self._write_bytes(200, body, media_type=mime, run_file=True)
+                    return True
+                if route.startswith("hoc/phases/"):
+                    result = service.phase(run_id, unquote(route[len("hoc/phases/"):]))
+                elif route.startswith("hoc/turns/"):
+                    result = service.turn(run_id, unquote(route[len("hoc/turns/"):]))
+                else:
+                    read = {"hoc": service.run_header, "hoc/pending": service.pending, "hoc/turns": service.turns, "hoc/stages": service.stages,
+                            "cost": service.cost, "manifest": service.manifest, "config": service.run_config,
+                            "eval": self.server.eval_read.scorecard}
+                    result = read[route](run_id)
+                    if route == "hoc":
+                        result["active_process"] = self.server.operation_manager.active_process(run_id) if result["writable"] else None
+                    elif route == "hoc/pending":
+                        result["process_actions"] = sorted(PROCESS_ACTIONS.intersection(result["allowed_next_actions"]))
+        self._write_json(200, result)
+        return True
+
+    @staticmethod
+    def _ops_query(query, allowed):
+        values = parse_qs(query, keep_blank_values=True)
+        if values.keys() - allowed or any(len(v) != 1 for v in values.values()):
+            raise HarnessError("invalid_query", "Unexpected or repeated query parameter.")
+        args = {k: v[0] for k, v in values.items()}
+        for key in args.keys() & {"cursor", "limit"}:
+            try:
+                args[key] = int(args[key])
+            except ValueError as exc:
+                raise HarnessError("invalid_query", f"{key} must be an integer.") from exc
+        return args
+
     def do_HEAD(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler contract
         self._unsupported_write_method()
 
@@ -256,8 +344,34 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
             path = parsed.path.rstrip("/") or "/"
             self._require_no_query(parsed.query)
             body = self._read_json_body()
+            prompt = _PROMPT_POST_ROUTE.fullmatch(path)
+            if prompt:
+                prompt_id = unquote(prompt[1])
+                if prompt[2] == "versions":
+                    _require_fields(body, allowed={"text", "note"}, required={"text"})
+                    result = self.server.prompt_service.save(prompt_id, body["text"], body.get("note", ""))
+                else:
+                    _require_fields(body, allowed={"version"}, required={"version"})
+                    result = self.server.prompt_service.export(prompt_id, body["version"])
+                self._write_json(200, result)
+                return
             if path == "/api/v1/config/reset":
                 self._write_json(200, self._reset_config(body))
+                return
+            stop = re.fullmatch(r"/api/v1/runs/([^/]+)/stop", path)
+            if stop:
+                _require_fields(body, allowed={"mode", "reason", "requested_by"}, required={"mode", "reason"})
+                mode = _required_text(body, "mode")
+                reason = _required_text(body, "reason")
+                if mode not in ("after_turn", "now") or len(reason) > 500:
+                    raise HarnessError("invalid_request", "Invalid stop mode or reason (maximum 500 characters).")
+                owner = _required_text(body, "requested_by") if "requested_by" in body else "owner"
+                hoc = self.server.hoc_read
+                run = hoc._find(unquote(stop[1]))
+                if not hoc._writable(run):
+                    raise HarnessError("run_read_only", "Run belongs to another runtime root.")
+                result = self.server.operation_manager.stop_run(run, mode, reason, owner, self.headers.get("If-Match"))
+                self._write_json(200, hoc._public(result, preview=False))
                 return
             idempotency_key = self.headers.get("Idempotency-Key", "")
             if path == "/api/v1/runs":
@@ -290,6 +404,12 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
             parsed = urlsplit(self.path)
             path = parsed.path.rstrip("/") or "/"
             self._require_no_query(parsed.query)
+            active = _PROMPT_ACTIVE_ROUTE.fullmatch(path)
+            if active:
+                body = self._read_json_body()
+                _require_fields(body, allowed={"version"}, required={"version"})
+                self._write_json(200, self.server.prompt_service.select(unquote(active[1]), body["version"]))
+                return
             if path != "/api/v1/config":
                 raise HarnessError("method_not_allowed", "HTTP method is not available for this API route.")
             body = self._read_json_body()
@@ -605,7 +725,7 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
-    def _write_bytes(self, status: int, body: bytes, *, media_type: str) -> None:
+    def _write_bytes(self, status: int, body: bytes, *, media_type: str, run_file: bool = False) -> None:
         self.send_response(status)
         self.send_header("Content-Type", media_type)
         self.send_header("Content-Length", str(len(body)))
@@ -615,6 +735,7 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header(
             "Content-Security-Policy",
+            "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'" if run_file else
             "default-src 'self'; script-src 'self'; style-src 'self'; "
             "connect-src 'self'; img-src 'self' data:; object-src 'none'; "
             "base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
@@ -637,6 +758,8 @@ def create_server(
     read_service: ApplicationReadService | None = None,
     operation_manager: OperationManager | None = None,
     config_service: ConfigurationService | None = None,
+    prompt_service: PromptService | None = None,
+    eval_read: EvalReadService | None = None,
 ) -> SdlcHttpServer:
     root_path = (root or repo_root()).resolve()
     settings = load_settings(root=root_path, runtime_root=runtime_root)
@@ -653,12 +776,19 @@ def create_server(
         root=root_path,
         runtime_root=settings.runtime_root,
     )
+    locations = [Path(item.strip()) for item in settings.config_values["SDLC_OPS_RUNTIME_ROOTS"].split(";")
+                 if item.strip()]
+    hoc_read = HocReadService(root_path, locations or [settings.runtime_root], runtime_root=settings.runtime_root,
+                              secrets=(settings.api_token, server_config.token, settings.atlassian_api_token))
     return SdlcHttpServer(
         (server_config.host, server_config.port),
         config=server_config,
         read_service=service,
+        hoc_read=hoc_read,
         operation_manager=manager,
         config_service=runtime_config_service,
+        eval_read=eval_read or EvalReadService(hoc_read),
+        prompt_service=prompt_service or PromptService(root_path, settings.runtime_root, hoc_read.prompt_usage),
         runtime_root=settings.runtime_root,
     )
 
@@ -736,7 +866,8 @@ def main(argv: list[str] | None = None) -> int:
 def _http_status_for_error(error_code: str) -> int:
     if error_code == "unauthorized":
         return 401
-    if error_code in {"run_not_found", "artifact_not_found", "operation_not_found", "route_not_found"}:
+    if error_code in {"run_not_found", "artifact_not_found", "operation_not_found", "route_not_found",
+                      "prompt_unknown", "prompt_version_missing"}:
         return 404
     if error_code == "method_not_allowed":
         return 405
@@ -744,11 +875,16 @@ def _http_status_for_error(error_code: str) -> int:
         return 413
     if error_code in {
         "idempotency_conflict",
+        "run_ambiguous",
         "run_operation_in_progress",
+        "run_read_only",
+        "run_not_running",
+        "run_process_not_found",
         "run_action_locked",
         "source_action_locked",
         "config_busy",
         "config_locked",
+        "prompt_version_stale",
         "legacy_execution_profile_retired",
         "legacy_contract_retired",
         "legacy_developer_executor_retired",
@@ -765,9 +901,12 @@ def _http_status_for_error(error_code: str) -> int:
         "invalid_json",
         "invalid_path_parameter",
         "invalid_query",
+        "invalid_phase",
+        "eval_compare_invalid",
         "invalid_request",
         "config_invalid",
         "config_read_only",
+        "prompt_version_invalid",
     }:
         return 400
     return 500

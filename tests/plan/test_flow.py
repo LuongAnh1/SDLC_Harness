@@ -282,6 +282,13 @@ class PlanWiringTests(FlowCase):
         record = json.loads(self.store.artifact_path(RUN_ID, flow.FLOW_RECORD).read_bytes())
         self.assertEqual([attempt["issues"] for attempt in record["planner"]], [[]])
 
+    def test_owner_stop_in_plan_remains_resumable(self):
+        with patch.object(FakeWorker, "turn", side_effect=HarnessError("run_stop_requested", "pause")):
+            response = HocPlanWorkflow(self.settings).approve_design_checkpoint(run_id=RUN_ID)
+        self.assertEqual(response["last_error"]["error_code"], "run_stop_requested")
+        self.assertIn("continue_run", response["allowed_next_actions"])
+        self.assertEqual(response["summary_for_user"], "Đã dừng theo yêu cầu của owner. Chạy tiếp bằng continue_run.")
+
     def test_a_transport_failure_stays_resumable(self) -> None:
         with patch.object(FakeWorker, "turn", side_effect=HarnessError("llm_transport_failed", "down")):
             response = HocPlanWorkflow(self.settings).approve_design_checkpoint(run_id=RUN_ID)

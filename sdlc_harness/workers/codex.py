@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,8 @@ from ..core.process import kill_process_tree
 from ..storage.locks import WorkspaceFileLock
 from .answers import LlmCompletion
 
+_PROCESS_STARTED_AT = datetime.now(timezone.utc)
+_STALE_STOP_LOCK = threading.Lock()
 _ROLE = re.compile(r"[a-z][a-z0-9-]{0,40}")
 _THREAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _USAGE_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
@@ -146,13 +149,44 @@ class CodexWorker:
 
     def __init__(
         self, settings: Settings, *, run_id: str, model: str, effort: str, reviewer_model: str, reviewer_effort: str,
+        check_stop: bool = True,
     ):
+        self.check_stop = check_stop
         self.run_id = run_id
         self.model = model
         self.effort = effort
         self.reviewer_model = reviewer_model
         self.reviewer_effort = reviewer_effort
         self.store = RuntimeStore(repo_root=settings.repo_root, runtime_root=settings.runtime_root)
+
+    def _check_stop_request(self):
+        run = self.store.run_dir(self.run_id)
+        path = run / "stop_request.json"
+
+        def read():
+            data = json.loads(path.read_bytes())
+            at = datetime.fromisoformat(data["requested_at"])
+            if at.tzinfo is None or not isinstance(data["reason"], str) or not data["reason"].strip():
+                raise ValueError("Invalid stop request.")
+            return at, data["reason"]
+
+        try:
+            at, reason = read()
+            if at < _PROCESS_STARTED_AT:
+                # Serialize the recheck/rename with parallel agents and with a newer request from the server.
+                with _STALE_STOP_LOCK, WorkspaceFileLock(self.store.runtime_root / "locks" / f"stop-{self.run_id}.lock"):
+                    at, reason = read()
+                    if at < _PROCESS_STARTED_AT:
+                        audit = run / "audit"
+                        audit.mkdir(exist_ok=True)
+                        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+                        path.rename(audit / f"stop_request_{stamp}_stale.json")
+                        return
+        except FileNotFoundError:
+            return
+        except (ValueError, KeyError, TypeError, OSError, HarnessError) as exc:
+            raise HarnessError("run_stop_requested", "Không đọc được yêu cầu dừng của owner.", run_id=self.run_id) from exc
+        raise HarnessError("run_stop_requested", f"Owner yêu cầu dừng lúc {at.isoformat()}: {reason}", run_id=self.run_id)
 
     def turn(
         self, *, role: str, root: Path, task: str, timeout: int, read_only: bool = False,
@@ -165,6 +199,8 @@ class CodexWorker:
         `cancel` kills the turn (`hoc_turn_paused`); `command_gate` may refuse a starting command with a message
         (`hoc_memory_short`), like G15 but for the machine's state."""
 
+        if self.check_stop:
+            self._check_stop_request()
         if not _ROLE.fullmatch(role):
             raise self._error(f"Invalid Codex role {role!r}.")
         executable = _find_codex()
@@ -185,7 +221,7 @@ class CodexWorker:
                 result = self._turn(executable, session_name, root, mode, answer, task, timeout, model=model, effort=effort,
                                     env=env, continuation=continuation, cancel=cancel, command_gate=command_gate, mcp=mcp)
         except HarnessError as exc:
-            if exc.error_code in {"llm_transport_failed", "hoc_forbidden_command", "hoc_turn_paused",
+            if exc.error_code in {"llm_transport_failed", "run_stop_requested", "hoc_forbidden_command", "hoc_turn_paused",
                                   "hoc_memory_short"}:  # the flow decides what follows
                 raise
             raise self._error(f"Could not store or lock the Codex {role} turn ({exc.error_code}).") from exc
@@ -248,6 +284,8 @@ class CodexWorker:
         expected, previous = self._saved(session_name, root, mode, model=model, effort=effort)
         if expected and continuation:
             task = continuation
+        # Codex reads the task from a spool that is deleted: keep the exact stdin beside the answer (ops, evaluation).
+        answer.with_name(answer.name.replace("_answer.txt", "_prompt.txt")).write_bytes(task.encode("utf-8"))
         argv = [executable, "exec"]
         if expected:
             argv += ["resume", expected]
@@ -279,13 +317,15 @@ class CodexWorker:
             command = item.get("command")
             if not isinstance(command, str) or not command:
                 raise self._error("Invalid Codex command item.")
-            row = {"event": kind, "command": command, "exit_code": item.get("exit_code"),
-                   "output_tail": str(item.get("aggregated_output") or "")[-2000:]}
-            with commands_path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
             rule = forbidden_command(command, e2e_config=(env or {}).get("SDLC_E2E_CONFIG"),
                                      qa=re.fullmatch(r"codex_qa(_g[1-9][0-9]*)?_session_v1\.json", session_name) is not None,
                                      ux=ux_role, forbidden_paths=forbidden_paths)
+            row = {"event": kind, "command": command, "exit_code": item.get("exit_code"),
+                   "output_tail": str(item.get("aggregated_output") or "")[-2000:]}
+            if rule:  # the mark lets ops and eval count G15 stops in every phase, not only in the Phase 4 journal
+                row.update(error_code="hoc_forbidden_command", rule=rule)
+            with commands_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
             if rule:
                 raise HarnessError(
                     "hoc_forbidden_command", f"G15 forbidden command ({rule}): {command[:300]} [{G15_GUIDANCE[rule]}]",
@@ -330,6 +370,9 @@ class CodexWorker:
                 if isinstance(item, dict) and item.get("type") == "mcp_tool_call":
                     server, tool = item.get("server"), item.get("tool")
                     if server != "chrome-devtools" or tool == "evaluate_script":
+                        with mcp_path.open("a", encoding="utf-8") as handle:
+                            handle.write(json.dumps({"event": kind, "server": server, "tool": tool,
+                                                     "error_code": "hoc_forbidden_command"}, ensure_ascii=False) + "\n")
                         raise HarnessError("hoc_forbidden_command", f"G15 forbidden MCP tool {server}/{tool}",
                                            run_id=self.run_id)
             elif kind == "item.completed":

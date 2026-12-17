@@ -1,10 +1,9 @@
 """Mô tả các trạng thái công khai của run và lệnh hợp lệ tại mỗi trạng thái.
 
-CLI, dịch vụ và dashboard dùng chung các nút trong `NODES`. Mỗi nút cho biết
+CLI và dịch vụ dùng chung các nút trong `NODES`. Mỗi nút cho biết
 phase, loại công việc, lệnh tiếp tục và checkpoint mà owner có thể duyệt.
 
     State → `node_for_run` → `node_for` → nút hiện tại
-    `dashboard_workflow` → ánh xạ phase và trạng thái sang công đoạn hiển thị
 
 Run thiếu dấu nhận diện luồng hoặc trạng thái không có trong bảng có thể trả về
 `None`. Run bị chặn trong Phase 4 có đường tiếp tục riêng."""
@@ -79,15 +78,6 @@ APPROVAL_REFUSALS = {
     ),
 }
 
-# Dashboard stages in pipeline order; the dashboard falls back to `PHASE_STAGES` for a blocked run.
-STAGES = (
-    ("requirement", "Requirement"),
-    ("design", "Design"),
-    ("plan", "Implementation Plan"),
-    ("execution", "H-OC Execution"),
-)
-
-
 NODES = (
     Node("requirement_drafting", "requirement_drafting", "requirement", "generate", HOC_REQUIREMENT,
          (Route("continue_requirement_run"),)),
@@ -119,7 +109,6 @@ NODES = (
     Node("blocked", "", "", "blocked", HOC_PLAN),
 )
 NODES_BY_STATUS = {node.status: node for node in NODES}
-PHASE_STAGES = {node.phase: node.stage for node in NODES if node.phase}
 
 
 def node_for_run(state: dict[str, object]) -> Node | None:
@@ -133,13 +122,3 @@ def node_for_run(state: dict[str, object]) -> Node | None:
 
 def node_for(status: str) -> Node | None:
     return NODES_BY_STATUS.get(status)
-
-
-def dashboard_workflow() -> dict[str, object]:
-    """Dashboard nodes and lookups, derived from the graph so new stages never go missing."""
-
-    return {
-        "nodes": [{"id": stage_id, "label": label} for stage_id, label in STAGES],
-        "phase_nodes": dict(PHASE_STAGES),
-        "status_nodes": {node.status: node.stage for node in NODES if node.stage},
-    }
