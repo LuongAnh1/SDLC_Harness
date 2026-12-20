@@ -12,6 +12,10 @@ Worker        = Codex CLI ở mọi phase
 Target repo   = repo sản phẩm mà run sửa, mỗi run có worktree riêng (hiện là SDLC_Target_Conduit)
 ```
 
+## Kiến trúc SDLC Harness
+
+[![Sơ đồ kiến trúc SDLC Harness với worker Codex CLI, các lớp điều phối, chỉ dẫn, giới hạn, công cụ, kiểm tra và kho trạng thái](assets/SDLC_Harness_Kien_Truc.png)](assets/SDLC_Harness_Kien_Truc.png)
+
 ## Một hệ: H-OC
 
 Repo chỉ còn **H-OC**: Harness điều khiển, Codex CLI làm việc. Hệ cũ **H-API** (Harness tự chạy vòng tool-call qua
