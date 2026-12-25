@@ -27,13 +27,13 @@ def test_acceptance_lane_and_evidence(service, tmp_path):
     def ac():
         return service.scorecard("a")["criteria"]["ac_pass"]
 
-    assert ac() == {"status": "not_scored", "value": None, "detail": "Không bật luồng nghiệm thu: không chấm AC"}
+    assert ac() == {"status": "not_scored", "value": None, "detail": "Chỉ chấm khi bật nghiệm thu độc lập."}
     manifest(run, config={"values": {"SDLC_ACCEPTANCE_LANE": "1"}})
     assert service.scorecard("a")["acceptance_lane"] is True
     assert ac()["status"] == "pending"
     manifest(run, config={"values": {"SDLC_ACCEPTANCE_LANE": "0"}})
     make_run(tmp_path, "a", acceptance_lane_config={"enabled": True})
-    assert ac() == {"status": "pending", "value": None, "detail": "Chưa có kết quả SA"}
+    assert ac() == {"status": "pending", "value": None, "detail": "Chưa có kết quả nghiệm thu độc lập."}
     write(run / "hoc_execution/acceptance_evidence_v1.json", {"checks": {
         "1": {"status": "passed"}, "2": {"status": "passed"}, "3": {"status": "failed"},
         "4": {"status": "passed"}, "5": {"status": "passed"}}})
@@ -58,17 +58,19 @@ def test_missing_data_questions_cost_and_recoveries(service, tmp_path):
     write(questions, {"questions": []})
     empty = service.scorecard("a")["criteria"]["ambiguity"]
     assert empty["status"] == "measured"
-    assert empty["value"] == dict(questions=0, answered=0, blocking=0, owner_written=0, recommended=0, unanswered=0)
-    write(questions, {"questions": [{"id": "Q1", "proposed_blocking": True}, {"id": "Q2"}, {"id": "Q3"}]})
+    assert empty["value"] == dict(questions=0, answered=0, blocking=0, owner_written=0, recommended=0, unanswered=0,
+                                  not_asked=0)
+    write(questions, {"questions": [{"id": "Q1", "proposed_blocking": True}, {"id": "Q2"}, {"id": "Q3"},
+                                   {"id": "Q4", "proposed_disposition": "deferred_to_design"}]})
     write(run / "artifacts/requirement_markdown_answers_v1.json", {"answers": [
         {"question_id": "Q1", "source": "owner"}, {"question_id": "Q2", "source": "recommended_option"},
-        {"question_id": "Q0", "source": "owner"}]})
+        {"question_id": "Q3", "source": "suggested_answer"}, {"question_id": "Q0", "source": "owner"}]})
     write(run / "events.jsonl", [{"type": "codex_call_completed", "phase": "hoc_execution", "data": {
         "model": "m", "duration_seconds": 90, "total_tokens": 1234}}])
     write(run / "hoc_execution/hoc_execution_metrics_v1.json", {"turns": []})
     criteria = service.scorecard("a")["criteria"]
-    assert criteria["ambiguity"]["value"] == dict(questions=3, answered=2, blocking=1, owner_written=1,
-                                                  recommended=1, unanswered=1)
+    assert criteria["ambiguity"]["value"] == dict(questions=4, answered=3, blocking=1, owner_written=1,
+                                                  recommended=2, unanswered=0, not_asked=1)
     totals = {"minutes": 1.5, "total_tokens": 1234, "turns": 1}
     assert criteria["cost"]["value"] == {**totals, "by_model": {"m": totals}}
     assert "lệch" in criteria["cost"]["detail"]
@@ -105,12 +107,15 @@ def test_phase_diagnostics_and_both_g15_sources(service, tmp_path):
         {"type": "QaBrowserQueue", "waited_seconds": 2}, {"type": "AccBrowserQueue", "waited_seconds": 5}])
     write(run / "audit/agent_events.jsonl", [{"type": "TurnMeasured", "error": "G15 forbidden shell"}])
     card = service.scorecard("a")
-    assert card["criteria"]["g15_blocked"]["value"] == {"count": 1}  # an old run: the journal only
+    assert card["criteria"]["g15_blocked"]["value"] == {"count": 1, "execution_only": False}
     for role in ("writer", "reviewer"):
         write(artifacts / f"codex_{role}_commands.jsonl", [{"error_code": "hoc_forbidden_command"}, {"other": 1}])
     write(artifacts / "codex_ux_mcp.jsonl", [{"error_code": "hoc_forbidden_command"}])
     card = service.scorecard("a")
-    assert card["criteria"]["g15_blocked"]["value"] == {"count": 3}  # marked logs, which include the journal's stop
+    assert card["criteria"]["g15_blocked"]["value"] == {"count": 3, "execution_only": True}  # marked logs, which include the journal's stop
+    for role in ("writer", "reviewer"):
+        write(artifacts / f"codex_{role}_prompt.txt", "p")
+    assert service.scorecard("a")["criteria"]["g15_blocked"]["value"] == {"count": 3, "execution_only": False}
     assert card["diagnostics"] == {
         "requirement": {"reviews": 2, "needs_fix": 1, "revisions": 2},
         "design": {"drafts": 1, "revisions": 2, "findings": 3}, "plan": {"planner_attempts": 2},

@@ -7,6 +7,7 @@ import pytest
 
 from sdlc_harness.application.hoc_read import HocReadService, MAX_FILE_BYTES, MAX_TEXT
 from sdlc_harness.core.errors import HarnessError
+from sdlc_harness.storage.locks import WorkspaceFileLock
 from sdlc_harness.storage.runtime import RuntimeStore
 
 
@@ -416,3 +417,50 @@ def test_process_files_only_expose_masked_log(ops):
     for name in ("job.json", "result.json", "../op_1/output.log"):
         with pytest.raises(HarnessError):
             service.read_file(run.name, "ops_processes/op_1/" + name)
+
+
+def test_progress_tells_active_turn_reviews_and_facts(ops, monkeypatch):
+    service, run = ops
+    artifacts, locks = run / "artifacts", run.parent.parent / "locks"
+    write(run / "state.json", {"status": "requirement_drafting", "source_ref": "dataset_use_case:conduit:UC4"})
+
+    def turn(role, ident, heading, at, answer=""):
+        for name, text in (("prompt", heading + "\n<b>"), ("answer", answer)):
+            path = artifacts / f"codex_{role}_{ident}_{name}.txt"
+            path.write_text(text, encoding="utf-8")
+            os.utime(path, (at, at))
+
+    def finished(role, at):
+        return {"type": "codex_call_completed", "timestamp": f"1970-01-01T00:{at:02d}:00Z", "phase": "requirement_drafting",
+                "data": {"role": role, "duration_seconds": 60, "total_tokens": 5}}
+
+    turn("phase-refiner", "a1", "# Write the requirements", 60, "docs/draft.md")
+    turn("phase-reviewer", "b1", "# Review the requirements", 180, "docs/r.md")
+    turn("phase-reviewer", "b2", "# Review the requirements", 300, "OK\n")
+    turn("phase-refiner", "a2", "# My own heading", 420)
+    write(artifacts / "codex_phase-refiner_a2_commands.jsonl", [{"event": "item.started"}, {"event": "item.completed"}])
+    write(run / "events.jsonl", [{"type": "workflow_created", "timestamp": "1970-01-01T00:00:00Z"}, finished("phase-refiner", 2),
+                                 finished("phase-reviewer", 4), finished("phase-reviewer", 6)])
+    (artifacts / "d1.md").write_text("- **AC-1** one\n- **AC-2** two\n", encoding="utf-8")
+    os.utime(artifacts / "d1.md", (90, 90))  # stored after the draft turn and before the review
+    write(artifacts / "requirement_markdown_flow_v1.json", {"rounds": [{"markdown_artifact": "x/d1.md", "review": {
+        "status": "needs_fix", "feedback_ref": "docs/r.md", "feedback_artifact": "x/review_r1.md"}}]})
+    monkeypatch.setattr("sdlc_harness.application.hoc_read.defined_ids", lambda text: {"AC-1", "AC-2", "UC-1"})
+
+    idle = service.progress("run_a")
+    assert idle["active"] == [] and service.run_header("run_a")["run_locked"] is False
+    assert idle["phases"]["requirement"]["facts"] == {"criteria": 2, "questions": None, "answered": False, "reviews": 1}
+    assert idle["phases"]["requirement"]["turns"] == 3 and idle["phases"]["design"]["facts"] == {}
+    assert [(row.get("step"), row.get("verdict"), row.get("number")) for row in idle["story"]] == [
+        (None, None, None), ("requirement_draft", None, None), ("requirement_review", "needs_fix", 1), ("requirement_review", "ok", 2)]
+    details = [service.turn("run_a", "phase-" + t) for t in ("refiner_a1", "reviewer_b1", "reviewer_b2", "refiner_a2")]
+    assert [(d["step"], d["verdict"], d["output"], d["active"]) for d in details] == [
+        ("requirement_draft", None, "artifacts/d1.md", False), ("requirement_review", "needs_fix", "artifacts/review_r1.md", False),
+        ("requirement_review", "ok", None, False), (None, None, None, False)]
+    assert details[0]["measurement"]["duration_seconds"] == 60 and "measurement" not in details[3]
+    store = RuntimeStore(repo_root=service.root, runtime_root=run.parent.parent)
+    with store.source_lock("dataset_use_case:conduit:UC4"), WorkspaceFileLock(locks / "codex-run_a-phase-refiner.lock"):
+        assert service.run_header("run_a")["run_locked"] is True  # creating a run holds the lock of its source
+        active, = service.progress("run_a")["active"]
+        assert service.turn("run_a", "phase-refiner_a2")["active"] and not service.turn("run_a", "phase-refiner_a1")["active"]
+    assert (active["role"], active["step"], active["turn_id"], active["commands"]) == ("phase-refiner", None, "phase-refiner_a2", 1)

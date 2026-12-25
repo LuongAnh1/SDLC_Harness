@@ -244,13 +244,16 @@ Trang ops cho run H-OC ở `http://127.0.0.1:7788/ops`:
 
 | Trang | Dùng để |
 | --- | --- |
-| Runs | Danh sách run của các runtime root đang xem. Mỗi run có tab: Tổng quan, Hành động, Requirement, Design, Plan, Thực thi (từng stage S0–S6, SQ, SA, SU), Artifact (Markdown, so hai phiên bản, dấu khóa checkpoint), Chi phí theo model, Eval, Nhật ký, Lượt Codex (kèm prompt đã gửi), Phiên bản (bản kê), File |
-| Eval | Bảng 6 tiêu chí của các run cùng UC; so 2–6 run có bản kê và chỉ ra yếu tố khác nhau |
-| Prompt | Prompt Phase 1–3: lưu bản sửa (mỗi lần lưu là một phiên bản), chọn bản dùng cho run mới, so với bản mặc định, xuất ra file trong repo |
-| Cấu hình | Xem và sửa cấu hình runtime theo phase; so giá trị một run đã ghim với cấu hình hiện tại |
+| Lần chạy | Tạo run mới từ use case (vào runtime root của server); danh sách run của các runtime root đang xem. Mỗi run có tab: Tổng quan (việc đang diễn ra, bốn giai đoạn, diễn biến), Việc cần làm, Yêu cầu, Thiết kế, Kế hoạch, Thực thi (từng stage S0–S6, SQ, SA, SU), Chi phí theo model. Nhóm Kỹ thuật có Lượt agent (kèm prompt đã gửi), Nhật ký, Tài liệu (Markdown, so hai phiên bản, dấu khóa checkpoint), Tệp, Phiên bản (bản kê), Điểm đánh giá |
+| Đánh giá | Bảng điểm của các run cùng use case (tiêu chí chưa có số liệu ghi rõ lý do); so 2–6 run có bản kê và chỉ ra yếu tố khác nhau |
+| Prompt | Prompt Phase 1–3, xếp theo thứ tự chạy (prompt Phase 4 được ghép riêng cho từng lượt nên không sửa ở đây): lưu bản sửa (mỗi lần lưu là một phiên bản), chọn bản dùng cho run mới, so với bản mặc định, xuất ra file trong repo |
+| Cấu hình | Tóm tắt mô hình và cách chạy; xem và sửa cấu hình runtime theo phase; so giá trị một run đã ghim với cấu hình hiện tại |
 
-Tab **Hành động** hiển thị các thao tác run đang cho phép. Có thể trả lời câu hỏi Phase 1, gõ "duyệt" hoặc "approve"
-để duyệt checkpoint, chạy công đoạn kế tiếp bằng `continue_run`, hoặc chọn commit và ghi lý do để chạy lại QA/UX.
+Phase 1 của run tạo từ trang chạy ngay trong server: đừng tắt server trước khi run dừng ở câu hỏi hoặc điểm duyệt. Các
+thao tác sau đó chạy thành tiến trình riêng.
+
+Tab **Việc cần làm** hiển thị các thao tác run đang cho phép. Có thể trả lời câu hỏi Phase 1, gõ "duyệt" hoặc "approve"
+để duyệt checkpoint, chạy công đoạn kế tiếp bằng **Chạy tiếp**, hoặc chọn commit và ghi lý do để chạy lại QA/UX.
 Bảng thao tác hiển thị trạng thái, PID và liên kết tới log của từng tiến trình.
 
 - Chỉ run thuộc runtime root của server mới thao tác được; run ở root khác chỉ xem. Cách bật server cho một root ở
@@ -259,8 +262,8 @@ Bảng thao tác hiển thị trạng thái, PID và liên kết tới log của
   Log nằm ở `runs/<id>/ops_processes/<op>/output.log`.
 - **Dừng sau lượt này** cho lượt Codex đang chạy làm xong và dừng trước lượt kế tiếp. Dùng được cả với run chạy bằng CLI.
   Luồng nghiệm thu (`acceptance-lane`) bỏ qua yêu cầu này: dừng nó bằng **Dừng ngay** rồi chạy lại với `--resume`.
-- **Dừng ngay** kết thúc cả cây tiến trình do trang mở. Tiếp tục bằng `continue_run`, hoặc chạy lại SQ/SU bằng
-  `rerun_qa`/`rerun_ux`. Thao tác `acceptance-lane` vẫn dùng CLI hoặc API.
+- **Dừng ngay** kết thúc cả cây tiến trình do trang mở. Tiếp tục bằng **Chạy tiếp**, hoặc chạy lại SQ/SU bằng
+  **Chạy lại kiểm thử**/**Chạy lại phần giao diện**. Thao tác `acceptance-lane` vẫn dùng CLI hoặc API.
 
 Trang Cấu hình ghi file cấu hình runtime. Trang Prompt ghi kho prompt và có thể xuất bản sửa vào file prompt mặc định
 trong repo (tự xem diff rồi commit).
@@ -284,7 +287,7 @@ python -m sdlc_server --port 7788
 ```
 
 1. Mở `http://127.0.0.1:7788/ops`, bấm nút **Token**, dán chuỗi vừa chép. Token chỉ giữ trong tab trình duyệt.
-2. Trang run tự làm mới: 5 giây một lần khi run đang chạy, 30 giây khi run rảnh. Trang Eval, Prompt, Cấu hình không
+2. Trang run tự làm mới: 5 giây một lần khi run đang chạy, 30 giây khi run rảnh. Trang Đánh giá, Prompt, Cấu hình không
    tự làm mới (để không mất chữ đang gõ). Nút **Làm mới** tải lại ngay.
 3. Dừng server: `Ctrl+C` trong cửa sổ đang chạy server.
 

@@ -1,9 +1,8 @@
-import { artifactLink, empty, href, html, isRunFile, journalSummary, number, table, time } from "./format.js";
+import { active, artifactLink, empty, href, html, isRunFile, journalSummary, number, table, time } from "./format.js";
 import { markdown } from "./markdown.js";
 import { section } from "./phases.js";
 
 const joined = values => values?.join(", ") || "—";
-const active = header => Boolean(header.run_locked || header.hoc_call_active);
 const epoch = row => row.ux_epoch ?? row.qa_epoch;
 const when = row => time(row.at ?? row.ended_at ?? row.finished_at ?? row.merged_at ?? row.started_at ?? row.received_at);
 

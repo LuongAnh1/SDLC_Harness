@@ -241,8 +241,6 @@ summary {cursor: pointer}
 ul {overflow-wrap: anywhere; padding-left: 20px}
 .phase ul {max-height: 340px; overflow: auto; font: 12px/1.7 var(--mono)}
 .inline {border: 0; background: none; padding: 0; min-height: 0; color: var(--accent-ink); text-decoration: underline}
-.turn-layout {display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.6fr); align-items: start; gap: 14px}
-.turn-list .scroll {max-height: 70vh}
 .evidence {display: block; max-width: 100%; height: auto}
 dialog {max-width: 400px; padding: 22px}
 :focus-visible {outline: 2px solid var(--accent); outline-offset: 2px}
@@ -267,8 +265,7 @@ dialog {max-width: 400px; padding: 22px}
 @media (max-width: 800px) {
   .facts, .phases {grid-template-columns: repeat(2,minmax(0,1fr))}
   .artifact-index {max-height: 35vh}
-  .artifact-layout, .turn-layout {grid-template-columns: minmax(0,1fr)}
-  .turn-list .scroll {max-height: 34vh}
+  .artifact-layout {grid-template-columns: minmax(0,1fr)}
 }
 @media (max-width: 500px) {
   .top {gap: 8px}
@@ -290,9 +287,203 @@ dialog {max-width: 400px; padding: 22px}
 #config-form fieldset {border: 0; margin: 0; padding: 0; min-width: 0}
 
 .prompt-index, .prompt-reader {overflow-wrap: anywhere}
-.prompt-index small {display: block; color: var(--muted)}
-.prompt-index a[aria-current="page"] {font-weight: 700}
-.prompt-index li + li {margin-top: 8px}
 .prompt-reader fieldset {min-width: 0; margin: 0; padding: 0; border: 0}
 .prompt-reader legend {font-weight: 700; margin-block: 1em .5em}
 #prompt-form textarea {width: 100%; box-sizing: border-box; resize: vertical; font-family: var(--mono)}
+
+/* Run overview: read from the back of a room, so body text here is 16px and up. */
+.now {display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px 32px; padding: 22px 24px;
+  border: 1px solid var(--line); border-left: 6px solid var(--tone); border-radius: var(--radius); background: var(--paper); font-size: 17px; --tone: var(--line-strong)}
+.now-live {--tone: var(--accent); background: var(--accent-soft)}
+.now-wait {--tone: var(--warn)}
+.now-bad {--tone: var(--bad)}
+.now-done {--tone: var(--ok)}
+.now h2 {margin: 4px 0; font-size: clamp(22px, 2.4vw, 32px); line-height: 1.25; text-wrap: balance}
+.now p {margin: 4px 0; max-width: 75ch}
+.now-kicker {font-size: 15px; font-weight: 700; color: var(--tone)}
+.now-live .now-kicker {color: var(--accent-ink)}
+.now-idle .now-kicker {color: var(--muted)}
+.now-live .now-kicker::before {content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 9px; border-radius: 50%; background: var(--accent); animation: pulse 1.6s ease-out infinite}
+.now-turns {margin: 8px 0 0}
+[data-since], .track-time, .story time {font-variant-numeric: tabular-nums}
+.button-link {display: inline-flex; align-items: center; min-height: 48px; padding: 10px 24px; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 700; text-decoration: none}
+.track {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; font-size: 16px}
+.track a {display: grid; grid-template-columns: auto 1fr; align-content: start; gap: 4px 10px; height: 100%; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--muted); background: var(--paper); text-decoration: none}
+.track a:hover {border-color: var(--accent); text-decoration: none}
+.track a > :not(.track-number, .track-state) {grid-column: 1 / -1}
+.track strong {margin: 4px 0; font-size: 20px; line-height: 1.3; color: var(--ink)}
+.track-number {display: grid; place-content: center; width: 28px; height: 28px; border: 2px solid var(--line-strong); border-radius: 50%; font-size: 14px; font-weight: 700}
+.track-state {align-self: center; font-size: 14px; font-weight: 650}
+.track-time {margin-top: 4px; font-size: 14px}
+.track-done .track-number {border-color: var(--ok); background: var(--ok); color: var(--canvas)}
+.track-done .track-state {color: var(--ok)}
+.track-current a {border: 2px solid var(--accent); padding: 15px}
+.track-current .track-number {border-color: var(--accent); background: var(--accent); color: var(--canvas)}
+.track-current .track-state {color: var(--accent-ink)}
+.track-not_started a {background: transparent}
+.track-not_started strong {color: var(--muted)}
+.overview-grid {display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(240px, 1fr); gap: 18px; align-items: start; font-size: 16px}
+.story h2, .totals h2 {font-size: 20px}
+.story ol {margin: 0; padding: 0; list-style: none}
+.story li:not(.story-day) {position: relative; display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 30px; padding-bottom: 16px}
+.story li:not(.story-day)::before {content: ""; position: absolute; left: 65px; top: 7px; width: 11px; height: 11px; border-radius: 50%; background: var(--tone, var(--line-strong))}
+.story li:not(.story-day)::after {content: ""; position: absolute; left: 70px; top: 22px; bottom: -3px; width: 1px; background: var(--line-strong)}
+.story li:last-child::after {display: none}
+.story li strong, .story li span {display: block}
+.story li span {font-size: 15px; color: var(--muted)}
+.story time {color: var(--muted)}
+.story-day {margin: 4px 0 12px; font-size: 14px; font-weight: 700; color: var(--faint)}
+.story-ok {--tone: var(--ok)}
+.story-warn, .story-wait {--tone: var(--warn)}
+.story-bad {--tone: var(--bad)}
+.story-owner {--tone: var(--accent)}
+.totals dl {margin: 0}
+.totals dt {font: 14px/1.4 var(--sans); letter-spacing: 0; text-transform: none; color: var(--muted)}
+.totals dd {margin: 0 0 14px; font-size: 22px; font-weight: 700}
+.totals .part {margin-top: -6px; padding-left: 12px; border-left: 2px solid var(--line-strong)}
+.totals .part dd {font-size: 18px}
+.totals .warn:empty {display: none}
+.technical {margin: 10px 0 0; padding: 0; border: 0}
+.technical summary {font-weight: 500; color: var(--muted)}
+#tabs:not([hidden]) {flex-wrap: wrap; font-size: 16px}
+#tabs .technical-tab {margin-left: auto}
+#tabs .technical-tab[aria-current="true"] {font-weight: 750; color: var(--accent-ink); border-color: var(--accent)}
+.subtabs {flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 12px; padding-block: 4px; border-top: 1px solid var(--line); font-size: 14px}
+.todo {margin-left: 4px; padding: 2px 8px; border-radius: 999px; background: var(--warn); color: var(--canvas); font-size: 13px; font-weight: 700}
+
+#owner-actions {display: grid; gap: 18px; font-size: 16px}
+#owner-actions > :is(h2, p) {margin: 0}
+#owner-actions > p:empty, #missing-answers:empty, #owner-actions output:empty {display: none}
+.sheet:has(.submit-bar) {overflow: visible}
+.question {min-width: 0; margin: 0 0 16px; padding: 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--canvas)}
+.question legend {float: left; width: 100%; margin-bottom: 6px; padding: 0; font-size: 19px; font-weight: 700; line-height: 1.4}
+.question legend ~ * {clear: both}
+.question-number {display: block; font-size: 14px; color: var(--accent-ink)}
+.question-context, .question-hint {margin: 0 0 10px; max-width: 80ch; color: var(--muted)}
+.option {display: flex; align-items: flex-start; gap: 12px; min-height: 44px; margin: 8px 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font-weight: 500; cursor: pointer}
+.option:hover {border-color: var(--accent)}
+.option:has(:checked) {border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent)}
+.option:has(:focus-visible) {outline: 3px solid var(--accent); outline-offset: 2px}
+.option input {flex: none; width: 20px; min-height: 20px; margin: 2px 0 0; accent-color: var(--accent)}
+.option em {margin-left: 6px; padding: 2px 8px; border-radius: 999px; background: var(--ok); color: var(--canvas); font-size: 13px; font-style: normal; font-weight: 700; white-space: nowrap}
+.question textarea {min-height: 76px}
+.question:not(.question-open):not(:has(.option-other :checked)) textarea {display: none}
+.question small {display: block; margin-top: 6px; color: var(--faint)}
+.submit-bar {position: sticky; bottom: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 20px; margin: 0 -16px -16px; padding: 14px 16px; border-top: 1px solid var(--line-strong); border-radius: 0 0 var(--radius) var(--radius); background: var(--raised)}
+.submit-bar p {margin: 0}
+.submit-bar button {min-height: 46px; padding-inline: 24px}
+@media (prefers-color-scheme: dark) {
+  .button-link {color: var(--canvas)}
+}
+@media (max-width: 900px) {
+  .track {grid-template-columns: repeat(2, minmax(0, 1fr))}
+  .overview-grid {grid-template-columns: minmax(0, 1fr)}
+}
+@media (max-width: 500px) {
+  .track {grid-template-columns: minmax(0, 1fr)}
+}
+
+/* One agent turn, opened over the page it was clicked on. */
+#turn {width: min(1040px, calc(100vw - 32px)); max-width: none; height: calc(100vh - 48px); max-height: none; padding: 0; font-size: 16px}
+#turn::backdrop {background: rgba(10, 12, 11, .62); backdrop-filter: blur(3px)}
+html:has(#turn[open]) {overflow: hidden; scrollbar-gutter: stable}
+#turn-body {padding: 0 24px 24px}
+.turn-head {position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 16px; margin: 0 -24px 16px; padding: 18px 24px 0; border-bottom: 1px solid var(--line); background: var(--paper)}
+.turn-head :is(p, h2) {margin: 0}
+.turn-head h2 {font-size: 24px; line-height: 1.3}
+.turn-head > div:first-child {flex: 1; min-width: 0}
+.turn-head [data-close] {flex: none; min-height: 44px; padding-inline: 18px}
+.turn-facts {display: flex; flex-wrap: wrap; gap: 10px 28px; margin: 16px 0}
+.turn-facts dt {font: 14px/1.4 var(--sans); letter-spacing: 0; text-transform: none; color: var(--muted)}
+.turn-facts dd {margin: 0; font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums}
+.panel-tabs {display: flex; flex-wrap: wrap; flex-basis: 100%; gap: 4px 20px}
+.panel-tabs button {min-height: 44px; padding: 8px 2px; border: 0; border-bottom: 3px solid transparent; border-radius: 0; color: var(--muted); background: none; font-size: 16px}
+.panel-tabs button:hover {color: var(--ink)}
+.panel-tabs button[aria-pressed="true"] {border-color: var(--accent); color: var(--accent-ink); font-weight: 750}
+#turn pre {max-height: none}
+#turn .markdown {border: 0; padding: 0}
+
+.prompt-index h3 {margin: 18px 0 6px; font-size: 14px; color: var(--muted)}
+.prompt-index h3:first-child {margin-top: 0}
+.prompt-index p {margin: 0 0 8px; padding: 0 12px; font-size: 14px; color: var(--muted)}
+.prompt-index ol {margin: 0; padding: 0; list-style: none}
+.prompt-index a {display: block; padding: 9px 12px; border-left: 3px solid transparent; border-radius: 0 8px 8px 0; color: var(--ink); font-size: 16px; line-height: 1.35; text-decoration: none}
+.prompt-index a:hover {background: var(--raised)}
+.prompt-index a[aria-current="page"] {border-color: var(--accent); background: var(--accent-soft); font-weight: 700}
+.prompt-index small {display: block; font-size: 13px; font-weight: 500; color: var(--muted)}
+.prompt-reader {font-size: 16px}
+.prompt-reader > h2 {margin: 0; font-size: 24px}
+.prompt-reader > p {margin: 4px 0 8px}
+.prompt-reader .panel-tabs {margin: 0 -16px 16px; padding: 0 16px; border-bottom: 1px solid var(--line)}
+.prompt-reader .markdown {max-width: 85ch; border: 0; padding: 0}
+.prompt-reader mark {padding: 1px 5px; border-radius: 4px; color: var(--accent-ink); background: var(--accent-soft)}
+#prompt-form textarea {min-height: 56vh; font-weight: 500}
+
+.config-sections a small {font-size: 13px}
+.config-panel h2 {font-size: 22px; letter-spacing: 0}
+#eval-diagnostics th:first-child {width: 45%}
+.config-field-copy label {font-size: 16px}
+.config-field-copy p {margin-top: 4px; font-size: 14px}
+.config-source {color: var(--muted); font: 13px/1.4 var(--sans); letter-spacing: 0; text-transform: none}
+.config-locked {margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); color: var(--warn)}
+.config-panel .config-advanced {margin: 0; padding: 0; border-width: 1px 0 0; border-radius: 0}
+.config-advanced > summary {padding: 14px 16px; font-weight: 700}
+.config-summary {padding: 8px 16px 20px}
+.config-summary .scroll + .scroll {margin-top: 20px}
+.config-summary td, #eval-list td, #eval-compare td, #eval-card td, #eval-diagnostics td {font-size: 15px}
+.config-summary td {overflow-wrap: anywhere}
+.config-summary td small, #eval-list td small {display: block; color: var(--muted)}
+.eval-pick {display: grid; place-items: center; width: 44px; height: 44px; margin: 0; cursor: pointer}
+.eval-pick input {width: 20px; height: 20px; min-height: 20px; accent-color: var(--accent)}
+.eval-actions {display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 16px 0}
+.eval-missing {margin-top: 16px; color: var(--muted)}
+.eval-missing ul {margin: 6px 0 0; padding-left: 20px}
+
+/* What the owner reads before approving. */
+#owner-actions .now {gap: 12px 32px; padding-block: 16px}
+.review-stats {display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px 24px; flex-basis: 100%; margin: 0; padding-top: 12px; border-top: 1px solid var(--line)}
+.review-stats div {display: flex; flex-direction: column-reverse; justify-content: flex-end}
+.review-stats dt {font: 15px/1.35 var(--sans); letter-spacing: 0; text-transform: none; color: var(--muted)}
+.review-stats dd {margin: 0; font-size: 30px; font-weight: 750; line-height: 1.15; font-variant-numeric: tabular-nums}
+.review {scroll-margin-top: 12px; overflow: visible}
+.review > .panel-tabs {margin: -4px -16px 16px; padding: 0 16px; border-bottom: 1px solid var(--line)}
+.review-notes {display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 12px; margin: 0 0 20px; padding: 0; list-style: none}
+.review-notes li {padding: 16px 18px; border: 1px solid var(--line); border-left: 4px solid var(--warn); border-radius: 8px; background: var(--canvas)}
+.review-notes h3 {margin: 8px 0 6px; font-size: 19px; line-height: 1.4}
+.review-notes p {max-width: 85ch; margin: 6px 0 0}
+.review-tag {display: inline-block; margin-right: 6px; padding: 2px 10px; border-radius: 999px; background: var(--warn); color: var(--canvas); font-size: 14px; font-weight: 700}
+.review-item {margin: 0 0 8px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--canvas)}
+.review-item summary {min-height: 48px; padding: 12px 16px; font-size: 17px; font-weight: 500; line-height: 1.4; cursor: pointer}
+.review-item summary .mono {display: inline-block; min-width: 52px; color: var(--accent-ink)}
+.review-item dl {display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 0 32px; margin: 0; padding: 4px 16px 8px}
+.review-item dl > :first-child {grid-column: 1 / -1}
+.review-item dt {font: 700 14px/1.4 var(--sans); letter-spacing: 0; text-transform: none; color: var(--muted)}
+.review-item dd {max-width: 90ch; margin: 2px 0 12px; font-size: 16px; line-height: 1.55; overflow-wrap: anywhere}
+.review .markdown {max-width: 90ch; border: 0; padding: 0}
+.review .submit-bar {margin-top: 20px}
+.review .submit-bar p {flex: 1 1 320px}
+.review .submit-bar :is(label, input) {width: auto; margin: 0}
+.review .submit-bar input {flex: 0 1 180px; min-height: 46px}
+@media (max-width: 500px) {
+  .review .submit-bar {position: static}
+}
+
+/* The write and review loop of a phase. */
+.phase-stats .review-stats {padding: 0; border: 0}
+.review-item summary em {margin-left: 8px; padding: 2px 10px; border-radius: 999px; background: var(--raised); color: var(--muted); font-size: 14px; font-style: normal; font-weight: 650; white-space: nowrap}
+.review-item dd ul {margin: 0; padding-left: 20px}
+.review-item dd em {padding: 1px 8px; border-radius: 999px; background: var(--ok); color: var(--canvas); font-size: 13px; font-style: normal; font-weight: 700}
+.review:not(:has(.submit-bar)) {font-size: 16px}
+.rounds {display: grid; gap: 12px; margin: 0; padding: 0; list-style: none}
+.rounds > li {--tone: var(--line-strong); padding: 14px 18px; border: 1px solid var(--line); border-left: 4px solid var(--tone); border-radius: 8px; background: var(--canvas)}
+.rounds .round-ok {--tone: var(--ok)}
+.rounds .round-warn {--tone: var(--warn)}
+.rounds .round-owner {--tone: var(--accent); background: var(--accent-soft)}
+.rounds h3 {margin: 6px 0; font-size: 19px}
+.rounds p {margin: 0}
+.rounds small {font-size: 15px; color: var(--muted)}
+.round-verdict {margin-left: 6px; padding: 2px 10px; border-radius: 999px; background: var(--tone); color: var(--canvas); font-size: 14px; font-weight: 700}
+.round-idle .round-verdict {background: var(--raised); color: var(--muted)}
+.rounds details {margin: 10px 0 0; padding: 0; border: 0}
+.rounds .markdown {margin-top: 10px}
+.rounds .markdown p {margin: 8px 0}

@@ -48,7 +48,7 @@ from sdlc_harness.workflows.retirement import require_run_command_allowed
 
 MAX_REQUEST_BODY_BYTES = 1024 * 1024
 _RUN_ROUTE = re.compile(r"^/api/v1/runs/([^/]+)$")
-_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/phases/[^/]+|/diff|/stages|/pending|/rerun-commits|/journal|/turns(?:/[^/]+)?)?|cost|manifest|config|eval|files(?:/.+)?)")
+_HOC_ROUTE = re.compile(r"/api/v1/runs/([^/]+)/(hoc(?:/phases/[^/]+|/progress|/diff|/stages|/pending|/rerun-commits|/journal|/turns(?:/[^/]+)?)?|cost|manifest|config|eval|files(?:/.+)?)")
 _PROMPT_READ_ROUTE = re.compile(r"/api/v1/prompts(?:/([^/]+)(?:/versions/([^/]+))?)?")
 _PROMPT_POST_ROUTE = re.compile(r"/api/v1/prompts/([^/]+)/(versions|export)")
 _PROMPT_ACTIVE_ROUTE = re.compile(r"/api/v1/prompts/([^/]+)/active")
@@ -106,6 +106,7 @@ class SdlcHttpServer(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
     allow_reuse_address = True
+    request_queue_size = 128  # The default 5 refuses connections when a page loads while a run is being read.
 
     def __init__(
         self,
@@ -310,7 +311,7 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
                 elif route.startswith("hoc/turns/"):
                     result = service.turn(run_id, unquote(route[len("hoc/turns/"):]))
                 else:
-                    read = {"hoc": service.run_header, "hoc/pending": service.pending, "hoc/turns": service.turns, "hoc/stages": service.stages,
+                    read = {"hoc": service.run_header, "hoc/pending": service.pending, "hoc/progress": service.progress, "hoc/turns": service.turns, "hoc/stages": service.stages,
                             "cost": service.cost, "manifest": service.manifest, "config": service.run_config,
                             "eval": self.server.eval_read.scorecard}
                     result = read[route](run_id)
