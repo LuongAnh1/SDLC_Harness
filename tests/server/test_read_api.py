@@ -560,7 +560,7 @@ class HttpReadApiTests(ReadApiFixture):
         answer.write_text("DONE", encoding="utf-8")
         base = f"/api/v1/runs/{self.run_id}"
         routes = [
-            ("/api/v1/ops/roots", "roots"), ("/api/v1/ops/runs?limit=1", "runs"),
+            ("/api/v1/ops/roots", "roots"), ("/api/v1/ops/use-cases?dataset=conduit", "use_cases"), ("/api/v1/ops/runs?limit=1", "runs"),
             (base + "/hoc", "phases"), (base + "/hoc/journal?cursor=0&type=StageStarted&stage=S0&limit=1", "rows"),
             (base + "/hoc/pending", "pending_checkpoint"), (base + "/hoc/turns", "turns"), (base + "/hoc/turns/base_ab12", "answer"),
             (base + "/cost", "total"), (base + "/manifest", "known"), (base + "/files?dir=artifacts", "files"),
@@ -580,7 +580,8 @@ class HttpReadApiTests(ReadApiFixture):
         for path in (base + "/hoc/pending?x=1", base + "/config?x=1", base + "/hoc/stages?x=1", base + "/hoc/phases/missing", base + "/hoc/diff?a=state.json",
                      base + "/hoc/diff?a=x&a=y&b=z", base + "/hoc/diff?a=x&b=y&other=z",
                      base + "/files/artifacts/%2e%2e/state.json", base + "/hoc/journal?cursor=-1",
-                     base + "/hoc/journal?stage=x&stage=y", "/api/v1/ops/runs?root=unregistered"):
+                     base + "/hoc/journal?stage=x&stage=y", "/api/v1/ops/runs?root=unregistered",
+                     "/api/v1/ops/use-cases", "/api/v1/ops/use-cases?dataset=../runs"):
             self.assertEqual(self.request(path, token=self.api_token)[0], 400)
 
     def test_eval_routes(self) -> None:

@@ -133,6 +133,8 @@ def require_run_command_allowed(state: dict[str, object], *, command_name: str, 
             _h_api_retirement_message(run_id),
             run_id=run_id,
         )
+    if state.get("status") == "cancelled" and command_name not in LEGACY_RETIRED_ALLOWED_COMMANDS | {"reopen-run"}:
+        raise HarnessError("run_closed", f"Run is closed, reopen it first: {run_id}", run_id=run_id)
     execution = state.get("hoc_execution")
     config = execution.get("config") if isinstance(execution, Mapping) else None
     if isinstance(config, Mapping) and config.get("worker") == "opencode" and command_name in {

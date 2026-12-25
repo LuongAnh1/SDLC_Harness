@@ -87,6 +87,7 @@ NODES = (
     Node("waiting_requirement_approval", "waiting_requirement_approval", "requirement", "human", HOC_DESIGN,
          approve=Approval(HOC_DESIGN, "approve_checkpoint")),
     Node("failed", "requirement_drafting", "requirement", "terminal", HOC_REQUIREMENT),
+    Node("cancelled", "requirement_drafting", "requirement", "terminal", HOC_REQUIREMENT),  # closed from any phase
     _running("design_investigating", "design", phase="design_investigating", resume=(HOC_DESIGN, "continue_design")),
     Node("design_paused", "design_investigating", "design", "step_review", HOC_DESIGN,
          step_review=StepReview(HOC_DESIGN, "designer_step_review", "continue_design", always_enabled=False)),

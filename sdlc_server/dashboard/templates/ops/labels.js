@@ -9,7 +9,7 @@ const statuses = {
   implementation_plan_step_review_required: "Tạm dừng ở bước kế hoạch",
   waiting_implementation_plan_review: "Chờ duyệt kế hoạch", hoc_executing: "Giai đoạn thực thi",
   waiting_hoc_base_review: "Chờ duyệt phần nền", waiting_hoc_execution_review: "Chờ duyệt kết quả cuối",
-  hoc_execution_approved: "Đã hoàn thành", blocked: "Bị dừng vì lỗi", failed: "Thất bại", cancelled: "Đã hủy",
+  hoc_execution_approved: "Đã hoàn thành", blocked: "Bị dừng vì lỗi", failed: "Thất bại", cancelled: "Đã đóng",
 };
 export const statusLabel = status => statuses[status] ?? status ?? "—";
 
@@ -26,7 +26,7 @@ const commands = { start_or_get_run: "Tạo lần chạy", answer_markdown_quest
   continue_run: "Chạy tiếp", resume_execution: "Mở lại thực thi", restart_execution: "Làm lại phần thực thi",
   restart_plan: "Lập lại kế hoạch", rerun_qa: "Chạy lại kiểm thử", rerun_qa_review: "Chấm lại kiểm thử",
   rerun_ux: "Chạy lại phần giao diện", adjust_budget: "Đổi giới hạn sửa", acceptance_lane: "Nghiệm thu độc lập",
-  interrupted_resume: "Chạy tiếp sau khi bị ngắt" };
+  cancel_run: "Đóng lần chạy", reopen_run: "Mở lại lần chạy", interrupted_resume: "Chạy tiếp sau khi bị ngắt" };
 export const commandLabel = command => commands[command?.replaceAll("-", "_")] ?? command;
 
 const budgets = { hoc_qa_repairs: "Sửa sau kiểm thử", hoc_integration_repairs: "Sửa khi tích hợp", hoc_ux_repairs: "Sửa giao diện" };

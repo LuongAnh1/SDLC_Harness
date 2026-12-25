@@ -273,6 +273,8 @@ class SdlcRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/v1/ops/roots":
             self._require_no_query(query)
             result = service.roots()
+        elif path == "/api/v1/ops/use-cases":
+            result = service.use_cases(self._ops_query(query, {"dataset"}).get("dataset") or "")
         elif path == "/api/v1/eval/runs":
             result = self.server.eval_read.runs(**self._ops_query(query, {"use_case"}))
         elif path == "/api/v1/eval/compare":
@@ -880,6 +882,7 @@ def _http_status_for_error(error_code: str) -> int:
         "run_operation_in_progress",
         "run_read_only",
         "run_not_running",
+        "run_closed",
         "run_process_not_found",
         "run_action_locked",
         "source_action_locked",
@@ -902,6 +905,7 @@ def _http_status_for_error(error_code: str) -> int:
         "invalid_json",
         "invalid_path_parameter",
         "invalid_query",
+        "source_not_supported",
         "invalid_phase",
         "eval_compare_invalid",
         "invalid_request",

@@ -506,7 +506,7 @@ test("shows only permitted short actions and requires a reason and an integer re
   assert.match(busy, /disabled>Đổi giới hạn sửa/);
 });
 
-const { stopControls, stopMessage } = await import(opsModule("run.js"));
+const { closeControl, stopControls, stopMessage } = await import(opsModule("run.js"));
 
 test("stop controls follow the run lock, process owner and pending request", () => {
   const run = { run_id: "r", writable: true, run_locked: true };
@@ -526,6 +526,15 @@ test("stop controls follow the run lock, process owner and pending request", () 
   assert.match(String(stopControls(run)), /Dừng ngay/);
   assert.match(stopMessage("now", 345), /345.*mọi tiến trình con.*mất phần dở.*Chạy tiếp.*Chạy lại kiểm thử.*Chạy lại phần giao diện/);
   assert.match(stopMessage("after_turn"), /trước lượt agent kế tiếp.*được làm xong.*Chạy tiếp/);
+});
+
+test("a resting run can be closed and a closed one reopened, never from another root or while working", () => {
+  const run = { run_id: "r", writable: true, run_locked: false, status: "waiting_requirement_approval", allowed_next_actions: [] };
+  assert.match(String(closeControl(run)), /data-close-run="cancel_run">Đóng lần chạy/);
+  assert.match(String(closeControl({ ...run, status: "cancelled" })), /data-close-run="reopen_run">Mở lại lần chạy/);
+  for (const other of [{ writable: false }, { run_locked: true }, { active_process: {} }, { status: "failed" }]) assert.equal(closeControl({ ...run, ...other }), "");
+  assert.match(String(actionContent({ ...run, status: "cancelled", allowed_next_actions: ["reopen_run"], pending_checkpoint: { checkpoint_id: "c", type: "requirement_approval" } }, [], new Map())),
+    /Lần chạy đã đóng[\s\S]*Mở lại lần chạy/);
 });
 
 test("rerun forms accept only listed valid commits and show the operation process", () => {
@@ -556,11 +565,18 @@ test("rerun forms accept only listed valid commits and show the operation proces
 
 test("create form keeps the draft, escapes it and locks while a run is being created", async () => {
   const { createForm } = await import(opsModule("runs.js"));
-  const idle = String(createForm({ draft: new Map([["use_case", '"><b>']]), notice: "source_not_found: <x>" }));
-  assert.match(idle, /name="dataset"[^>]*value="conduit"/);
-  assert.ok(idle.includes('value="&quot;&gt;&lt;b&gt;"') && idle.includes("source_not_found: &lt;x&gt;"));
+  const cases = [{ use_case: "UC1", name: "A<b>", text: "Use case name: A<b>\n1. The step: go" }, { use_case: "UC4", name: "", text: "x" }];
+  const idle = String(createForm({ draft: new Map([["use_case", "UC1"]]), notice: "source_not_found: <x>" }, cases));
+  assert.match(idle, /<option value="UC1" selected>UC1 · A&lt;b&gt;</);
+  assert.match(idle, /<strong>Use case name:<\/strong> A&lt;b&gt;<\/p><p>1\. The step: go/);
+  assert.ok(idle.includes("source_not_found: &lt;x&gt;"));
+  assert.match(String(createForm({ draft: new Map(), notice: "" }, cases)), /<option value="UC4" selected>/);
+  assert.match(String(createForm({ draft: new Map(), notice: "" }, [])), /disabled[\s\S]*Không có use case nào/);
+  const taken = String(createForm({ draft: new Map(), notice: "" }, [{ ...cases[1], open_run: "run_1" }]));
+  assert.match(taken, /href="#\/runs\/run_1"[^>]*>Mở lần chạy hiện có/);
+  assert.doesNotMatch(taken, /type="submit"/);
   assert.doesNotMatch(idle, /disabled/);
-  assert.match(String(createForm({ draft: new Map(), notice: "", operation: "op-1" })), /<button[^>]*disabled/);
+  assert.match(String(createForm({ draft: new Map(), notice: "", operation: "op-1" }, cases)), /<button[^>]*disabled/);
 });
 
 test("a running phase tab never reuses the empty first read", async () => {
@@ -598,6 +614,9 @@ test("the overview says who works, what the owner must do, or why the run stoppe
   const bad = now({ ...run, status: "requirement_paused", last_error: { message: "mất mạng" } }, progress());
   assert.deepEqual([bad.tone, bad.title, bad.detail], ["bad", "Tạm dừng ở bước yêu cầu", "mất mạng"]);
   assert.equal(now({ ...run, status: "hoc_execution_approved" }, progress()).tone, "done");
+  assert.match(now({ ...run, status: "cancelled" }, progress()).kicker, /^Đã đóng/);
+  assert.deepEqual([{ status: "cancelled" }, { status: "waiting_design_approval", previous_status: "cancelled" }].map(e => storyRow({ type: "workflow_state_changed", ...e }).title),
+    ["Đã đóng lần chạy", "Đã mở lại lần chạy"]);
 });
 
 test("the totals show cached tokens as a part of the input", () => {
@@ -624,4 +643,30 @@ test("the story names known steps, keeps unknown ones and escapes everything", (
     { type: "checkpoint_approved", at, checkpoint_type: "requirement_clarification" }];
   assert.equal(String(overview({ id: "r" }, { status: "requirement_drafting", phases }, progress({ story: answered }))).match(/Đã trả lời câu hỏi/g).length, 1);
   assert.match(body, /16 câu hỏi, chưa trả lời<[\s\S]*Chia việc cho các agent/);
+});
+
+test("the home page introduces the phases and shows only runs that run or need this owner", async () => {
+  const { needsAttention, phaseName, runs } = await import(opsModule("runs.js"));
+  assert.deepEqual(["waiting_requirement_approval", "waiting_hoc_base_review", "waiting_implementation_plan_review", "design_x"].map(phaseName),
+    ["Làm rõ yêu cầu", "Thực thi", "Lập kế hoạch", "Thiết kế"]);
+  const run = { run_id: "r1", use_case: "UC<4>", root: "a", status: "waiting_requirement_approval", writable: true, pending_checkpoint: { kind: "requirement_approval" } };
+  assert.deepEqual([run, { ...run, writable: false }, { ...run, writable: false, run_locked: true }, { ...run, status: "design_paused" }, { ...run, status: "hoc_execution_approved" }, { ...run, status: "cancelled" }]
+    .map(needsAttention), [true, false, true, true, false, false]);
+  const page = {}, form = { querySelector: () => ({}) }, old = globalThis.document;
+  globalThis.document = { getElementById: () => form };
+  const answers = { "/ops/use-cases?dataset=conduit": { use_cases: [{ use_case: "UC4", name: "", text: "x" }] }, "/ops/roots": { roots: [{ root: "a", exists: true, run_count: 2 }] }, "/ops/runs?limit=200": { runs: [run, { ...run, run_id: "bad" }] }, "/runs/r1/hoc/progress": progress() };
+  const ctx = { params: new URLSearchParams(), check: () => {}, show: (key, body) => { page[key] = String(body); },
+    json: async url => { if (!answers[url]) throw new Error("500"); return answers[url]; } };
+  try {
+    assert.equal((await runs(ctx)).hoc_call_active, false);
+    assert.match(page.heading, /Làm rõ yêu cầu[\s\S]*Chủ dự án duyệt bản yêu cầu[\s\S]*Thực thi[\s\S]*UC&lt;4&gt; · Cần quyết định[\s\S]*runs\/r1\/actions/);
+    assert.match(page.content, /bad/);
+    assert.doesNotMatch(page.controls, /root-filter/);
+    answers["/ops/runs?limit=200"].runs = [{ ...run, run_locked: true }];
+    assert.equal((await runs(ctx)).hoc_call_active, true);
+    assert.match(page.heading, /href="#\/runs\/r1\/overview"[^>]*>Theo dõi/);
+    answers["/ops/runs?limit=200"].runs = [];
+    await runs(ctx);
+    assert.doesNotMatch(page.heading, /Đang cần chú ý/);
+  } finally { globalThis.document = old; }
 });

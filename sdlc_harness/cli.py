@@ -98,6 +98,11 @@ def build_parser() -> argparse.ArgumentParser:
     rerun_qa.add_argument("--from-commit", default=None)
     rerun_qa.add_argument("--runtime-root", default=None)
 
+    for name in ("cancel-run", "reopen-run"):
+        closing = subparsers.add_parser(name)
+        closing.add_argument("--run-id", required=True)
+        closing.add_argument("--runtime-root", default=None)
+
     approve = subparsers.add_parser("approve-checkpoint")
     approve.add_argument("--run-id", required=True)
     approve.add_argument("--checkpoint-id", default=None)
@@ -147,6 +152,8 @@ _COMMAND_ARGUMENTS: dict[str, tuple[str, ...]] = {
     "adjust-budget": ("run_id", "budget_id", "limit", "reason"),
     "approve-checkpoint": ("run_id", "checkpoint_id"),
     "answer-markdown-questions": ("run_id", "answers", "answered_by"),
+    "cancel-run": ("run_id",),
+    "reopen-run": ("run_id",),
     "cleanup-run-workspace": ("run_id",),
 }
 
