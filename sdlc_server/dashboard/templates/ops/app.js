@@ -1,5 +1,5 @@
 import { cadence, duration, href, html, pickPanel } from "./format.js";
-import { actionsTab } from "./actions.js";
+import { actionsTab, watch } from "./actions.js";
 import { evalPage, evalTab } from "./eval.js";
 import { promptsPage } from "./prompts.js";
 import { configPage } from "./config.js";
@@ -240,6 +240,34 @@ async function refresh(selectionOnly = false) {
   }
 }
 
+const closeQuestions = {
+  cancel_run: "Đóng lần chạy này?\nDữ liệu giữ nguyên và mở lại được. Use case này sẽ tạo được lần chạy mới.",
+  reopen_run: "Mở lại lần chạy này?\nLần chạy quay về đúng chỗ đã dừng. Không gọi agent.",
+};
+const closeErrors = {
+  source_run_open: "Use case này đang có lần chạy khác chưa kết thúc. Đóng lần đó trước rồi mở lại lần này.",
+  run_workspace_cleaned: "Thư mục mã của lần chạy này đã bị dọn nên không mở lại được.",
+  run_action_locked: "Harness đang làm việc với lần chạy này. Dừng lại trước rồi đóng.",
+  acceptance_lane_locked: "Nghiệm thu độc lập đang chạy. Chờ xong rồi đóng.",
+};
+byId("heading").addEventListener("click", async event => {
+  const button = event.target.closest("button[data-close-run]");
+  if (!button || !lastHeader || !window.confirm(closeQuestions[button.dataset.closeRun])) return;
+  const { run_id } = lastHeader, label = button.textContent, state = { draft: new Map() };
+  button.disabled = true;
+  button.textContent = "Đang gửi…";
+  try {
+    const receipt = await writeJson("POST", "/runs/" + encodeURIComponent(run_id) + "/actions",
+      { action: button.dataset.closeRun, requested_by: "owner", arguments: {} }, { "Idempotency-Key": crypto.randomUUID() });
+    await watch(state, receipt, writeJson, () => {});
+    if (state.error) window.alert(closeErrors[state.error] ?? state.notice);
+  } catch (err) {
+    window.alert(err.message);
+  }
+  button.disabled = false; // An unchanged heading is not drawn again.
+  button.textContent = label;
+  refresh();
+});
 const stopping = new Set();
 byId("heading").addEventListener("click", async event => {
   const mode = event.target.closest("button[data-stop]")?.dataset.stop;

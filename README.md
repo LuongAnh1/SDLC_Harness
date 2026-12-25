@@ -244,7 +244,7 @@ Trang ops cho run H-OC ở `http://127.0.0.1:7788/ops`:
 
 | Trang | Dùng để |
 | --- | --- |
-| Lần chạy | Tạo run mới từ use case (vào runtime root của server); danh sách run của các runtime root đang xem. Mỗi run có tab: Tổng quan (việc đang diễn ra, bốn giai đoạn, diễn biến), Việc cần làm, Yêu cầu, Thiết kế, Kế hoạch, Thực thi (từng stage S0–S6, SQ, SA, SU), Chi phí theo model. Nhóm Kỹ thuật có Lượt agent (kèm prompt đã gửi), Nhật ký, Tài liệu (Markdown, so hai phiên bản, dấu khóa checkpoint), Tệp, Phiên bản (bản kê), Điểm đánh giá |
+| Lần chạy | Trang đầu: giới thiệu bốn giai đoạn và các run đang chạy hoặc chờ chủ dự án. Chọn use case trong `fixtures/conduit`, xem trước nội dung rồi tạo run mới; use case đang có run chưa kết thúc thì nút dẫn tới run đó (vào runtime root của server); danh sách run của các runtime root đang xem. Mỗi run có tab: Tổng quan (việc đang diễn ra, bốn giai đoạn, diễn biến), Việc cần làm, Yêu cầu, Thiết kế, Kế hoạch, Thực thi (từng stage S0–S6, SQ, SA, SU), Chi phí theo model. Nhóm Kỹ thuật có Lượt agent (kèm prompt đã gửi), Nhật ký, Tài liệu (Markdown, so hai phiên bản, dấu khóa checkpoint), Tệp, Phiên bản (bản kê), Điểm đánh giá |
 | Đánh giá | Bảng điểm của các run cùng use case (tiêu chí chưa có số liệu ghi rõ lý do); so 2–6 run có bản kê và chỉ ra yếu tố khác nhau |
 | Prompt | Prompt Phase 1–3, xếp theo thứ tự chạy (prompt Phase 4 được ghép riêng cho từng lượt nên không sửa ở đây): lưu bản sửa (mỗi lần lưu là một phiên bản), chọn bản dùng cho run mới, so với bản mặc định, xuất ra file trong repo |
 | Cấu hình | Tóm tắt mô hình và cách chạy; xem và sửa cấu hình runtime theo phase; so giá trị một run đã ghim với cấu hình hiện tại |
@@ -264,6 +264,8 @@ Bảng thao tác hiển thị trạng thái, PID và liên kết tới log của
   Luồng nghiệm thu (`acceptance-lane`) bỏ qua yêu cầu này: dừng nó bằng **Dừng ngay** rồi chạy lại với `--resume`.
 - **Dừng ngay** kết thúc cả cây tiến trình do trang mở. Tiếp tục bằng **Chạy tiếp**, hoặc chạy lại SQ/SU bằng
   **Chạy lại kiểm thử**/**Chạy lại phần giao diện**. Thao tác `acceptance-lane` vẫn dùng CLI hoặc API.
+- **Đóng lần chạy** ở đầu trang của run giữ nguyên dữ liệu và cho use case đó tạo run mới. **Mở lại lần chạy** đưa run về
+  đúng chỗ đã dừng, khi không có run nào khác của cùng use case đang mở. CLI: `cancel-run`, `reopen-run`.
 
 Trang Cấu hình ghi file cấu hình runtime. Trang Prompt ghi kho prompt và có thể xuất bản sửa vào file prompt mặc định
 trong repo (tự xem diff rồi commit).

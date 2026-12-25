@@ -122,11 +122,12 @@ export function actionContent(pending, operations, draft, busy = "", notice = ""
   const approve = cp?.checkpoint_id && allowed.includes("approve_checkpoint");
   const short = Object.keys(shortActions).filter(a => allowed.includes(a));
   const idle = !ask && !approve && !short.length;
+  const closed = pending.status === "cancelled";
   return html`<section id="owner-actions">
     <p role="status" id="action-notice">${notice}</p>
     <p id="action-busy">${busy && !idle ? "Đang chạy: " + commandLabel(busy) + "." : ""}</p>
-    ${idle ? hero(busy ? "Đang chạy" : "Đang nghỉ", "Hiện không có việc nào cần chủ dự án",
-      busy ? "Harness sẽ dừng lại khi cần trả lời hoặc duyệt." : "Lần chạy không chờ quyết định nào.",
+    ${idle ? hero(busy ? "Đang chạy" : closed ? "Đã đóng" : "Đang nghỉ", closed ? "Lần chạy đã đóng" : "Hiện không có việc nào cần chủ dự án",
+      closed ? "Muốn trả lời hoặc duyệt tiếp thì bấm “Mở lại lần chạy” ở đầu trang." : busy ? "Harness sẽ dừng lại khi cần trả lời hoặc duyệt." : "Lần chạy không chờ quyết định nào.",
       html`<a class="button-link" href="${href(pending.run_id)}">Xem Tổng quan</a>`, busy ? "live" : "idle") : ""}
     ${ask ? html`${hero("Cần quyết định", `Trả lời ${questions.length} câu hỏi về yêu cầu`, "Agent hỏi những điểm use case chưa nói rõ. Harness chỉ hỏi một lượt, câu nào để nguyên thì lấy phương án đề xuất.")}
       <form class="sheet" data-action="answer_markdown_questions">
@@ -160,6 +161,7 @@ export async function watch(state, receipt, request, refreshRun) {
       state.notice = "Đã xong: " + commandLabel(op.command) + ". " + statusLabel(op.result?.status ?? op.operation_status);
       state.draft.clear();
     } else {
+      state.error = op.error?.error_code ?? op.operation_status;
       state.notice = (op.error?.error_code ?? op.operation_status) + ": " + (op.error?.message ?? "Thao tác đã dừng.");
     }
     break;

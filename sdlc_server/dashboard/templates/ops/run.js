@@ -21,13 +21,19 @@ export function stopControls(run) {
     ${run.writable && process ? html`<button data-stop="now">Dừng ngay</button>` : ""}`;
 }
 
+export function closeControl(run) {
+  if (!run.writable || run.run_locked || run.active_process || run.status === "failed") return "";
+  return run.status === "cancelled" ? html`<button data-close-run="reopen_run">Mở lại lần chạy</button>` :
+    html`<button data-close-run="cancel_run">Đóng lần chạy</button>`;
+}
+
 export function header(ctx, run) {
   const fields = [["Giai đoạn / bước", [run.current_phase, run.stage].filter(Boolean).join(" / ")],
     ["Checkpoint đang chờ", checkpoint(run.pending_checkpoint)], ["Khóa run", run.run_locked ? "Harness đang giữ khóa" : "Đang rảnh"],
     ["Lỗi cuối", typeof run.last_error === "object" && run.last_error ? pretty(run.last_error) : run.last_error ?? "—"]];
   ctx.show("heading", html`<a href="#/runs" class="back">← Danh sách lần chạy</a>
     <div class="title-line"><h1>${run.use_case || "Run"}</h1><span class="chip">${statusLabel(run.status)}</span></div>
-    <p class="subtitle">Dự án ${run.dataset} · <span class="mono">${run.run_id}</span></p>${stopControls(run)}
+    <p class="subtitle">Dự án ${run.dataset} · <span class="mono">${run.run_id}</span></p>${stopControls(run)}${closeControl(run)}
     <details class="technical" data-keep="run-technical"><summary>Thông số kỹ thuật</summary>
       <dl class="facts">${fields.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>
       <p class="actions"><strong>Lệnh được phép</strong> ${(run.allowed_next_actions || []).join(" · ") || "—"}</p></details>`);

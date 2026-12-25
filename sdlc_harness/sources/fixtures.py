@@ -61,19 +61,35 @@ def source_ref_for(dataset: str, use_case: str) -> str:
     return f"dataset_use_case:{dataset}:{use_case}"
 
 
-def load_use_case(*, dataset: str, use_case: str, repo_root: Path) -> UseCaseSource:
-    """Load fixture Phase 1 và trả lỗi có mã nếu source chưa hỗ trợ."""
-
+def _fixture_dir(dataset: str, repo_root: Path) -> Path:
     dataset_key = dataset.strip().lower()
     if dataset_key not in _SUPPORTED_DATASETS:
         raise HarnessError(
             "source_not_supported",
             f"Dataset is not supported in Phase 1: {dataset}",
         )
+    return repo_root / "fixtures" / _SUPPORTED_DATASETS[dataset_key]
+
+
+def list_use_cases(*, dataset: str, repo_root: Path) -> list[dict[str, str]]:
+    """Các use case mà `load_use_case` nạp được, xếp theo số, kèm tên và toàn văn."""
+
+    cases = []
+    for path in _fixture_dir(dataset, repo_root).glob("*.txt"):
+        text = path.read_text(encoding="utf-8").strip()
+        if text and _SAFE_USE_CASE.fullmatch(path.stem):
+            name = re.search(r"^Use case name:[ \t]*(.+)$", text, re.MULTILINE)
+            cases.append({"use_case": path.stem, "name": name[1].strip() if name else "", "text": text})
+    return sorted(cases, key=lambda c: [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", c["use_case"])])
+
+
+def load_use_case(*, dataset: str, use_case: str, repo_root: Path) -> UseCaseSource:
+    """Load fixture Phase 1 và trả lỗi có mã nếu source chưa hỗ trợ."""
+
+    fixture_dir = _fixture_dir(dataset, repo_root)
     if not _SAFE_USE_CASE.fullmatch(use_case):
         raise HarnessError("invalid_path_parameter", "Invalid use case identifier.")
 
-    fixture_dir = repo_root / "fixtures" / _SUPPORTED_DATASETS[dataset_key]
     fixture_path = fixture_dir / f"{use_case}.txt"
     if not fixture_path.exists():
         raise HarnessError(

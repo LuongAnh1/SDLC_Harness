@@ -9,6 +9,7 @@ from sdlc_harness.application.hoc_read import HocReadService, MAX_FILE_BYTES, MA
 from sdlc_harness.core.errors import HarnessError
 from sdlc_harness.storage.locks import WorkspaceFileLock
 from sdlc_harness.storage.runtime import RuntimeStore
+from sdlc_harness.workflows.retirement import CURRENT_CONTRACT_PINS, retired_contract_pins
 
 
 def write(path, value):
@@ -77,7 +78,7 @@ def test_runs_and_header(ops):
                        "current_phase": "hoc_execution", "stage": "S1", "dataset": "conduit", "use_case": "UC4",
                        "pending_checkpoint": {"id": "cp", "kind": "base"}, "created_at": "2026", "updated_at": "2026-12",
                        "owner_interventions": 1, "acceptance_enabled": True, "prompt_source": "custom",
-                       "minutes": 3, "total_tokens": 24}
+                       "minutes": 3, "total_tokens": 24, "run_locked": False, "writable": False}
     assert service.list_runs("two")["runs"][0]["prompt_source"] == "unknown"
     assert service.manifest("run_b") == {"known": False}
     assert service.manifest("run_a")["phases"]["design"]["phase"] == "design"
@@ -93,6 +94,7 @@ def test_runs_and_header(ops):
     store = RuntimeStore(repo_root=service.root, runtime_root=run.parent.parent)
     with store.run_lock("run_a"):
         assert service.run_header("run_a")["run_locked"] is True
+        assert service.list_runs("one")["runs"][0]["run_locked"] is True
     assert service.run_header("run_a")["run_locked"] is False
     write(service.root / "two/runs/run_a/state.json", {})
     with pytest.raises(HarnessError) as exc:
@@ -464,3 +466,26 @@ def test_progress_tells_active_turn_reviews_and_facts(ops, monkeypatch):
         active, = service.progress("run_a")["active"]
         assert service.turn("run_a", "phase-refiner_a2")["active"] and not service.turn("run_a", "phase-refiner_a1")["active"]
     assert (active["role"], active["step"], active["turn_id"], active["commands"]) == ("phase-refiner", None, "phase-refiner_a2", 1)
+
+
+def test_use_cases_are_the_loadable_ones_in_number_order(tmp_path):
+    folder = tmp_path / "fixtures/conduit"
+    folder.mkdir(parents=True)
+    for name, text in {"UC10": "Use case name: Ten\nDescription: x", "UC2": "no name", "UC3": " ", "bad name": "x"}.items():
+        (folder / f"{name}.txt").write_text(text, encoding="utf-8")
+    service = HocReadService(tmp_path, [tmp_path / "rt"], runtime_root=tmp_path / "rt")
+    expected = [{"use_case": "UC2", "name": "", "text": "no name", "open_run": None},
+                {"use_case": "UC10", "name": "Ten", "text": "Use case name: Ten\nDescription: x", "open_run": None}]
+    assert service.use_cases("conduit") == {"dataset": "conduit", "use_cases": expected}
+
+    store = RuntimeStore(repo_root=tmp_path, runtime_root=tmp_path / "rt")
+    ref = "dataset_use_case:conduit:UC2"
+    store.register_active_run(ref, "run_a")
+    # The page must promise exactly what starting the use case would do.
+    for status, pins in (("waiting_requirement_approval", CURRENT_CONTRACT_PINS), ("hoc_execution_approved", CURRENT_CONTRACT_PINS),
+                         ("failed", CURRENT_CONTRACT_PINS), ("waiting_requirement_approval", {})):
+        write(tmp_path / "rt/runs/run_a/state.json", {"run_id": "run_a", "status": status, "source_ref": ref, **pins})
+        found = store.find_active_run(ref)
+        opens = "run_a" if found and not retired_contract_pins(found) else None
+        assert service.use_cases("conduit")["use_cases"][0]["open_run"] == opens
+        assert opens == ("run_a" if pins and status != "failed" else None)

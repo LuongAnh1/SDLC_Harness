@@ -1,10 +1,10 @@
 import { active, duration, empty, fileLink, href, html, metered, shortage, table, time } from "./format.js";
 import { checkpointLabel, commandLabel, doing, done, phaseNames, roleLabel, stageLabel, statusLabel } from "./labels.js";
 
-const phaseGoals = { requirement: "Viết tiêu chí chấp nhận và hỏi lại những điểm chưa rõ", design: "Chia thay đổi thành các đơn vị thiết kế",
+export const phaseGoals = { requirement: "Viết tiêu chí chấp nhận và hỏi lại những điểm chưa rõ", design: "Chia thay đổi thành các đơn vị thiết kế",
   plan: "Chia việc cho các agent làm song song", execution: "Viết mã, kiểm thử và đánh giá kết quả" };
 const phaseStates = { done: "Đã xong", current: "Đang ở đây", not_started: "Chưa tới" };
-const stopped = /paused|blocked|failed|cancelled|step_review_required/;
+export const stopped = /paused|blocked|failed|step_review_required/;
 
 // One answer to "what is happening?": an agent works, Harness works, the owner is needed, it stopped, or it rests.
 export function now(run, progress) {
@@ -17,6 +17,8 @@ export function now(run, progress) {
     return { tone: "live", kicker: kicker("Đang chạy"), turns: progress.active,
       title: others.length ? `${progress.active.length} agent đang làm việc song song` : `${roleLabel(turn.role)} ${doing(turn)}` };
   }
+  if (run.status === "cancelled") return { tone: "idle", kicker: kicker("Đã đóng"), title: "Lần chạy đã đóng, dữ liệu vẫn giữ nguyên",
+    detail: run.writable ? "Muốn làm tiếp thì bấm “Mở lại lần chạy” ở đầu trang." : "" };
   const waiting = { waiting_requirement_clarification: () => {
     const n = progress.phases.requirement.facts.questions;
     return n ? `Chờ chủ dự án trả lời ${n} câu hỏi` : "Chờ chủ dự án trả lời câu hỏi";
@@ -30,15 +32,17 @@ export function now(run, progress) {
   return { tone: "idle", kicker: kicker("Đang nghỉ"), title: "Không có agent nào đang chạy", button: can };
 }
 
-function nowCard(ctx, run, progress) {
+// With a name the card stands outside its run, so it says which run and always leads into it.
+export function nowCard(ctx, run, progress, name = "") {
   const state = now(run, progress);
+  const [button, tab] = state.button ? [state.button, "actions"] : name ? [state.tone === "live" ? "Theo dõi" : "Mở lần chạy", "overview"] : [];
   return html`<section class="now now-${state.tone}" aria-label="Đang diễn ra"><div>
-    <p class="now-kicker">${state.kicker}</p><h2>${state.title}</h2>
+    <p class="now-kicker">${name ? name + " · " : ""}${state.kicker}</p><h2>${state.title}</h2>
     ${state.turns?.length > 1 ? html`<ul class="now-turns">${state.turns.map(t => html`<li>${roleLabel(t.role)} ${doing(t)} · <span data-since="${t.started_at}"></span></li>`)}</ul>` :
       state.turns?.length ? html`<p>Đã chạy <strong data-since="${state.turns[0].started_at}"></strong> · ${state.turns[0].commands} lệnh đã chạy</p>` : ""}
     ${state.since ? html`<p>Đã chờ <strong data-since="${state.since}"></strong></p>` : ""}
     ${state.detail ? html`<p>${state.detail}</p>` : ""}</div>
-    ${state.button ? html`<a class="button-link" href="${href(ctx.id, "actions")}">${state.button}</a>` : ""}</section>`;
+    ${button ? html`<a class="button-link" href="${href(ctx.id, tab)}">${button}</a>` : ""}</section>`;
 }
 
 function facts(phase, data, run) {
@@ -70,6 +74,8 @@ export function storyRow(event) {
   if (event.type === "checkpoint_opened") return { tone: "wait", who: "Harness", title: "Dừng lại, chờ chủ dự án " + checkpointLabel(event.checkpoint_type) };
   if (event.type === "checkpoint_approved") return { tone: "owner", who: "Chủ dự án", title: "Đã " + checkpointLabel(event.checkpoint_type) };
   if (event.type === "hoc_execution_stopped") return { tone: "bad", who: "Harness", title: "Phần thực thi dừng lại" };
+  if (event.status === "cancelled") return { tone: "owner", who: "Chủ dự án", title: "Đã đóng lần chạy" };
+  if (event.previous_status === "cancelled") return { tone: "owner", who: "Chủ dự án", title: "Đã mở lại lần chạy" };
   if (event.previous_status === "waiting_requirement_clarification") return { tone: "owner", who: "Chủ dự án", title: "Đã trả lời câu hỏi" };
   if (stopped.test(event.status)) return { tone: "bad", who: "Harness", title: statusLabel(event.status) };
   return null;

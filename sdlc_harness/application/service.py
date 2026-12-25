@@ -39,6 +39,7 @@ from ..workflows.design.workflow import HocDesignWorkflow
 from ..workflows.plan.workflow import HocPlanWorkflow
 from ..workflows.requirement.workflow import HocRequirementWorkflow
 from ..workflows.execution.workflow import HocExecutionWorkflow
+from ..workflows.run_closing import cancel_run, reopen_run
 from ..workflows.workspace_cleanup import WorkspaceCleanupWorkflow
 
 
@@ -112,6 +113,8 @@ class ApplicationService:
             "answer-markdown-questions",
             "cleanup-run-workspace",
             "adjust-budget",
+            "cancel-run",
+            "reopen-run",
         }:
             run_id = self._required_text(command, "run_id")
             with store.run_lock(run_id):
@@ -373,6 +376,11 @@ class ApplicationService:
                 answers=answers,
                 answered_by=self._required_text(command, "answered_by"),
             )
+        if name in {"cancel-run", "reopen-run"}:
+            store = RuntimeStore(repo_root=settings.repo_root, runtime_root=settings.runtime_root)
+            if state is None:
+                state = store.read_state(self._required_text(command, "run_id"))
+            return (cancel_run if name == "cancel-run" else reopen_run)(store, state)
         if name == "cleanup-run-workspace":
             return WorkspaceCleanupWorkflow(settings).cleanup(
                 run_id=self._required_text(command, "run_id")

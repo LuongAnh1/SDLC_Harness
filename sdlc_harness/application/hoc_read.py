@@ -16,9 +16,12 @@ from ..core.config import load_settings
 from ..core.config_schema import CONFIG_SECTIONS, config_field_index, typed_config_value
 from ..core.errors import HarnessError
 from ..core.files import retry_sharing
+from ..sources.fixtures import list_use_cases, source_ref_for
 from ..storage.locks import BUSY_ERRNOS, RuntimeActionLock
+from ..storage.runtime import TERMINAL_STATUSES
 from ..workspaces.agent_worktrees import AgentWorktrees
 from ..workflows.execution.workflow import HocExecutionWorkflow
+from ..workflows.retirement import retired_contract_pins
 from .read_service import DEFAULT_RUN_LIMIT, _sanitize_value, _validated_identifier, _validated_limit
 
 
@@ -377,7 +380,7 @@ def _artifact_phase(name):
 
 
 def _summary(run, state):
-    cp = state.get("pending_checkpoint")
+    cp = state.get("pending_checkpoint") if state.get("status") != "cancelled" else None  # a closed run waits for nobody
     return {
         "run_id": run.name, **{key: state.get(key) for key in
                                ("dataset", "use_case", "status", "current_phase", "created_at", "updated_at")},
@@ -494,6 +497,17 @@ class HocReadService:
                                         "run_count": sum(1 for _ in self._runs(location))}
                                        for label, location in self.locations.items()]})
 
+    def use_cases(self, dataset):
+        """What can be started, and the open run that starting would return instead (same rule as `find_active_run`)."""
+        root = Path(self.runtime_root).resolve()
+        index = _json(root, "index/active_runs.json", {})
+        cases = list_use_cases(dataset=dataset, repo_root=self.root)
+        for case in cases:
+            run_id = index.get(source_ref_for(dataset, case["use_case"]))
+            state = _json(root / "runs" / run_id, "state.json") if run_id else None
+            case["open_run"] = run_id if state and state.get("status") not in TERMINAL_STATUSES and not retired_contract_pins(state) else None
+        return self._public({"dataset": dataset, "use_cases": cases}, preview=False)
+
     def list_runs(self, root=None, limit=DEFAULT_RUN_LIMIT):
         _validated_limit(limit)
         if root is not None and root not in self.locations:
@@ -512,7 +526,8 @@ class HocReadService:
             total = _total()
             for call in _calls(run):
                 _add(total, call["data"])
-            runs.append({**_summary(run, state), "root": label, "minutes": total["minutes"],
+            runs.append({**_summary(run, state), "root": label, "run_locked": _run_locked(run),
+                         "writable": self._writable(run), "minutes": total["minutes"],
                          "total_tokens": total["total_tokens"],
                          **({"unmetered_turns": total["unmetered_turns"]} if "unmetered_turns" in total else {}),
                          "prompt_source": "custom" if custom else "default" if manifests else "unknown"})
