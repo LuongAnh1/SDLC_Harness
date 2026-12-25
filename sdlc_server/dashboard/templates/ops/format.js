@@ -25,11 +25,32 @@ export function time(value) {
   const date = new Date(typeof value === "number" ? value * 1000 : value);
   return Number.isNaN(date.getTime()) ? "—" : dates.format(date);
 }
+export function duration(seconds) {
+  if (!Number.isFinite(seconds)) return "—";
+  const s = Math.max(0, Math.round(seconds)), m = Math.floor(s / 60);
+  if (!m) return s + " giây";
+  return m < 60 ? `${m} phút ${s % 60} giây` : `${Math.floor(m / 60)} giờ ${m % 60} phút`;
+}
 export function sourceLabel(source) {
   return ({ default: "Mặc định", custom: "Bản sửa" })[source] ?? "Không rõ phiên bản";
 }
+// Buttons and panels of one tabbed area. pickPanel shows a panel in place, without another request.
+export function panelTabs(panels, prefix) {
+  return html`<div class="panel-tabs">${panels.map(([key, label]) =>
+    html`<button type="button" id="${prefix}-${key}" data-panel="${key}">${label}</button>`)}</div>`;
+}
+export function panelBodies(panels) {
+  return html`${panels.map(([key, label, body]) => html`<section data-panel-body="${key}" aria-label="${label}">${body}</section>`)}`;
+}
+export function pickPanel(root, key) {
+  for (const b of root.querySelectorAll("[data-panel]")) b.setAttribute("aria-pressed", b.dataset.panel === key);
+  for (const s of root.querySelectorAll("[data-panel-body]")) s.hidden = s.dataset.panelBody !== key;
+}
+export function active(header) {
+  return Boolean(header?.run_locked || header?.hoc_call_active);
+}
 export function cadence(header) {
-  return header?.hoc_call_active || header?.run_locked ? 5000 : 30000;
+  return active(header) ? 5000 : 30000;
 }
 export function checkpoint(cp) {
   return cp ? [cp.kind, cp.id].filter(Boolean).join(" · ") : "—";

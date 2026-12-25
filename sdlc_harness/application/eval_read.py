@@ -20,10 +20,10 @@ def _lane(state, manifests):
 
 def _ac(run, lane):
     if not lane:
-        return _criterion("not_scored", "Không bật luồng nghiệm thu: không chấm AC")
+        return _criterion("not_scored", "Chỉ chấm khi bật nghiệm thu độc lập.")
     evidence = _json(run, "hoc_execution/acceptance_evidence_v1.json")
     if evidence is None:
-        return _criterion("pending", "Chưa có kết quả SA")
+        return _criterion("pending", "Chưa có kết quả nghiệm thu độc lập.")
     checks = _json(run, "acceptance/checks.json", {}).get("checks", [])
     results_by_id = evidence.get("checks", {})
     outcomes = defaultdict(list)
@@ -31,11 +31,11 @@ def _ac(run, lane):
         result = results_by_id.get(check["id"], {})
         outcomes[check["ac_id"]].append(result.get("status") == "passed")
     if not outcomes:
-        return _criterion("pending", "Chưa có AC trong bộ check nghiệm thu.")
+        return _criterion("pending", "Bộ kiểm thử nghiệm thu chưa có tiêu chí nào.")
     failed = sorted(ac for ac, results in outcomes.items() if not all(results))
     total = len(outcomes)
     passed = total - len(failed)
-    return _criterion("measured", "Đối chiếu từng check của AC với kết quả SA.", {
+    return _criterion("measured", "Tiêu chí đạt khi mọi phép kiểm của nó trong bộ nghiệm thu đều đạt.", {
         "passed": passed, "total": total, "rate": round(passed / total, 3), "failed": failed,
         "checks_passed": sum(sum(results) for results in outcomes.values()), "checks_total": len(checks)})
 
@@ -43,14 +43,17 @@ def _ac(run, lane):
 def _ambiguity(documents):
     questions = documents["questions"]
     if questions is None:
-        return _criterion("pending", "Chưa có câu hỏi Phase 1")
+        return _criterion("pending", "Chưa tới bước đặt câu hỏi.")
     ids = {q.get("id", q.get("question_id")) for q in questions}
     answers = {a["question_id"]: a.get("source") for a in documents["answers"] or [] if a["question_id"] in ids}
+    # Only these reach the owner; the agent settles the others itself or leaves them to Design.
+    asked = {q.get("id", q.get("question_id")) for q in questions
+             if q.get("proposed_disposition") not in ("agent_default", "deferred_to_design")}
     sources = Counter(answers.values())
-    return _criterion("measured", "Đối chiếu câu hỏi và câu trả lời Phase 1 theo ID.", {
+    return _criterion("measured", "Đếm từ câu hỏi và câu trả lời ở giai đoạn làm rõ yêu cầu.", {
         "questions": len(questions), "blocking": sum(q.get("proposed_blocking") is True for q in questions),
-        "answered": len(answers), "owner_written": sources["owner"], "recommended": sources["recommended_option"],
-        "unanswered": len(questions) - len(answers)})
+        "answered": len(answers), "owner_written": sources["owner"], "recommended": sources["recommended_option"] + sources["suggested_answer"],  # blank answers take either
+        "unanswered": len(asked - answers.keys()), "not_asked": len(questions) - len(asked)})
 
 
 def _cost(cost):
@@ -63,11 +66,11 @@ def _cost(cost):
     def metrics(row):
         return {k: row[k] for k in ("turns", "minutes", "total_tokens", "unmetered_turns") if k in row}
 
-    detail = "Cộng theo model từ codex_call_completed trong events.jsonl."
+    detail = "Cộng số đo Codex báo sau mỗi lượt."
     if total.get("unmetered_turns"):
         detail += f" Thiếu số đo ở {total['unmetered_turns']} lượt."
     if cost["mismatch"]:
-        detail += " Số tổng Phase 4 lệch với báo cáo S6, xem tab Chi phí."
+        detail += " Tổng của giai đoạn Thực thi lệch với báo cáo cuối, xem tab Chi phí."
     return _criterion("measured", detail, {**metrics(cost["total"]),
                       "by_model": {model: metrics(row) for model, row in cost["by_model"].items()}})
 
@@ -204,9 +207,12 @@ class EvalReadService:
     def _card(self, run, state, manifests, *, diagnostics=False):
         requirement = self.hoc._phase_for_run(run, "requirement")
         execution, journal_blocked = _journal(run)
-        marked = 0
+        marked, unmarked_turns = 0, False
         for path in _children(_path(run, "artifacts")):
             if (path.match("codex_*_commands.jsonl") or path.match("codex_*_mcp*.jsonl")) and path.is_file():
+                # Harness began to keep a turn's prompt and to mark its blocked commands on the same day.
+                if path.match("codex_*_commands.jsonl"):
+                    unmarked_turns |= not path.with_name(path.name.replace("_commands.jsonl", "_prompt.txt")).is_file()
                 with path.open("rb") as stream:
                     marked += sum(row.get("error_code") == "hoc_forbidden_command" for _, row in _records(stream))
         # Marked turn logs hold every phase's G15 stops, and a Phase 4 stop is also in the journal; runs logged
@@ -216,11 +222,13 @@ class EvalReadService:
         lane = _lane(state, manifests)
         criteria = {
             "ac_pass": _ac(run, lane),
-            "existing_tests_broken": _criterion("no_source", "Chưa có bước đo test có sẵn trên commit cuối so với nhánh gốc (plan ops mục 10)"),
+            "existing_tests_broken": _criterion("no_source", "Harness chưa có bước đo này."),
             "ambiguity": _ambiguity(requirement["documents"]),
-            "g15_blocked": _criterion("measured", "Đếm dấu G15 trong file lệnh và MCP của mọi lượt; run cũ chưa có dấu thì đếm theo journal Phase 4 (lần chặn ở Phase 1–3 của run cũ không có số).", {"count": blocked}),
+            "g15_blocked": _criterion("measured", "Lần chạy trước 17-12 không ghi lệnh bị chặn ở giai đoạn 1–3, nên chỉ đếm được ở giai đoạn Thực thi."
+                                      if unmarked_turns else "Lệnh agent định chạy nhưng bị luật của Harness chặn.",
+                                      {"count": blocked, "execution_only": unmarked_turns}),
             "cost": _cost(self.hoc._cost_for_run(run)),
-            "owner_interventions": _criterion("measured", "Các lần can thiệp ghi trong state.recoveries.", {
+            "owner_interventions": _criterion("measured", "Đếm mỗi lần cho chạy tiếp sau khi dừng hoặc làm lại một phần.", {
                 "count": len(recoveries), "codes": Counter(r["code"] for r in recoveries if r.get("code"))}),
         }
         label = next(k for k, location in self.hoc.locations.items() if location == run.parent.parent)

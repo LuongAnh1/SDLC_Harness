@@ -1,21 +1,23 @@
-import { empty, fileLink, html, isRunFile, number, table, time } from "./format.js";
+import { empty, fileLink, href, html, number, panelBodies, panelTabs, pickPanel, table, time } from "./format.js";
+import { budgetLabel, checkpointLabel, commandLabel, operationLabel, statusLabel } from "./labels.js";
+import { loadReview, reviewPanels, reviewStatList, reviewStats } from "./review.js";
 
 const afterApproval = {
-  requirement_approval: "Phase 2 Design bắt đầu ngay: Harness gọi Codex thật (Designer và reviewer).",
-  design_approval: "Phase 3 Plan bắt đầu ngay: Harness gọi Codex thật (Planner).",
-  implementation_plan_review: "Ghim cấu hình Phase 4, đóng băng Requirement, Design, Plan và bắt đầu S0: Harness gọi Codex thật.",
-  hoc_base_review: "Base được duyệt, Harness chạy tiếp từ S3: gọi Codex thật.",
-  hoc_execution_review: "Run kết thúc ở hoc_execution_approved, không gọi Codex.",
+  requirement_approval: "Harness chuyển sang giai đoạn 2, Thiết kế, và gọi agent ngay.",
+  design_approval: "Harness chuyển sang giai đoạn 3, Lập kế hoạch, và gọi agent ngay.",
+  implementation_plan_review: "Harness khóa bản yêu cầu, thiết kế, kế hoạch và cấu hình, rồi bắt đầu viết mã ngay.",
+  hoc_base_review: "Các agent bắt đầu viết mã song song trên phần nền này.",
+  hoc_execution_review: "Lần chạy hoàn thành, không gọi thêm agent.",
 };
 const shortActions = {
-  continue_run: "Chạy công đoạn tiếp theo, gọi Codex thật, có thể lâu.",
-  rerun_qa: "Chạy lại QA từ commit đã chọn.",
-  rerun_ux: "Chạy lại UX từ commit đã chọn.",
-  resume_execution: "Cho phép thực thi tiếp bằng continue_run.",
-  restart_execution: "Cất Phase 4 vào audit và mở lại checkpoint Plan.",
-  restart_plan: "Dựng lại Plan: gọi Codex thật (Planner).",
-  rerun_qa_review: "Chấm lại vòng QA cuối: gọi Codex thật.",
-  adjust_budget: "Đặt giới hạn mới cho ngân sách sửa đã chọn.",
+  continue_run: "Chạy công đoạn tiếp theo. Gọi agent thật, có thể lâu.",
+  rerun_qa: "Chạy lại kiểm thử từ commit đã chọn.",
+  rerun_ux: "Chạy lại phần giao diện từ commit đã chọn.",
+  resume_execution: "Cho phép thực thi tiếp, sau đó bấm Chạy tiếp.",
+  restart_execution: "Cất kết quả giai đoạn 4 và quay lại bước duyệt kế hoạch.",
+  restart_plan: "Dựng lại kế hoạch. Gọi agent thật.",
+  rerun_qa_review: "Chấm lại vòng kiểm thử cuối. Gọi agent thật.",
+  adjust_budget: "Đặt giới hạn mới cho số lần sửa đã chọn.",
 };
 const budgets = ["hoc_qa_repairs", "hoc_integration_repairs", "hoc_ux_repairs"];
 const runStates = new Map();
@@ -39,44 +41,38 @@ export function answerSummary(questions, draft) {
   return { answers, missing, recommended, written: Object.keys(answers).length };
 }
 
-function questionRow(q, draft) {
+function questionRow(q, draft, index) {
   const name = "choice-" + q.id;
   const selected = draft.get(name) ?? (q.recommended_option || undefined);
-  const options = (q.options ?? []).map(o => html`<p><label class="tools"><span class="config-switch"><input type="radio" id="${name}-${o.key}" name="${name}"
-    value="${o.key}" ${selected === o.key ? "checked" : ""}></span> <span>${o.key}: ${o.answer} ${o.key === q.recommended_option ? "(đề xuất)" : ""}</span></label></p>`);
-  return html`<fieldset><legend>${q.id} · ${q.question}</legend>
-    <p>${q.category} ${q.proposed_blocking ? html`<strong>Chặn</strong>` : ""}</p>${options}
-    ${!q.recommended_option && q.suggested_answer ? html`<p>Gợi ý: ${q.suggested_answer}</p>` : ""}
-    <label class="tools"><span class="config-switch"><input type="radio" name="${name}" id="other-${q.id}" value="" ${selected === "" ? "checked" : ""}></span> Câu trả lời khác</label>
-    <textarea id="text-${q.id}" name="text-${q.id}" aria-label="Câu trả lời khác cho ${q.id}" rows="2">${draft.get("text-" + q.id) ?? ""}</textarea>
-  </fieldset>`;
-}
-
-function checkpointFile(runId, ref) {
-  if (!ref) return "";
-  const path = ref.replaceAll("\\", "/");
-  const marker = "/runs/" + runId + "/";
-  const relative = ("/" + path).split(marker).at(-1);
-  const file = isRunFile(path) ? path : relative;
-  return isRunFile(file) ? html`<p>${fileLink(runId, file)}</p>` : html`<p>${ref}</p>`;
+  const options = (q.options ?? []).map(o => html`<label class="option"><input type="radio" id="${name}-${o.key}" name="${name}"
+    value="${o.key}" ${selected === o.key ? "checked" : ""}><span>${o.answer}${o.key === q.recommended_option ? html` <em>đề xuất</em>` : ""}</span></label>`);
+  return html`<fieldset class="question ${options.length ? "" : "question-open"}"><legend><span class="question-number">Câu ${index + 1}</span> ${q.question}</legend>
+    ${q.context ? html`<p class="question-context">${q.context}</p>` : ""}${options}
+    ${!q.recommended_option && q.suggested_answer ? html`<p class="question-hint">Gợi ý: ${q.suggested_answer} <em>Để trống thì dùng gợi ý này.</em></p>` : ""}
+    <label class="option option-other"><input type="radio" name="${name}" id="other-${q.id}" value="" ${selected === "" ? "checked" : ""}><span>Câu trả lời khác</span></label>
+    <textarea id="text-${q.id}" name="text-${q.id}" aria-label="Câu trả lời khác cho câu ${index + 1}" rows="2">${draft.get("text-" + q.id) ?? ""}</textarea>
+    <small class="mono">${q.id}</small></fieldset>`;
 }
 
 function processLabel(pending, action) {
-  return pending.process_actions?.includes(action) ? html`<p>Chạy nền (tiến trình riêng)</p>` : "";
+  return pending.process_actions?.includes(action) ? html`<p class="muted">Chạy nền, tắt server không ảnh hưởng.</p>` : "";
 }
 
-function approvalForm(pending, draft, disabled, error) {
+function hero(kicker, title, text, extra = "", tone = "wait") {
+  return html`<section class="now now-${tone}"><div><p class="now-kicker">${kicker}</p><h2>${title}</h2><p>${text}</p></div>${extra}</section>`;
+}
+
+function approvalForm(pending, draft, disabled, error, review) {
   const cp = pending.pending_checkpoint;
   const name = "confirm-" + cp.checkpoint_id;
   const value = draft.get(name) ?? "";
-  return html`<form class="sheet" data-action="approve_checkpoint"><h2>Duyệt checkpoint</h2>${processLabel(pending, "approve_checkpoint")}
-    <p><code>${cp.checkpoint_id}</code> · ${cp.type}</p>
-    ${checkpointFile(pending.run_id, cp.artifact_path)}${checkpointFile(pending.run_id, cp.review_projection_ref)}
-    ${cp.counts ? table("Số lượng", ["Mục", "Số lượng"], Object.entries(cp.counts).map(([k, n]) => [k, number(n)])) : ""}
-    ${cp.review_limit_reached ? html`<p class="config-banner warn">Đã đạt giới hạn vòng review.</p>` : ""}
-    <h3>Sau khi duyệt</h3><p>${afterApproval[cp.type] ?? "Harness chạy bước tiếp theo của run."}</p>
-    <label>Gõ "duyệt" hoặc "approve" để duyệt<input id="${name}" name="${name}" autocomplete="off" value="${value}"></label>
-    <button type="submit" class="primary" ${disabled || !approvalMatches(value) ? "disabled" : ""}>Duyệt</button> <output>${error}</output></form>`;
+  const panels = reviewPanels(pending.run_id, cp, review ?? {});
+  return html`${hero("Cần quyết định", capital(checkpointLabel(cp.type)), "Agent đã làm xong và đang dừng. Harness chỉ đi tiếp khi chủ dự án duyệt.", reviewStatList(reviewStats(cp, review?.trace)))}
+    ${cp.review_limit_reached ? html`<p class="config-banner warn">Đã đạt giới hạn vòng đánh giá, bản này có thể còn góp ý chưa sửa.</p>` : ""}
+    <section class="sheet review">${panelTabs(panels, "review-tab")}${panelBodies(panels)}
+    <form class="submit-bar" data-action="approve_checkpoint"><p><strong>Sau khi duyệt:</strong> ${afterApproval[cp.type] ?? "Harness chạy bước tiếp theo."}</p>
+      <output>${error}</output><label for="${name}">Gõ "duyệt" để xác nhận</label><input id="${name}" name="${name}" autocomplete="off" value="${value}">
+      <button type="submit" class="primary" ${disabled || !approvalMatches(value) ? "disabled" : ""}>Duyệt</button></form></section>`;
 }
 
 export function shortArguments(action, draft, reruns = {}) {
@@ -97,43 +93,55 @@ export function shortArguments(action, draft, reruns = {}) {
 
 function shortForm(action, draft, disabled, error, pending, reruns) {
   const reason = "reason-" + action;
-  return html`<form class="sheet" data-action="${action}"><h2>${action}</h2><p>${shortActions[action]}</p>${processLabel(pending, action)}
+  return html`<form class="sheet" data-action="${action}"><h2>${commandLabel(action)}</h2><p>${shortActions[action]}</p>${processLabel(pending, action)}
     ${reruns[action] ? html`<label>Commit bắt đầu<select name="commit-${action}" id="commit-${action}">
-      <option value="">Giữ H như hiện tại</option>${reruns[action].commits.map(c => html`<option value="${c.sha}"
+      <option value="">Giữ mã như hiện tại</option>${reruns[action].commits.map(c => html`<option value="${c.sha}"
         ${c.valid ? "" : "disabled"} ${draft.get("commit-" + action) === c.sha ? "selected" : ""}>${c.short} · ${c.subject} · ${time(c.committed_at)}${c.valid ? "" : " · " + c.reason}</option>`)}</select></label>${reruns[action].error ? html`<p role="alert">${reruns[action].error}</p>` : ""}` : ""}
-    ${action === "adjust_budget" ? html`<label>Ngân sách<select name="budget_id" id="budget_id">${budgets.map(b =>
-      html`<option value="${b}" ${b === (draft.get("budget_id") ?? budgets[0]) ? "selected" : ""}>${b}</option>`)}</select></label>
+    ${action === "adjust_budget" ? html`<label>Loại sửa<select name="budget_id" id="budget_id">${budgets.map(b =>
+      html`<option value="${b}" ${b === (draft.get("budget_id") ?? budgets[0]) ? "selected" : ""}>${budgetLabel(b)}</option>`)}</select></label>
       <label>Giới hạn mới<input type="number" id="limit" name="limit" min="0" step="1" required value="${draft.get("limit") ?? ""}"></label>` : ""}
     ${action !== "continue_run" ? html`<label>Lý do<textarea id="${reason}" name="${reason}" rows="2" required>${draft.get(reason) ?? ""}</textarea></label>` : ""}
-    <button type="submit" ${disabled || !shortArguments(action, draft, reruns) ? "disabled" : ""}>Gửi ${action}</button> <output>${error}</output></form>`;
+    <button type="submit" ${disabled || !shortArguments(action, draft, reruns) ? "disabled" : ""}>${commandLabel(action)}</button> <output>${error}</output></form>`;
 }
 
-const missingText = ids => ids.length ? "Cần trả lời: " + ids.join(", ") : "";
+const capital = text => text[0].toUpperCase() + text.slice(1);
+function answerProgress(questions, draft) {
+  const { missing, recommended, written } = answerSummary(questions, draft);
+  return [`${questions.length} câu`, `${recommended} theo đề xuất`, `${written} chọn hoặc viết khác`,
+    missing.length ? "Cần trả lời: " + missing.map(id => "câu " + (questions.findIndex(q => q.id === id) + 1)).join(", ") : ""].filter(Boolean).join(" · ");
+}
 
-export function actionContent(pending, operations, draft, busy = "", notice = "", error = null, reruns = {}) {
-  if (!pending.writable) return empty("Run thuộc runtime root khác server này nên chỉ đọc. Muốn thao tác, anh source env.sh của root đó rồi bật server với --runtime-root <root>.");
+export function actionContent(pending, operations, draft, busy = "", notice = "", error = null, reruns = {}, review = null) {
+  if (!pending.writable) return empty("Lần chạy này nằm ở nơi lưu dữ liệu khác nên chỉ xem được. Muốn thao tác thì bật server với --runtime-root trỏ vào nơi đó.");
   const errorFor = action => error?.action === action ? error.message : "";
   const allowed = pending.allowed_next_actions;
   const cp = pending.pending_checkpoint;
   const questions = cp?.questions;
   const ask = pending.status === "waiting_requirement_clarification" && allowed.includes("answer_markdown_questions") && Array.isArray(questions);
   const missing = ask ? answerSummary(questions, draft).missing : [];
-  return html`<section id="owner-actions"><h2>Hành động</h2>
+  const approve = cp?.checkpoint_id && allowed.includes("approve_checkpoint");
+  const short = Object.keys(shortActions).filter(a => allowed.includes(a));
+  const idle = !ask && !approve && !short.length;
+  return html`<section id="owner-actions">
     <p role="status" id="action-notice">${notice}</p>
-    <p id="action-busy">${busy ? "Đang chạy " + busy + "." : ""}</p>
-    ${ask ? html`<form class="sheet" data-action="answer_markdown_questions"><h2>Trả lời câu hỏi Phase 1</h2>${processLabel(pending, "answer_markdown_questions")}
-      ${questions.map(q => questionRow(q, draft))}<p role="status" id="missing-answers">${missingText(missing)}</p>
-      <button type="submit" class="primary" ${busy || missing.length ? "disabled" : ""}>Gửi câu trả lời</button> <output>${errorFor("answer_markdown_questions")}</output></form>` : ""}
-    ${cp?.checkpoint_id && allowed.includes("approve_checkpoint") ? approvalForm(pending, draft, busy, errorFor("approve_checkpoint")) : ""}
-    ${Object.keys(shortActions).filter(a => allowed.includes(a)).map(a => shortForm(a, draft, busy, errorFor(a), pending, reruns))}
-    <section class="sheet"><h2>Thao tác gần đây</h2>${operations.length ? table("Thao tác gần đây",
+    <p id="action-busy">${busy && !idle ? "Đang chạy: " + commandLabel(busy) + "." : ""}</p>
+    ${idle ? hero(busy ? "Đang chạy" : "Đang nghỉ", "Hiện không có việc nào cần chủ dự án",
+      busy ? "Harness sẽ dừng lại khi cần trả lời hoặc duyệt." : "Lần chạy không chờ quyết định nào.",
+      html`<a class="button-link" href="${href(pending.run_id)}">Xem Tổng quan</a>`, busy ? "live" : "idle") : ""}
+    ${ask ? html`${hero("Cần quyết định", `Trả lời ${questions.length} câu hỏi về yêu cầu`, "Agent hỏi những điểm use case chưa nói rõ. Harness chỉ hỏi một lượt, câu nào để nguyên thì lấy phương án đề xuất.")}
+      <form class="sheet" data-action="answer_markdown_questions">
+      ${questions.map((q, i) => questionRow(q, draft, i))}<div class="submit-bar"><p role="status" id="missing-answers">${answerProgress(questions, draft)}</p>
+      <output>${errorFor("answer_markdown_questions")}</output><button type="submit" class="primary" ${busy || missing.length ? "disabled" : ""}>Gửi câu trả lời</button></div></form>` : ""}
+    ${approve ? approvalForm(pending, draft, busy, errorFor("approve_checkpoint"), review) : ""}
+    ${short.map(a => shortForm(a, draft, busy, errorFor(a), pending, reruns))}
+    <details class="sheet" data-keep="operations"><summary>Thao tác gần đây</summary>${operations.length ? table("Thao tác gần đây",
       ["Lệnh", "Trạng thái", "Tiến trình", "Lúc tạo", "Lúc xong", "Mã lỗi"], operations.map(o =>
-        [o.command, o.operation_status === "interrupted" && o.error_code === "operation_killed" ? "đã dừng ngay" : o.operation_status,
-          o.process ? html`${o.process.pid} · ${fileLink(pending.run_id, o.process.log, "Xem log")}` : "server", time(o.created_at), time(o.finished_at), o.error_code ?? "—"])) : empty("Chưa có thao tác.")}</section></section>`;
+        [commandLabel(o.command), o.operation_status === "interrupted" && o.error_code === "operation_killed" ? "Đã dừng ngay" : operationLabel(o.operation_status),
+          o.process ? html`${o.process.pid} · ${fileLink(pending.run_id, o.process.log, "Xem log")}` : "server", time(o.created_at), time(o.finished_at), o.error_code ?? "—"])) : empty("Chưa có thao tác.")}</details></section>`;
 }
 
 // The operation belongs to the server even when the owner leaves this tab.
-async function watch(state, receipt, request, refreshRun) {
+export async function watch(state, receipt, request, refreshRun) {
   if (state.operation) return;
   state.operation = receipt.operation_id;
   for (;;) {
@@ -149,7 +157,7 @@ async function watch(state, receipt, request, refreshRun) {
     }
     if (active(op)) continue;
     if (op.operation_status === "succeeded") {
-      state.notice = "Đã xong " + op.command + " · " + (op.result?.status ?? op.operation_status);
+      state.notice = "Đã xong: " + commandLabel(op.command) + ". " + statusLabel(op.result?.status ?? op.operation_status);
       state.draft.clear();
     } else {
       state.notice = (op.error?.error_code ?? op.operation_status) + ": " + (op.error?.message ?? "Thao tác đã dừng.");
@@ -176,13 +184,15 @@ export async function actionsTab(ctx, header, request, refresh) {
         return ["rerun_" + kind, { available: false, commits: [], error: err.message }];
       }
     })));
+  const cp = pending.pending_checkpoint;
+  const review = pending.writable && cp?.checkpoint_id ? await loadReview(ctx, cp) : null;
   ctx.check();
   if (!runStates.has(ctx.id)) runStates.set(ctx.id, { draft: new Map(), notice: "" });
   const state = runStates.get(ctx.id), draft = state.draft;
-  const cp = pending.pending_checkpoint;
   const checkpoint = cp?.checkpoint_id ?? null;
   if (state.checkpoint !== checkpoint) {
     draft.delete("confirm-" + state.checkpoint);
+    state.panel = null;
     state.checkpoint = checkpoint;
   }
   const refreshRun = () => {
@@ -190,14 +200,23 @@ export async function actionsTab(ctx, header, request, refresh) {
   };
   const current = history.operations.find(active);
   if (current && !state.sending) void watch(state, current, request, refreshRun);
-  const busy = state.sending || current?.command || state.operation || (header.run_locked ? "thao tác đang giữ khóa run" : "");
-  ctx.show("content", actionContent(pending, history.operations, draft, busy, state.notice, state.formError, reruns));
+  const busy = state.sending || current?.command || state.operation || (header.run_locked ? "một bước của Harness" : "");
+  ctx.show("content", actionContent(pending, history.operations, draft, busy, state.notice, state.formError, reruns, review));
   if (!pending.writable) return;
   const root = document.getElementById("owner-actions");
+  const showPanel = key => pickPanel(root, key ?? root.querySelector("[data-panel]")?.dataset.panel);
+  showPanel(state.panel);
+  root.onclick = ({ target }) => {
+    const key = target.closest("[data-panel]")?.dataset.panel;
+    if (!key) return;
+    showPanel(state.panel = key);
+    const box = root.querySelector(".review");
+    if (box.getBoundingClientRect().top < 0) box.scrollIntoView();
+  };
   function argsFor(action) {
     if (action === "answer_markdown_questions") {
       const { answers, missing } = answerSummary(cp.questions, draft);
-      root.querySelector("#missing-answers").textContent = missingText(missing);
+      root.querySelector("#missing-answers").textContent = answerProgress(cp.questions, draft);
       return missing.length ? null : { answers };
     }
     if (action === "approve_checkpoint") {
@@ -224,8 +243,8 @@ export async function actionsTab(ctx, header, request, refresh) {
     if (!args) return;
     if (action === "answer_markdown_questions") {
       const { written, recommended } = answerSummary(cp.questions, draft);
-      if (!window.confirm(`Gửi ${number(cp.questions.length)} câu: anh viết ${number(written)}, lấy đề xuất ${number(recommended)}. Sau khi gửi, Refiner viết lại bản Requirement (gọi Codex thật).`)) return;
-    } else if (action !== "approve_checkpoint" && !window.confirm(action + " · " + ctx.id + "\n" + shortActions[action])) return;
+      if (!window.confirm(`Gửi ${number(cp.questions.length)} câu: ${number(written)} chọn hoặc viết khác, ${number(recommended)} theo đề xuất. Sau khi gửi, agent cập nhật bản yêu cầu và không hỏi lại.`)) return;
+    } else if (action !== "approve_checkpoint" && !window.confirm(commandLabel(action) + "\n" + shortActions[action])) return;
 
     const body = { action, requested_by: "owner", sync_mode: "mock", arguments: args };
     const signature = JSON.stringify(body);
@@ -235,7 +254,7 @@ export async function actionsTab(ctx, header, request, refresh) {
     state.formError = null;
     form.querySelector("output").textContent = "";
     root.querySelectorAll("button").forEach(button => { button.disabled = true; });
-    root.querySelector("#action-busy").textContent = "Đang gửi " + action + "…";
+    root.querySelector("#action-busy").textContent = "Đang gửi: " + commandLabel(action) + "…";
     try {
       const receipt = await request("POST", ctx.base + "/actions", body, { "Idempotency-Key": state.retry.key });
       state.retry = null;

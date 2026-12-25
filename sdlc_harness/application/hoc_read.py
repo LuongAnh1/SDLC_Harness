@@ -1,13 +1,17 @@
 """Đọc trạng thái, lượt Codex, chi phí và file của run cho trang ops."""
 
 from collections import defaultdict
+from datetime import datetime, timezone
 import difflib
+import hashlib
 import json
 import os
 from pathlib import Path, PureWindowsPath
 import re
 import stat
 
+from ..agents.design.trace import units
+from ..agents.requirement.trace import defined_ids
 from ..core.config import load_settings
 from ..core.config_schema import CONFIG_SECTIONS, config_field_index, typed_config_value
 from ..core.errors import HarnessError
@@ -204,7 +208,100 @@ def _lock_held(path):
 
 
 def _run_locked(run):
-    return _lock_held(_path(run.parent.parent, f"locks/run-{run.name}.lock"))
+    locks = _path(run.parent.parent, "locks")
+    if _lock_held(_path(locks, f"run-{run.name}.lock")):
+        return True
+    # The command that creates a run holds the lock of its source, not of the run.
+    state = _json(run, "state.json", {})
+    if state.get("status") != "requirement_drafting" or not state.get("source_ref"):
+        return False
+    return _lock_held(_path(locks, f"source-{hashlib.sha256(state['source_ref'].encode('utf-8')).hexdigest()}.lock"))
+
+
+# First heading of the prompt a turn was sent -> the step it does. Edited prompts may lose it: the page then names the role.
+_STEPS = {
+    "Write the requirements": "requirement_draft", "Review the requirements": "requirement_review",
+    "Revise the requirements": "requirement_revise", "Write the open questions file": "requirement_questions",
+    "Apply the answers": "requirement_answers", "Review the answered requirements": "requirement_answer_review",
+    "Revise the answered requirements": "requirement_answer_revise",
+    "Convert the requirements to the trace JSON": "requirement_json",
+    "Design the change": "design_draft", "Convert the design to the trace JSON": "design_json",
+}
+_PROGRESS_EVENTS = {"workflow_created", "workflow_state_changed", "checkpoint_opened", "checkpoint_approved",
+                    "hoc_execution_stopped"}
+_PROGRESS_LIMIT = 80
+
+
+def _sent_turns(run):
+    """Turns whose prompt was stored, oldest first; one role never runs two turns at once."""
+    turns = []
+    for row in _turns(run).values():
+        if prompt := row["files"].get("prompt.txt"):
+            path = _path(run, prompt)
+            heading = re.search(r"^# (.+?)\s*$", _bytes(path)[:4096].decode("utf-8", errors="ignore"), re.MULTILINE)
+            turns.append({"id": row["id"], "role": row["role"], "files": row["files"], "started": path.stat().st_mtime,
+                          "step": _STEPS.get(heading[1]) if heading else None})
+    return sorted(turns, key=lambda turn: turn["started"])
+
+
+def _turn_of_call(turns, event):
+    """The stored turn a finished call measured: the last one of its role that started before the call ended."""
+    ended = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).timestamp()
+    return next((t for t in reversed(turns) if t["role"] == event["data"].get("role") and t["started"] <= ended), None)
+
+
+def _verdict(run, turn):
+    if turn["step"] not in ("requirement_review", "requirement_answer_review") or "answer.txt" not in turn["files"]:
+        return None
+    answer = _bytes(_path(run, turn["files"]["answer.txt"])).decode("utf-8", errors="replace").strip()
+    return "ok" if answer == "OK" else "needs_fix" if answer else None
+
+
+def _turn_output(run, turn, turns):
+    """The stored document a Phase 1 turn produced; its answer only names a file of the worktree."""
+    if "answer.txt" not in turn["files"]:
+        return None
+    path = _path(run, turn["files"]["answer.txt"])
+    answer, ended = _bytes(path).decode("utf-8", errors="replace").strip(), path.stat().st_mtime
+    flow = _json(run, "artifacts/requirement_markdown_flow_v1.json", {})
+    rounds = [*flow.get("rounds", []), *flow.get("answered_rounds", [])]
+    named = {(r.get("review") or {}).get("feedback_ref"): r["review"].get("feedback_artifact") for r in rounds if r.get("review")}
+    for record in (flow.get("questions"), flow.get("conversion")):
+        named.update((a.get("json_ref"), a.get("artifact")) for a in (record or {}).get("attempts", []))
+    found = named.get(answer) if answer else None
+    if not found and turn["role"] == "phase-refiner" and answer.endswith(".md"):
+        # Every draft has the same worktree name: its copy is stored after this turn and before the next one.
+        until = min((t["started"] for t in turns if t["started"] > ended), default=float("inf"))
+        for r in rounds:
+            copy = _path(run, "artifacts/" + PureWindowsPath(r["markdown_artifact"]).name)
+            if copy.is_file() and ended <= copy.stat().st_mtime <= until:
+                found = r["markdown_artifact"]
+                break
+    return "artifacts/" + PureWindowsPath(found).name if found else None
+
+
+def _phase_facts(run, phase):
+    if phase == "requirement":
+        flow = _json(run, "artifacts/requirement_markdown_flow_v1.json", {})
+        rounds = [*flow.get("rounds", []), *flow.get("answered_rounds", [])]
+        if not rounds:
+            return {}
+        name = PureWindowsPath(rounds[-1]["markdown_artifact"]).name
+        ids = defined_ids(_bytes(_path(run, "artifacts/" + name)).decode("utf-8"))
+        documents = _phase_documents(run, phase)
+        asked = [q for q in documents["questions"] or [] if q.get("proposed_disposition") == "human_required"]
+        return {"criteria": sum(i.startswith("AC-") for i in ids), "questions": len(asked) if documents["questions"] else None,
+                "answered": bool(documents["answers"]), "reviews": sum(bool(r.get("review")) for r in rounds)}
+    if phase == "design":
+        flow = _json(run, "artifacts/design_markdown_flow_v1.json", {})
+        if not flow.get("current_design"):
+            return {}
+        text = _bytes(_path(run, "artifacts/" + PureWindowsPath(flow["current_design"]).name)).decode("utf-8")
+        return {"units": len(units(text)), "revisions": len(flow.get("revisions", []))}
+    if phase == "plan":
+        graph = _phase_documents(run, phase)["graph"]
+        return {"agents": graph["k"], "groups": len(graph["groups"])} if graph else {}
+    return {}
 
 
 def _file_path(run, path):
@@ -490,6 +587,44 @@ class HocReadService:
                              **{key: state.get(key) for key in ("allowed_next_actions", "last_error", "recoveries", "hoc_call_active")},
                              "phases": phases, "flow": _json(run, "hoc_execution/flow_v1.json")})
 
+    def progress(self, run_id):
+        """What the run is doing now, what each phase produced and the dated story of the run."""
+        run = self._find(run_id)
+        state = _json(run, "state.json")
+        sent, by_role = _sent_turns(run), {}
+        for turn in sent:
+            by_role.setdefault(turn["role"], []).append(turn)
+        phases = {p: {"status": _phase_status(state, p), "facts": _phase_facts(run, p), **_total()} for p in _PHASES}
+        story, counts = [], {}
+        for _, event in _rows(run, "events.jsonl"):
+            data, at = event.get("data") or {}, event.get("timestamp")
+            if event.get("type") in _PROGRESS_EVENTS:
+                story.append({"at": at, "type": event["type"], "status": event.get("status"),
+                              "previous_status": data.get("previous_status"), "checkpoint_type": data.get("checkpoint_type")})
+            elif event.get("type") == "codex_call_completed" and at:
+                phase, role = _phase(event.get("phase") or ""), data.get("role")
+                if phase:
+                    _add(phases[phase], data)
+                turn = _turn_of_call(sent, event) or {}
+                step = turn.get("step")
+                row = {"at": at, "type": "turn", "role": role, "step": step, "turn_id": turn.get("id"), "phase": phase,
+                       "seconds": data.get("duration_seconds")}
+                if step in ("requirement_review", "requirement_answer_review"):
+                    row["verdict"] = _verdict(run, turn)
+                    row["number"] = counts[step] = counts.get(step, 0) + 1
+                story.append(row)
+        active = []
+        locks = _path(run.parent.parent, "locks")
+        for role, turns in by_role.items():
+            if _lock_held(_path(locks, f"codex-{run.name}-{role}.lock")):
+                turn = turns[-1]
+                commands = turn["files"].get("commands.jsonl")
+                done = sum(row.get("event") == "item.completed" for _, row in _rows(run, commands)) if commands else 0
+                active.append({"role": role, "step": turn["step"], "turn_id": turn["id"], "commands": done,
+                               "started_at": datetime.fromtimestamp(turn["started"], timezone.utc).isoformat()})
+        return self._public({"active": active, "phases": phases, "story": story[-_PROGRESS_LIMIT:],
+                             "earlier": max(0, len(story) - _PROGRESS_LIMIT)})
+
     def _run_prefixes(self, run):
         prefixes = [run.as_posix() + "/"]
         try:
@@ -608,6 +743,16 @@ class HocReadService:
         measurements = [e["data"] for e in _calls(run) if e["data"].get("turn_id") == turn_id]
         if len(measurements) == 1:
             result["measurement"] = measurements[0]
+        sent = _sent_turns(run)
+        if turn := next((t for t in sent if t["id"] == turn_id), None):
+            result.update(step=turn["step"], started_at=datetime.fromtimestamp(turn["started"], timezone.utc).isoformat(),
+                          verdict=_verdict(run, turn), output=_turn_output(run, turn, sent),
+                          active=turn is [t for t in sent if t["role"] == turn["role"]][-1]
+                          and _lock_held(_path(run.parent.parent, f"locks/codex-{run.name}-{turn['role']}.lock")))
+            # Phase 1-3 calls carry no turn id: match them by role and time.
+            calls = [e["data"] for e in _calls(run) if e.get("timestamp") and _turn_of_call(sent, e) is turn]
+            if len(calls) == 1:
+                result.setdefault("measurement", calls[0])
         return self._public(result)
 
     def cost(self, run_id):

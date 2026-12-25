@@ -1,6 +1,6 @@
 import { html, table } from "./format.js";
 
-function inline(text) {
+export function inline(text) {
   const parts = [];
   let end = 0;
   // Consume code and link/image syntax as literals before considering emphasis.
@@ -35,11 +35,13 @@ export function markdown(source) {
       const row = lines[i].match(listItem);
       if (!row || row[1].length !== indent || /^\d/.test(row[2]) !== ordered) break;
       i++;
-      const nested = [];
+      const text = [row[3]], nested = [];
+      // Wrapped lines of an item are indented under it.
+      while (/^\s/.test(lines[i] ?? "") && lines[i].trim() && lines[i].search(/\S/) > indent && !listItem.test(lines[i]) && !fence.test(lines[i])) text.push(lines[i++].trim());
       while (depth === 0 && (lines[i]?.match(listItem)?.[1].length ?? 0) > indent) nested.push(list(1));
-      items.push(html`<li>${inline(row[3])}${nested}</li>`);
+      items.push(html`<li>${inline(text.join(" "))}${nested}</li>`);
     }
-    return ordered ? html`<ol>${items}</ol>` : html`<ul>${items}</ul>`;
+    return ordered ? html`<ol start="${parseInt(first[2], 10)}">${items}</ol>` : html`<ul>${items}</ul>`;
   }
 
   const blocks = [];

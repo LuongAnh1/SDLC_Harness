@@ -24,7 +24,7 @@ function evalCard(id, versioned) {
   return { run_id: id, status: "<state>", versioned, criteria: {
     ac_pass: measured({ passed: 18, total: 20, rate: 0.9, failed: ["<AC-1>"], checks_total: 25, checks_passed: 22 }),
     existing_tests_broken: { status: "no_source", value: null, detail: "Chưa có nguồn" },
-    ambiguity: measured({ questions: 23, owner_written: 0, recommended: 21, unanswered: 2 }),
+    ambiguity: measured({ questions: 23, owner_written: 0, recommended: 21, unanswered: 0, not_asked: 2 }),
     cost: measured({ minutes: 2.5, total_tokens: 10000, by_model: { "<model>": { minutes: 2.5, total_tokens: 10000 } } }),
     g15_blocked: measured({ count: 0 }), owner_interventions: measured({ count: 26, codes: { "<resume>": 26 } }),
   }, diagnostics: { requirement: null, design: null, plan: null, execution: null } };
@@ -35,15 +35,16 @@ test("renders measured Eval scores, unavailable reasons and versioned selections
   old.criteria.ac_pass = { status: "not_scored", value: null, detail: "Không chấm <AC>" };
   old.criteria.ambiguity = { status: "pending", value: null, detail: "Chưa có câu hỏi" };
   const body = String(evalList([card, old], ["first", "old"]));
-  for (const expected of ["18/20 AC (90%)", "0 lệnh", "2,5 phút · 10.000 token", "26 lần",
-    "23 câu · owner viết 0 · chọn đề xuất 21 · chưa trả lời 2", 'title="Chưa có nguồn">Chưa có nguồn đo',
-    'title="Không chấm &lt;AC&gt;">Không chấm', 'title="Chưa có câu hỏi">Chưa có kết quả', "&lt;state&gt;",
-    "#/runs/old/eval", "Không rõ phiên bản"]) assert.ok(body.includes(expected), expected);
+  for (const expected of ["18/20 (90%)", "0 lệnh", "2 phút 30 giây · 10.000 token", "26 lần",
+    "21 câu · chọn theo đề xuất 21 · 2 câu khác không cần hỏi", "<li>Kiểm thử có sẵn bị hỏng: Chưa có nguồn</li>",
+    'title="Không chấm &lt;AC&gt;">Không chấm', 'title="Chưa có câu hỏi">Chưa có', "&lt;state&gt;",
+    "#/runs/old/eval", "Không so được"]) assert.ok(body.includes(expected), expected);
   assert.match(body, /aria-label="So sánh first"\s+checked>/);
-  assert.match(body, /aria-label="So sánh old"\s+disabled\s*>/);
+  assert.doesNotMatch(body, /value="old"|<th scope="col">Kiểm thử có sẵn/);
+  assert.equal(criterionText("g15_blocked", { status: "measured", value: { count: 0, execution_only: true } }), "0 lệnh (chỉ đếm ở Thực thi)");
   assert.equal(String(criterionText("ac_pass", old.criteria.ac_pass)), '<span title="Không chấm &lt;AC&gt;">Không chấm</span>');
   assert.equal(criterionText("cost", { status: "measured", value: { minutes: 0, total_tokens: 5, unmetered_turns: 2 } }),
-    "— phút · 5 token");
+    "— · 5 token");
 });
 
 test("shows common phases, counted factors, notes and model costs alongside Eval scores", () => {
@@ -52,19 +53,22 @@ test("shows common phases, counted factors, notes and model costs alongside Eval
   const result = { phases: ["plan"], runs, factors: [factor], single_factor: true, notes: [
     { kind: "prompt_source", name: "<draft>", phases: ["plan"], values: { a: { source: "default" }, b: { source: "custom", version: 1 } } }] };
   const body = String(comparisonPanel(result));
-  for (const expected of ["So một yếu tố: harness commit", "Yếu tố khác nhau", "def+dirty", "Khác biệt không tính",
-    "Nguồn hoặc phiên bản prompt", "&lt;draft&gt;", "custom", "Bảng điểm cạnh nhau", "&lt;model&gt;", "2,5 phút · 10.000 token"])
+  for (const expected of ["Chỉ khác một yếu tố (xét ở giai đoạn Lập kế hoạch): Phiên bản Harness · commit", "Yếu tố khác nhau", "def+dirty", "Khác biệt không tính",
+    "Nguồn hoặc phiên bản prompt", "&lt;draft&gt;", "custom", "Bảng điểm cạnh nhau", "&lt;model&gt;", "2 phút 30 giây · 10.000 token"])
     assert.ok(body.includes(expected), expected);
-  assert.match(String(comparisonPanel({ ...result, factors: [] })), /Các run cùng phiên bản/);
+  assert.match(String(comparisonPanel({ ...result, factors: [] })), /Các lần chạy giống nhau về phiên bản/);
+  assert.match(String(comparisonPanel({ ...result, phases: [], factors: [] })), /không có giai đoạn chung để so/);
   assert.match(String(comparisonPanel({ ...result, factors: [factor, { ...factor, kind: "model", name: "effort" }],
-    single_factor: false })), /Khác 2 yếu tố: không phải so một yếu tố/);
+    single_factor: false })), /khác nhau 2 yếu tố/);
 });
 
-test("shows failed ACs, intervention codes and explicitly missing phase diagnostics", () => {
-  const body = String(evalTab(evalCard("a", true)));
-  for (const expected of ["&lt;AC-1&gt;", "&lt;resume&gt;", "Nguồn &lt;file&gt;", "Journal đã cất vào audit khi restart không tính."])
+test("shows failed criteria, intervention codes and only the phases that have diagnostics", () => {
+  const card = evalCard("a", true);
+  card.diagnostics.execution = { fix_requests: { reviewer: 5, "<new>": 1 } };
+  const body = String(evalTab(card));
+  for (const expected of ["&lt;AC-1&gt;", "&lt;resume&gt;", "Nguồn &lt;file&gt;", "từ agent đánh giá: 5 · &lt;new&gt;: 1", "<h3>Thực thi</h3>"])
     assert.ok(body.includes(expected), expected);
-  assert.equal(body.match(/Không có dữ liệu/g).length, 4);
+  assert.doesNotMatch(body, /<h3>Thiết kế|undefined/);
 });
 
 test("renders Markdown blocks and escapes untrusted text throughout", () => {
@@ -73,7 +77,9 @@ test("renders Markdown blocks and escapes untrusted text throughout", () => {
     "\x60\x60\x60html", "<script>**literal**</script>", "\x60\x60\x60", "",
     "![x](pic) <img src=x onerror=bad> \x60<code>\x60"].join("\n");
   const rendered = String(markdown(source));
-  for (const expected of ["<h1>Title</h1>", "<h6>Sub</h6>", "<ul><li>first<ol><li>nested</li></ol></li>",
+  assert.match(String(markdown("1. **one\n   two** x\n2. three\n\ntext")), /<ol start="1"><li><strong>one two<\/strong> x<\/li><li>three<\/li><\/ol><p>text/);
+  assert.match(String(markdown("1. one\n\n2. two")), /<ol start="2"><li>two/);
+  for (const expected of ["<h1>Title</h1>", "<h6>Sub</h6>", "<ul><li>first<ol start=\"1\"><li>nested</li></ol></li>",
     "<blockquote><strong>bold</strong> <em>italics</em>", "<hr>", "<table", "&lt;a href=&quot;x&quot;&gt;",
     "[x](javascript:bad)", "<pre><code>&lt;script&gt;**literal**", "![x](pic)", "&lt;img src=x onerror=bad&gt;",
     "<code>&lt;code&gt;</code>"]) assert.ok(rendered.includes(expected), expected);
@@ -92,7 +98,10 @@ test("joins answers to question IDs and leaves unanswered rows visible", () => {
   const body = String(questions({ questions: [
     { id: "Q-1", proposed_blocking: false }, { id: "Q-2", question: "<why>", options: [{ key: "b", answer: "<no>" }] }],
     answers: [{ question_id: "Q-2", answer: "resolved", source: "manual", answered_by: "owner" }] }));
-  assert.match(body, /Q-1.*?Chưa trả lời.*?Q-2.*?&lt;why&gt;.*?b: &lt;no&gt;.*?resolved.*?manual.*?owner/s);
+  assert.match(body, /Q-1.*?Chưa trả lời.*?Q-2.*?&lt;why&gt;.*?Chủ dự án trả lời.*?resolved.*?&lt;no&gt;/s);
+  const later = String(questions({ questions: [{ id: "Q-1" }] }, { questions: [{ id: "Q-1", proposed_disposition: "deferred_to_design" }, { id: "Q-9", question: "Mới" }],
+    decisions: [{ question_id: "Q-9", answer: "x", answered_by: "refiner" }] }));
+  assert.match(later, /Q-1.*?Để lại cho Thiết kế.*?Q-9.*?Mới.*?Agent tự quyết/s);
 });
 
 test("distinguishes diff headers, removed and added lines", () => {
@@ -270,7 +279,7 @@ test("config renders schema controls, sources, groups and pinned values as escap
     field("PORT", "integer", 80, { minimum: 1, maximum: 100, editable: false, bootstrap: true }),
     field("FLAG", "boolean", true, { source: "os", editable: false }),
     field("MODEL", "enum", "x", { options: ["x", "y"] }),
-    field("AUTH", "secret", "private-value", { secret: true, is_set: true }),
+    field("AUTH", "secret", "private-value", { secret: true, is_set: true, advanced: true }),
     field("PATH", "path", "../repo"), field("TEXT", "string", "hello"),
   ] };
   const sections = [section, { id: "sync", label: "Sync", fields: [] }];
@@ -279,14 +288,28 @@ test("config renders schema controls, sources, groups and pinned values as escap
   const comparison = { known: true, phases: ["requirement", "design"], retired: [],
     fields: [f("PORT", null, null), f("FLAG", false, false, true), f("MODEL", "x", "y", true)] };
   const body = String(configContent(sections, section, "abc", comparison, []));
-  for (const part of ['href="#/config?section=sync&amp;run=abc"', "6 trường · 2 khác", "0 trường · 0 khác",
+  for (const part of ['href="#/config?section=sync&amp;run=abc"', "<small>2 khác</small>", "Giống lần chạy", "Nâng cao (1)", "1 trường đang khóa",
     'name="PORT" disabled type="number"', 'min="1"', 'max="100"', 'type="checkbox" checked', "Đang bật",
     '<select id="config-MODEL"', 'type="password"', "Đã đặt · để trống để giữ nguyên", 'type="text" value="../repo"',
-    'type="text" value="hello"', "bootstrap · chỉ đọc", "OS env · đã khóa", "&lt;b&gt;label", "&lt;b&gt;help",
-    "Đã ghim: Tắt (mặc định)", "requirement: x (mặc định) · design: y (mặc định)", "Chưa có lúc ghim", "Khác hiện tại"])
+    'type="text" value="hello"', "Chỉ xem, đặt khi bật server", "Đang khóa: đặt trong biến môi trường", "&lt;b&gt;label", "&lt;b&gt;help",
+    "Lần chạy dùng: Tắt (mặc định)", "Làm rõ yêu cầu: x (mặc định) · Thiết kế: y (mặc định)", "Lần chạy này chưa ghi giá trị", "Khác với hiện tại"])
     assert.ok(body.includes(part), part);
   assert.doesNotMatch(body, /private-value|<b>/);
-  assert.match(String(configContent(sections, section, "abc", { known: false }, [])), /không có cấu hình đã ghim/);
+  assert.match(String(configContent(sections, section, "abc", { known: false }, [])), /không lưu cấu hình đã dùng/);
+  const fold = extra => String(configContent(sections, section, "abc", { ...comparison, fields: extra }, []));
+  assert.match(fold([]), /<details class="config-advanced" data-keep/);
+  assert.match(fold([f("AUTH", "a", "a", true)]), /<details class="config-advanced" open/);
+});
+
+test("config summary names the model of each job and what replaces QA", () => {
+  const field = (name, value) => ({ name, value, kind: "string", label: name });
+  const fields = ["PHASE_CODEX", "PHASE_CODEX_REVIEWER", "HOC_CODEX", "HOC_CODEX_REVIEWER", "ACCEPTANCE_CODEX", "ACCEPTANCE_REVIEWER"]
+    .flatMap(p => [field(`SDLC_${p}_MODEL`, p + "<m>"), field(`SDLC_${p}_EFFORT`, "medium")]);
+  const show = (lane, mode) => String(configContent([{ id: "phases", label: "P", fields: [...fields, field("SDLC_ACCEPTANCE_LANE", lane),
+    field("SDLC_HOC_QA_ENABLED", true), field("SDLC_HOC_EXECUTION_MODE", mode), field("SDLC_HOC_PARALLEL_AGENTS", 3)] }], undefined, "", null, []));
+  assert.match(show(false, "b"), /HOC_CODEX_REVIEWER&lt;m&gt;[\s\S]+cùng lúc<\/td><td>3<[\s\S]+tiêu chí<\/td><td>Bật/);
+  assert.doesNotMatch(show(false, "b"), /ACCEPTANCE_CODEX/);
+  assert.match(show(true, "a"), /ACCEPTANCE_CODEX&lt;m&gt;[\s\S]+cùng lúc<\/td><td>1<[\s\S]+Được thay bằng nghiệm thu/);
 });
 
 test("configUpdates collects changed editable draft values across sections", () => {
@@ -317,9 +340,9 @@ test("prompt page groups phases, marks slots, escapes prompt text and shows vers
     usage: ["store_version", "current_default", "other"].map((matches, i) =>
       ({ run_id: "run" + i, phase: "requirement", root: "root", source: i ? "default" : "custom", version: 1, matches })) };
   const body = String(promptContent(prompts, p, "1", "<b> {{A}}", "", null));
-  assert.match(body, /Requirement[\s\S]+a\.md[\s\S]+Design[\s\S]+b\.md[\s\S]+Plan[\s\S]+c\.md/);
-  for (const text of ["v1 · 3 run · Mặc định đã đổi", "Mặc định · 0 run", "Đang dùng", "Giống mặc định",
-    "Tạo từ bản mặc định cũ", "Lệch chỗ điền: Missing {{A}}", "File hỏng", "Dùng bản mặc định",
+  assert.match(body, /Làm rõ yêu cầu[\s\S]+a\.md[\s\S]+Thiết kế[\s\S]+b\.md[\s\S]+Lập kế hoạch[\s\S]+c\.md/);
+  for (const text of ["Đang dùng bản sửa v1 · Mặc định đã đổi", "Đang dùng", "Giống mặc định",
+    "Tạo từ bản mặc định cũ", "Lệch chỗ tự điền: Missing {{A}}", "Tệp hỏng", "Dùng bản mặc định",
     "Bản v1 trong kho này", "Giống mặc định hiện tại", "Không còn trong kho này", "#/runs/run0/manifest",
     "&lt;b&gt;note", "&lt;b&gt; <mark>{{A}}</mark>", 'id="prompt-form"', 'maxlength="500"'])
     assert.ok(body.includes(text), text);
@@ -333,20 +356,33 @@ test("prompt page groups phases, marks slots, escapes prompt text and shows vers
   assert.match(diff("first\n<b>old\nlast", "first\n<b>new\nlast"), /diff-remove">-&lt;b&gt;old[\s\S]+diff-add">\+&lt;b&gt;new/);
 });
 
-test("prompt slot check compares sets, ignores lowercase and reports missing and extra names", () => {
-  assert.equal(slotCheck("{{A}} {{A}} {{lower}}", ["{{A}}"]), "Chỗ điền: đủ");
-  assert.equal(slotCheck("no slots", []), "Chỗ điền: đủ");
-  assert.equal(slotCheck("{{EXTRA_2}}", ["{{A}}"]), "Thiếu: {{A}}; Thừa: {{EXTRA_2}}");
+test("prompts follow the order Harness uses them, unknown ones last", async () => {
+  const { promptOrder } = await import(opsModule("labels.js"));
+  assert.deepEqual(["z.md", "requirement_json_conversion.md", "a.md", "requirement_markdown_draft.md"].map(id => ({ id })).sort(promptOrder).map(p => p.id),
+    ["requirement_markdown_draft.md", "requirement_json_conversion.md", "z.md", "a.md"]);
 });
 
-const { turns } = await import(opsModule("turns.js"));
+test("prompt slot check compares sets, ignores lowercase and reports missing and extra names", () => {
+  assert.equal(slotCheck("{{A}} {{A}} {{lower}}", ["{{A}}"]), "Đủ các chỗ Harness tự điền");
+  assert.equal(slotCheck("no slots", []), "Đủ các chỗ Harness tự điền");
+  assert.equal(slotCheck("{{EXTRA_2}}", ["{{A}}"]), "Thiếu chỗ tự điền: {{A}}; Thừa chỗ tự điền: {{EXTRA_2}}");
+});
 
-test("turn detail shows the sent prompt as text, or says the turn kept none", async () => {
-  const ctx = turn => ({ id: "r", base: "/runs/r", params: new URLSearchParams("turn=a_1"),
-    json: async url => url.endsWith("/hoc/turns") ? { turns: [{ id: "a_1", role: "a", mtime: 0, files: {} }] } : turn });
-  const sent = String(await turns(ctx({ id: "a_1", role: "a", files: {}, prompt: "<b>Do it</b>" })));
-  assert.ok(sent.includes("<summary>Prompt đã gửi</summary><pre>&lt;b&gt;Do it&lt;/b&gt;</pre>"));
-  assert.match(String(await turns(ctx({ id: "a_1", role: "a", files: {} }))), /Lượt này không lưu prompt/);
+const { turnDetail } = await import(opsModule("turns.js"));
+
+test("turn window puts the document, commands and prompt in panels and escapes them", async () => {
+  const view = turn => turnDetail({ id: "r", base: "/runs/r", json: async () => ({ id: "a_1", role: "phase-reviewer", files: {}, ...turn }),
+    cached: (_, read) => read(), response: async url => ({ text: async () => "# <i>Góp ý</i> " + url }) }, "a_1").then(String);
+  const sent = await view({ prompt: "<b>Do it</b>", step: "requirement_review", verdict: "needs_fix", output: "artifacts/review r1.md",
+    measurement: { duration_seconds: 99, prompt_tokens: 5 } });
+  assert.match(sent, /data-panel-body="prompt"[^>]*><pre>&lt;b&gt;Do it&lt;\/b&gt;<\/pre>/);
+  assert.deepEqual([...sent.matchAll(/data-panel="(\w+)"/g)].map(m => m[1]), [...sent.matchAll(/data-panel-body="(\w+)"/g)].map(m => m[1]));
+  assert.match(sent, /Đánh giá bản yêu cầu: cần sửa/);
+  assert.match(sent, /&lt;i&gt;Góp ý&lt;\/i&gt; \/runs\/r\/files\/artifacts\/review%20r1\.md/);
+  assert.match(sent, /1 phút 39 giây/);
+  assert.match(await view({ step: "requirement_review", verdict: "ok", answer: "OK" }), /Đạt, không có góp ý/);
+  assert.match(await view({ answer: "<raw>" }), /Lượt này không lưu prompt[\s\S]*&lt;raw&gt;/);
+  assert.match(await view({ active: true, started_at: "2026-01-01T00:00:00Z" }), /data-since="2026-01-01T00:00:00Z"[\s\S]*chưa làm xong/);
 });
 
 const { actionContent, answerSummary, approvalMatches, shortArguments } = await import(opsModule("actions.js"));
@@ -388,7 +424,7 @@ test("renders escaped owner questions, restores choices and text, and isolates r
   let body = String(actionContent(pending, [], draft));
   assert.match(body, /Có &lt;b&gt;nháp&lt;\/b&gt;\?/);
   assert.match(body, /value="A" checked>[\s\S]*đề xuất/);
-  assert.match(body, /Cần trả lời: Q-3/);
+  assert.match(body, /Cần trả lời: câu 3/);
   assert.match(body, /Gợi ý: Bản nháp/);
   assert.doesNotMatch(body, /id="other-Q-4" value="" checked/);
   draft.set("choice-Q-1", "B");
@@ -404,12 +440,12 @@ test("renders escaped owner questions, restores choices and text, and isolates r
 
 test("shows the consequence for each checkpoint and scopes confirmation to its ID", () => {
   for (const [type, consequence] of [
-    ["requirement_approval", "Phase 2 Design bắt đầu ngay: Harness gọi Codex thật (Designer và reviewer)."],
-    ["design_approval", "Phase 3 Plan bắt đầu ngay: Harness gọi Codex thật (Planner)."],
-    ["implementation_plan_review", "Ghim cấu hình Phase 4, đóng băng Requirement, Design, Plan và bắt đầu S0: Harness gọi Codex thật."],
-    ["hoc_base_review", "Base được duyệt, Harness chạy tiếp từ S3: gọi Codex thật."],
-    ["hoc_execution_review", "Run kết thúc ở hoc_execution_approved, không gọi Codex."],
-    ["other", "Harness chạy bước tiếp theo của run."],
+    ["requirement_approval", "Harness chuyển sang giai đoạn 2, Thiết kế, và gọi agent ngay."],
+    ["design_approval", "Harness chuyển sang giai đoạn 3, Lập kế hoạch, và gọi agent ngay."],
+    ["implementation_plan_review", "Harness khóa bản yêu cầu, thiết kế, kế hoạch và cấu hình, rồi bắt đầu viết mã ngay."],
+    ["hoc_base_review", "Các agent bắt đầu viết mã song song trên phần nền này."],
+    ["hoc_execution_review", "Lần chạy hoàn thành, không gọi thêm agent."],
+    ["other", "Harness chạy bước tiếp theo."],
   ]) {
     const pending = { writable: true, run_id: "r", allowed_next_actions: ["approve_checkpoint"],
       pending_checkpoint: { type, checkpoint_id: "current", artifact_path: ".runtime/test/runs/r/artifacts/report.md",
@@ -417,42 +453,69 @@ test("shows the consequence for each checkpoint and scopes confirmation to its I
     const body = String(actionContent(pending, [], new Map([["confirm-previous", "duyệt"]])));
     assert.ok(body.includes(consequence));
     assert.match(body, /disabled>Duyệt/);
-    assert.match(body, /đạt giới hạn vòng review/);
+    assert.match(body, /đạt giới hạn vòng đánh giá/);
     assert.match(body, /path=artifacts%2Freport.md/);
     assert.match(body, /path=artifacts%2Freview.md/);
     assert.doesNotMatch(String(actionContent(pending, [], new Map([["confirm-current", "approve"]]))), /disabled>Duyệt/);
   }
 });
 
+test("the approval page puts agent decisions first and separates them from the owner's", () => {
+  const pending = { writable: true, run_id: "r", allowed_next_actions: ["approve_checkpoint"], pending_checkpoint: { type: "requirement_approval",
+    checkpoint_id: "c", artifact_path: ".runtime/x/runs/r/artifacts/trace.json", open_questions: ["Q-3"], counts: { questions: 3 } } };
+  const trace = { uc_clauses: [1, 2], implied_obligations: [], acceptance_criteria: [{ id: "AC-1", title: "<Lưu>", text: "t", covers: ["UC-1", "UC-1"] }],
+    questions: [{ id: "Q-1", question: "Hỏi 1" }, { id: "Q-2", question: "Hỏi 2", reason: "lý do" }, { id: "Q-3", question: "Hỏi 3" }],
+    decisions: [{ id: "D-1", question_id: "Q-1", answer: "a", answered_by: "owner" }, { id: "D-2", question_id: "Q-2", answer: "`b`", answered_by: "refiner" }] };
+  const body = String(actionContent(pending, [], new Map(), "", "", null, {}, { trace, text: "# Toàn bộ" }));
+  const attention = body.slice(body.indexOf('data-panel-body="attention"'), body.indexOf('data-panel-body="criteria"'));
+  assert.match(attention, /Hỏi 2[\s\S]*<code>b<\/code>[\s\S]*lý do[\s\S]*Hỏi 3/);
+  assert.doesNotMatch(attention, /Hỏi 1/);
+  assert.match(body, /Cần xem kỹ \(2\)/);
+  assert.match(body, /&lt;Lưu&gt;/);
+  assert.match(body, /<dd>UC-1<\/dd>/);
+  assert.match(body, />chủ dự án quyết<\/dt><dd>1</);
+  assert.match(body, /<h1>Toàn bộ<\/h1>/);
+  assert.equal(body.match(/<form/g).length, 1);
+  assert.doesNotMatch(body.slice(body.indexOf("<form"), body.indexOf("</form")), /type="button"/); // The input handler toggles the form's first button.
+  const failed = String(actionContent(pending, [], new Map([["confirm-c", "duyệt"]]), "", "", null, {}, { trace: null, text: null }));
+  assert.match(failed, /Không đọc được bản cần duyệt[\s\S]*path=artifacts%2Ftrace.json[\s\S]*class="primary" >Duyệt/);
+});
+
+test("says so when nothing waits for the owner", () => {
+  const pending = { writable: true, run_id: "r", allowed_next_actions: ["get_status"] };
+  assert.match(String(actionContent(pending, [], new Map(), "một bước của Harness")), /now-live[\s\S]*không có việc nào cần chủ dự án/);
+  assert.match(String(actionContent(pending, [], new Map())), /now-idle/);
+});
+
 test("shows only permitted short actions and requires a reason and an integer repair limit", () => {
   const pending = { writable: true, run_id: "r", allowed_next_actions: ["adjust_budget", "restart_plan", "rerun_qa"] };
   const draft = new Map([["reason-adjust_budget", "thêm lượt"], ["reason-restart_plan", "  "], ["limit", "1.5"]]);
   const render = () => String(actionContent(pending, [], draft));
-  assert.match(render(), /disabled>Gửi adjust_budget/);
-  assert.match(render(), /disabled>Gửi restart_plan/);
+  assert.match(render(), /disabled>Đổi giới hạn sửa/);
+  assert.match(render(), /disabled>Lập lại kế hoạch/);
   assert.doesNotMatch(render(), /data-action="(?:resume_execution|restart_execution|rerun_qa_review|approve_checkpoint|answer_markdown_questions)"/);
   draft.set("limit", "0");
   draft.set("budget_id", "hoc_ux_repairs");
-  assert.doesNotMatch(render(), /disabled>Gửi adjust_budget/);
+  assert.doesNotMatch(render(), /disabled>Đổi giới hạn sửa/);
   assert.match(render(), /value="hoc_ux_repairs" selected/);
   const busy = String(actionContent(pending, [{ command: "restart-plan", operation_status: "running", error_code: "<mã>" }],
     draft, "restart-plan"));
-  assert.match(busy, /Đang chạy restart-plan/);
+  assert.match(busy, /Đang chạy: Lập lại kế hoạch/);
   assert.match(busy, />server</);
   assert.match(busy, /&lt;mã&gt;/);
-  assert.match(busy, /disabled>Gửi adjust_budget/);
+  assert.match(busy, /disabled>Đổi giới hạn sửa/);
 });
 
 const { stopControls, stopMessage } = await import(opsModule("run.js"));
 
 test("stop controls follow the run lock, process owner and pending request", () => {
   const run = { run_id: "r", writable: true, run_locked: true };
-  assert.match(String(stopControls(run)), /ngoài trang \(CLI\).*Dừng sau lượt này/s);
+  assert.match(String(stopControls(run)), /^\s*<button data-stop="after_turn">Dừng sau lượt này/);
   assert.doesNotMatch(String(stopControls(run)), /Dừng ngay/);
   assert.doesNotMatch(String(stopControls({ ...run, writable: false })), /<button/);
   assert.doesNotMatch(String(stopControls({ ...run, run_locked: false })), /<button/);
   run.active_process = { command: "continue_run", pid: 345, started_at: 0, log: "ops_processes/op_1/output.log" };
-  assert.match(String(stopControls(run)), /continue_run.*345.*Xem log.*Dừng sau lượt này.*Dừng ngay/s);
+  assert.match(String(stopControls(run)), /Chạy tiếp.*345.*Xem log.*Dừng sau lượt này.*Dừng ngay/s);
   run.stop_request = { requested_at: 0, reason: "<nghỉ>" };
   assert.match(String(stopControls(run)), /Đã yêu cầu dừng.*&lt;nghỉ&gt;.*Dừng ngay/s);
   assert.doesNotMatch(String(stopControls(run)), /Dừng sau lượt này/);
@@ -461,8 +524,8 @@ test("stop controls follow the run lock, process owner and pending request", () 
   run.run_locked = false;
   assert.doesNotMatch(String(stopControls(run)), /Dừng sau lượt này/);
   assert.match(String(stopControls(run)), /Dừng ngay/);
-  assert.match(stopMessage("now", 345), /345.*mọi tiến trình con.*mất phần dở.*continue_run.*rerun_qa.*rerun_ux/);
-  assert.match(stopMessage("after_turn"), /trước lượt Codex kế tiếp.*được làm xong.*continue_run/);
+  assert.match(stopMessage("now", 345), /345.*mọi tiến trình con.*mất phần dở.*Chạy tiếp.*Chạy lại kiểm thử.*Chạy lại phần giao diện/);
+  assert.match(stopMessage("after_turn"), /trước lượt agent kế tiếp.*được làm xong.*Chạy tiếp/);
 });
 
 test("rerun forms accept only listed valid commits and show the operation process", () => {
@@ -474,10 +537,10 @@ test("rerun forms accept only listed valid commits and show the operation proces
   const draft = new Map();
   const history = [{ operation_status: "interrupted", error_code: "operation_killed", process: { pid: 42, log: "ops_processes/op_1/output.log" } }];
   const body = String(actionContent(pending, history, draft, "", "", null, reruns));
-  assert.match(body, /data-action="continue_run".*Chạy công đoạn tiếp theo, gọi Codex thật, có thể lâu/s);
-  assert.match(body, /Chạy nền \(tiến trình riêng\)/);
-  assert.match(body, /Tiến trình.*đã dừng ngay.*42.*path=ops_processes%2Fop_1%2Foutput.log/s);
-  assert.match(body, /Giữ H như hiện tại.*value="456"\s+disabled.*would drop product code/s);
+  assert.match(body, /data-action="continue_run".*Chạy công đoạn tiếp theo. Gọi agent thật, có thể lâu/s);
+  assert.match(body, /Chạy nền, tắt server không ảnh hưởng/);
+  assert.match(body, /Tiến trình.*Đã dừng ngay.*42.*path=ops_processes%2Fop_1%2Foutput.log/s);
+  assert.match(body, /Giữ mã như hiện tại.*value="456"\s+disabled.*would drop product code/s);
   assert.deepEqual(shortArguments("continue_run", draft), {});
   for (const action of actions.slice(1)) {
     assert.match(body, new RegExp('select name="commit-' + action + '"'));
@@ -489,4 +552,76 @@ test("rerun forms accept only listed valid commits and show the operation proces
       assert.deepEqual(shortArguments(action, draft, reruns), sha === "123" ? { reason: "chạy lại", from_commit: sha } : null);
     }
   }
+});
+
+test("create form keeps the draft, escapes it and locks while a run is being created", async () => {
+  const { createForm } = await import(opsModule("runs.js"));
+  const idle = String(createForm({ draft: new Map([["use_case", '"><b>']]), notice: "source_not_found: <x>" }));
+  assert.match(idle, /name="dataset"[^>]*value="conduit"/);
+  assert.ok(idle.includes('value="&quot;&gt;&lt;b&gt;"') && idle.includes("source_not_found: &lt;x&gt;"));
+  assert.doesNotMatch(idle, /disabled/);
+  assert.match(String(createForm({ draft: new Map(), notice: "", operation: "op-1" })), /<button[^>]*disabled/);
+});
+
+test("a running phase tab never reuses the empty first read", async () => {
+  const { phaseTab } = await import(opsModule("phases.js"));
+  const cache = new Map();
+  let reply = { flow: null, status: "current", documents: {} };
+  const ctx = { id: "r", tab: "requirement", base: "/runs/r", json: async () => reply,
+    cached: async (key, read) => cache.get(key) ?? cache.set(key, await read()).get(key), check: () => {},
+    response: async url => { if (!url.endsWith("f1.md")) throw new Error("404"); return { text: async () => "1. <Sai>\n\n2. Thiếu" }; } };
+  assert.match(String(await phaseTab(ctx, { run_locked: true })), /Chưa có bản nháp/);
+  reply = { flow: { rounds: [{ round: 1, kind: "draft", markdown_artifact: "artifacts/d1.md" }] }, status: "current", documents: {} };
+  assert.match(String(await phaseTab(ctx, { run_locked: true })), /d1\.md[\s\S]*Chưa đọc được bản yêu cầu/);
+  reply.flow = { rounds: [{ kind: "draft", markdown_artifact: "artifacts/d1.md", review: { status: "needs_fix", feedback_artifact: "artifacts/f1.md" } }],
+    answered_rounds: [{ kind: "answers", markdown_artifact: "artifacts/d2.md", review: { status: "ok" } }] };
+  reply.documents = { answers: [{ question_id: "Q-1" }] };
+  const loop = String(await phaseTab(ctx, { run_locked: true }));
+  assert.match(loop, /Bản 1<[\s\S]*Cần sửa · 2 góp ý[\s\S]*&lt;Sai&gt;[\s\S]*Chủ dự án trả lời 1 câu hỏi[\s\S]*Bản 2<[\s\S]*Đạt[\s\S]*compare=artifacts%2Fd1.md/);
+  reply = { flow: null, status: "not_started", documents: {} };
+  assert.match(String(await phaseTab({ ...ctx, tab: "design" }, {})), /Lần chạy chưa tới giai đoạn này/);
+});
+
+const { now, overview, storyRow } = await import(opsModule("overview.js"));
+const progress = (over = {}) => ({ active: [], story: [], earlier: 0, phases: Object.fromEntries(["requirement", "design", "plan", "execution"].map(p =>
+  [p, { status: p === "requirement" ? "current" : "not_started", facts: p === "requirement" ? { questions: 16 } : {}, turns: 0, minutes: 0, total_tokens: 0 }])), ...over });
+const working = { role: "phase-reviewer", step: "requirement_review", started_at: "2026-01-01T00:00:00Z", commands: 3 };
+
+test("the overview says who works, what the owner must do, or why the run stopped", () => {
+  const run = { status: "requirement_drafting", writable: true, allowed_next_actions: [] };
+  assert.equal(now({ ...run, run_locked: true }, progress({ active: [working] })).title, "Agent đánh giá đang kiểm tra bản yêu cầu");
+  assert.match(now({ ...run, run_locked: true }, progress({ active: [working, working] })).title, /^2 agent/);
+  assert.match(now({ ...run, run_locked: true }, progress()).title, /^Harness đang/);
+  const ask = now({ ...run, status: "waiting_requirement_clarification" }, progress());
+  assert.deepEqual([ask.tone, ask.title, ask.button], ["wait", "Chờ chủ dự án trả lời 16 câu hỏi", "Trả lời câu hỏi"]);
+  assert.equal(now({ ...run, status: "waiting_design_approval", writable: false, pending_checkpoint: { kind: "design_approval" } }, progress()).button, "");
+  const bad = now({ ...run, status: "requirement_paused", last_error: { message: "mất mạng" } }, progress());
+  assert.deepEqual([bad.tone, bad.title, bad.detail], ["bad", "Tạm dừng ở bước yêu cầu", "mất mạng"]);
+  assert.equal(now({ ...run, status: "hoc_execution_approved" }, progress()).tone, "done");
+});
+
+test("the totals show cached tokens as a part of the input", () => {
+  const p = progress(), phases = Object.fromEntries(Object.keys(p.phases).map(k => [k, { artifacts: [] }]));
+  const text = () => String(overview({ id: "r" }, { status: "requirement_drafting", phases }, p)).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.doesNotMatch(text(), /NaN|%/);
+  Object.assign(p.phases.requirement, { turns: 1, prompt_tokens: 100, cached_input_tokens: 90, completion_tokens: 7, total_tokens: 107 });
+  Object.assign(p.phases.design, { turns: 1, prompt_tokens: 100, cached_input_tokens: 60, completion_tokens: 3, total_tokens: 103 });
+  assert.match(text(), /Token đầu vào 200 Trong đó lấy từ cache 150 \(75%\) Token đầu ra 10 Tổng token \(vào \+ ra\) 210/);
+});
+
+test("the story names known steps, keeps unknown ones and escapes everything", () => {
+  assert.equal(storyRow({ type: "turn", role: "phase-reviewer", step: "requirement_review", verdict: "needs_fix", number: 2 }).title,
+    "Đánh giá bản yêu cầu lần 2: cần sửa");
+  assert.equal(storyRow({ type: "turn", role: "<new>", step: null }).who, "Agent <new>");
+  assert.equal(storyRow({ type: "workflow_state_changed", status: "design_investigating", previous_status: "waiting_requirement_approval" }), null);
+  const phases = Object.fromEntries(["requirement", "design", "plan", "execution"].map(p => [p, { artifacts: [] }]));
+  const body = String(overview({ id: "r" }, { status: "requirement_drafting", run_locked: true, phases },
+    progress({ active: [working], story: [{ type: "turn", role: "<new>", at: "2026-01-01T00:00:00Z", turn_id: "t" }] })));
+  assert.match(body, /data-since="2026-01-01T00:00:00Z"/);
+  assert.match(body, /Agent &lt;new&gt;/);
+  assert.match(body, /aria-current="step"/);
+  const at = "2026-01-01T00:00:00Z", answered = [{ type: "workflow_state_changed", at, previous_status: "waiting_requirement_clarification" },
+    { type: "checkpoint_approved", at, checkpoint_type: "requirement_clarification" }];
+  assert.equal(String(overview({ id: "r" }, { status: "requirement_drafting", phases }, progress({ story: answered }))).match(/Đã trả lời câu hỏi/g).length, 1);
+  assert.match(body, /16 câu hỏi, chưa trả lời<[\s\S]*Chia việc cho các agent/);
 });

@@ -1,13 +1,14 @@
-import { cadence, href } from "./format.js";
+import { cadence, duration, href, html, pickPanel } from "./format.js";
 import { actionsTab } from "./actions.js";
 import { evalPage, evalTab } from "./eval.js";
 import { promptsPage } from "./prompts.js";
 import { configPage } from "./config.js";
 import { runs } from "./runs.js";
-import { header, manifest, overview, stopMessage, tabs } from "./run.js";
+import { header, manifest, stopMessage, tabs } from "./run.js";
+import { overview } from "./overview.js";
 import { cost } from "./cost.js";
 import { journal, journalState } from "./journal.js";
-import { turns } from "./turns.js";
+import { turnDetail, turns } from "./turns.js";
 import { files } from "./files.js";
 import { phaseTab } from "./phases.js";
 import { execution } from "./execution.js";
@@ -17,7 +18,7 @@ const byId = id => document.getElementById(id);
 const auth = byId("auth");
 const tokenKey = "sdlc.apiToken";
 const previous = new Map();
-let controller, timer, route, journalPage, lastHeader, cacheVersion;
+let controller, timer, route, journalPage, lastHeader, cacheVersion, openTurn, turnPanel, phasePanel;
 const cache = new Map();
 
 function show(id, fragment) {
@@ -40,6 +41,40 @@ function show(id, fragment) {
     if (selection && replacement?.setSelectionRange) replacement.setSelectionRange(...selection);
   }
   previous.set(id, text);
+  tick();
+}
+
+// Running clocks: the markup stays the same between refreshes, only their text moves.
+function tick() {
+  for (const el of document.querySelectorAll("[data-since]")) el.textContent = duration((Date.now() - Date.parse(el.dataset.since)) / 1000);
+}
+setInterval(tick, 1000);
+
+// The page below the turn window: the same address without ?turn=.
+function pageOf(hash) {
+  const [path, query] = hash.split("?"), params = new URLSearchParams(query);
+  if (!params.has("turn")) return hash;
+  params.delete("turn");
+  return path + (params.size ? "?" + params : "");
+}
+
+function showTurn(id) {
+  if (id === openTurn) return;
+  openTurn = id;
+  turnPanel = "result";
+  if (!id) return void byId("turn").close();
+  show("turn-body", html`<header class="turn-head"><h2 id="turn-title">Đang tải…</h2><button type="button" data-close>Đóng</button></header>`);
+  if (!byId("turn").open) byId("turn").showModal();
+}
+
+function pickTurnPanel(key) {
+  turnPanel = key;
+  pickPanel(byId("turn"), key);
+}
+
+function pickPhasePanel(key) {
+  phasePanel = key ?? byId("content").querySelector("[data-panel]")?.dataset.panel;
+  pickPanel(byId("content"), phasePanel);
 }
 
 function stop() {
@@ -101,10 +136,11 @@ async function refresh(selectionOnly = false) {
     return res;
   }
   const json = async path => (await response(path)).json();
-  if (route !== hash) {
-    route = hash;
+  if (route !== pageOf(hash)) {
+    route = pageOf(hash);
     lastHeader = null;
     journalPage = journalState();
+    phasePanel = null;
     for (const id of ["heading", "controls", "tabs", "content"]) show(id, "");
     byId("tabs").hidden = true;
     byId("message").textContent = "Đang tải…";
@@ -119,6 +155,8 @@ async function refresh(selectionOnly = false) {
     const [, id, tab = "overview"] = match ?? [];
     const ctx = { id, tab, params: url.searchParams, base: "/runs/" + encodeURIComponent(id || ""),
       response, json, check, show: (key, fragment) => { check(); show(key, fragment); } };
+    const turnId = id && ["overview", "turns"].includes(tab) ? url.searchParams.get("turn") : null;
+    showTurn(turnId);
     const health = byId("health");
     try {
       const info = await json("/health");
@@ -138,7 +176,7 @@ async function refresh(selectionOnly = false) {
         return refresh();
       });
     } else if (!id) {
-      await runs(ctx);
+      lastHeader = await runs(ctx, writeJson, () => refresh());
     } else {
       const data = await json(ctx.base + "/hoc");
       check();
@@ -160,7 +198,7 @@ async function refresh(selectionOnly = false) {
       byId("tabs").hidden = false;
       let body;
       switch (tab) {
-        case "overview": body = overview(ctx, data); break;
+        case "overview": body = overview(ctx, data, await json(ctx.base + "/hoc/progress")); break;
         case "actions":
           await actionsTab(ctx, data, writeJson, () => {
             previous.delete("content"); // Restore live form controls after submitting the same draft again.
@@ -169,7 +207,7 @@ async function refresh(selectionOnly = false) {
           break;
         case "requirement":
         case "design":
-        case "plan": body = await phaseTab(ctx); break;
+        case "plan": body = await phaseTab(ctx, data); break;
         case "execution": body = await execution(ctx, data); break;
         case "artifact": body = await artifact(ctx, data); break;
         case "eval": body = evalTab(await json(ctx.base + "/eval")); break;
@@ -180,6 +218,16 @@ async function refresh(selectionOnly = false) {
         case "files": body = await files(ctx); break;
       }
       if (body !== undefined) ctx.show("content", body);
+      if (tab === "requirement") pickPhasePanel(phasePanel);
+      if (turnId) {
+        try {
+          ctx.show("turn-body", await turnDetail(ctx, turnId));
+          pickTurnPanel(turnPanel);
+        } catch (err) {
+          check();
+          show("turn-body", html`<header class="turn-head"><h2 id="turn-title">Không mở được lượt này</h2><button type="button" data-close>Đóng</button></header><p>${err.message}</p>`);
+        }
+      }
       if (ctx.download) byId("artifact-download").onclick = ctx.download;
       if (selectionOnly) byId("journal-detail")?.focus();
     }
@@ -217,6 +265,20 @@ byId("heading").addEventListener("click", async event => {
     refresh();
   }
 });
+byId("turn").addEventListener("click", e => {
+  const panel = e.target.closest("[data-panel]")?.dataset.panel;
+  if (panel) {
+    pickTurnPanel(panel);
+    byId("turn").scrollTop = 0;
+  }
+  if (e.target.id === "turn" || e.target.closest("[data-close]")) byId("turn").close(); // The dialog itself is hit only outside its body.
+});
+byId("turn").addEventListener("close", () => {
+  openTurn = null;
+  if (pageOf(location.hash) === location.hash) return;
+  history.replaceState(null, "", pageOf(location.hash));
+  refresh();
+});
 byId("refresh").onclick = () => refresh();
 byId("token").onclick = tokenDialog;
 byId("cancel").onclick = () => auth.close();
@@ -251,6 +313,12 @@ byId("content").addEventListener("change", e => {
 });
 byId("content").addEventListener("click", e => {
   if (e.target.id === "load-more") return void refresh();
+  if (lastHeader && location.hash.split(/[/?]/)[3] === "requirement" && e.target.closest("[data-panel]")) {
+    pickPhasePanel(e.target.closest("[data-panel]").dataset.panel);
+    const box = byId("content").querySelector(".review");
+    if (box.getBoundingClientRect().top < 0) box.scrollIntoView();
+    return;
+  }
   const button = e.target.closest("tr")?.querySelector("button[data-event]");
   if (button) {
     const index = Number(button.dataset.event);
